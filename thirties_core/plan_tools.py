@@ -1495,6 +1495,13 @@ class PlanTools:
             known = resize_now.fact(self, span)
             extra += f" ({self._title(span)} is {known}.)" if known else ""
         # --- end from now ---
+        # --- placed from an end that a call beside this one has just moved (resize_now.inside_resized) ---
+        if span.start_dt != was[0]:
+            inside = resize_now.inside_resized(self, span)
+            extra += f" {inside}" if inside else ""
+        if span.end_dt - span.start_dt != was[1] - was[0]:
+            resize_now.note_resized(self, span, was[1])
+        # --- end placed from a moved end ---
         return (f"Changed {before} → {self.describe(span)}{day_note(self, span)}.{extra}"
                 f"{getattr(self, '_kept_note', '')}{moved_out}")
 

@@ -120,4 +120,45 @@ def moved_line(pt: "PlanTools", span: "EventSpan", old_start: datetime, pushed: 
     return new
 
 
-__all__ = ["begun", "fact", "following", "moved_line", "new_start", "not_started", "refuse_fixed", "together"]
+# --- placed inside an item whose end moved this same turn ---
+
+def _resized(pt: "PlanTools") -> dict:
+    """This turn's items given a new end by the model: id to the end each had before. Kept per user message."""
+    message = getattr(pt, "user_message", None)
+    kept = getattr(pt, "_resized_this_turn", None)
+    if not kept or kept[0] is not message:
+        kept = (message, {})
+        pt._resized_this_turn = kept
+    return kept[1]
+
+
+def note_resized(pt: "PlanTools", span: "EventSpan", old_end: datetime) -> None:
+    """After the model's change for the user's message left ``span`` ending at another time."""
+    from thirties_core.move_scope import _talking
+    if _talking(pt) is not None and span.end_dt != old_end:
+        _resized(pt).setdefault(span.id, old_end)
+
+
+def inside_resized(pt: "PlanTools", span: "EventSpan") -> str:
+    """The calls of one round are written before any result is read, so a placement can count on an end that a
+    call beside it has just moved: placed from the old end, and now inside the item. The fact for the model ("" when
+    it doesn't apply); whether they were meant to follow or to share is its reading."""
+    from thirties_core.models import SpanStatus
+    from thirties_core.move_scope import _talking
+    if _talking(pt) is None or together(pt):
+        return ""
+    for other in pt.day_plan.spans:
+        old_end = _resized(pt).get(other.id)
+        if old_end is None or other.id == span.id or other.status != SpanStatus.PLANNED:
+            continue
+        if old_end <= span.start_dt < other.end_dt:  # clear of it as it was, inside it as it is
+            return (f"{pt._title(other)} ended at {format_clock(old_end)} before this turn and now runs until "
+                    f"{format_clock(other.end_dt)}, so {pt._title(span)} at {format_clock(span.start_dt)} is inside "
+                    f"it. If it was to come after {pt._title(other)}, move it to "
+                    f"{format_clock(thirty_ceil(other.end_dt))} now; if they share the time, leave it.")
+    return ""
+# --- end placed inside ---
+
+
+__all__ = ["begun", "fact", "following", "inside_resized", "moved_line", "new_start", "not_started", "note_resized",
+           "refuse_fixed", "together"]
