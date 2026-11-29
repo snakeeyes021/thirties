@@ -18,7 +18,7 @@ What Python supplies (AGENTS.md §3: facts and arithmetic; what the user meant i
 - **The note** (``tail``), only where the sharing note is given today (both need attention, no sharing rule, the
   user didn't say they go together): it says the other item got its time this turn and from when the placed item is
   clear of it, and leaves the choice: move it there now if it was to come after that one too, leave it if they
-  happen together, ask once if it isn't clear. When the other item kept its time, only when it would be clear.
+  happen together, ask once if it isn't clear. When the other item kept its time, the note stays as it is.
 - **One note for a part**: the steps of a routine's part move as one (routine_parts.py), so once one step of it has
   been told about an item this turn, the other steps aren't told again.
 
@@ -114,6 +114,9 @@ def clear_from(pt: "PlanTools", span: "EventSpan", other: "EventSpan") -> Tuple[
 def tail(pt: "PlanTools", span: "EventSpan", other: "EventSpan", usual: str) -> str:
     """The end of the sharing note for ``span`` landing on ``other``, where it is given today. ``usual`` is the note
     as it reads without this; it comes back as it is for a step of a part already told about ``other`` this turn."""
+    got = given_this_turn(pt, other)
+    if not got:  # the other item kept its time: the note stays as it was
+        return usual
     _, told = _turn(pt)
     part = _part(pt, span)
     if any((i, other.id) in told for i in part):
@@ -122,9 +125,6 @@ def tail(pt: "PlanTools", span: "EventSpan", other: "EventSpan", usual: str) -> 
     clear, run = clear_from(pt, span, other)
     of = " and ".join(pt._title(s) for s in run)
     name, them, at = pt._title(span), pt._title(other), format_clock(clear)
-    got = given_this_turn(pt, other)
-    if not got:
-        return f"{usual}; {name} would be clear of {of} from {at}"
     return (f"; {them} was {got} this turn, so {name} is clear of {of} from {at}: if it was to come after {them} "
             f"too, move it to {at} now; if they happen together, leave it; if {them} should go later instead, "
             f"push_later=true moves {them} and what follows; if it isn't clear, ask the user once")

@@ -122,7 +122,7 @@ class TestEarlierMessages(BinderyDay):
                                                         "because": later}))
         self.assertNotIn("this turn", closed)
         self.assertIn(f"push_later=true moves {DEMO} and what follows (ask the user if it isn't clear)", closed)
-        self.assertIn(f"{STEPS[0]} would be clear of {DEMO} from 5:30 PM", closed)
+        self.assertNotIn("clear of", closed)  # the note stays as it was when the other item kept its time
 
 
 class TestAPartIsToldOnce(BinderyDay):
