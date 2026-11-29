@@ -768,12 +768,16 @@ class PlanTools:
         sharing = self._sharing(span)
         if not replace_overlaps:
             from thirties_core.sharing import needs_a_word, said_together
+            from thirties_core import clear_of
             ask = not alongside and not said_together(self.user_message)
             rules = self._sharing_rules()
             return [f"alongside {self.describe(s)} [id {s.id}], both kept"
                     + (" (a routine: it keeps its time)" if self._is_fixed(s) else
-                       f"; if they can't happen together, push_later=true moves {s.title} and what follows (ask the "
-                       f"user if it isn't clear)" if ask and needs_a_word(span, s, rules) else "")
+                       # --- given its time this turn, and from when it is clear of it (clear_of.py) ---
+                       clear_of.tail(self, span, s, f"; if they can't happen together, push_later=true moves "
+                                     f"{s.title} and what follows (ask the user if it isn't clear)")
+                       # --- end clear of it ---
+                       if ask and needs_a_word(span, s, rules) else "")
                     for s in sharing]
         if self.user_message is not None and not REPLACE_WORDS_RE.search(self.user_message):
             raise ToolError("Items can share time, so nothing needs replacing: add it without replace_overlaps and "
@@ -2333,6 +2337,10 @@ class PlanTools:
         try:
             self.day_plan = self.plan_for(args.pop("day", None))
             before = [s.to_dict() for s in self.day_plan.spans]  # to put the plan back if the tool breaks halfway
+            # --- where each item was before this message's first change (clear_of.py) ---
+            from thirties_core.clear_of import remember as remember_turn
+            remember_turn(self)
+            # --- end where each item was ---
             self.titles_seen.update({s.id: s.title for s in self.day_plan.spans})  # a removed item keeps its name
             with tool_call(name, self.user_message):  # every change it makes is logged with its cause (plan_log)
                 result = handler(**args)
