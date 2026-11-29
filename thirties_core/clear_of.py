@@ -114,6 +114,8 @@ def clear_from(pt: "PlanTools", span: "EventSpan", other: "EventSpan") -> Tuple[
 def tail(pt: "PlanTools", span: "EventSpan", other: "EventSpan", usual: str) -> str:
     """The end of the sharing note for ``span`` landing on ``other``, where it is given today. ``usual`` is the note
     as it reads without this; it comes back as it is for a step of a part already told about ``other`` this turn."""
+    if other.id in _part(pt, span):  # another step of its own part: they move as one, nothing to be clear of
+        return usual
     got = given_this_turn(pt, other)
     if not got:  # the other item kept its time: the note stays as it was
         return usual

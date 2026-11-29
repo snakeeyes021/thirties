@@ -12,6 +12,7 @@ import unittest
 from tests.fixtures import at
 from tests.test_routines import RoutineCase, TITLES
 from thirties_core.astronomy import set_debug_time
+from thirties_core.clock import format_clock, thirty_ceil
 from thirties_core.plan_log import model_call
 from thirties_core.plan_tools import NOT_DONE
 from thirties_core.sharing import SharingRules
@@ -37,7 +38,7 @@ class BinderyDay(RoutineCase):
                                              "parts": [{"start": "8:41 PM", "items": STEPS}]})
         self.assertFalse(put.startswith(NOT_DONE), put)
         self.plan(SEW, "3:12 PM", "45 min")
-        self.plan(DEMO, "4:31 PM", "25 min")
+        self.plan(DEMO, "4:44 PM", "25 min")
         set_debug_time(at("13:34"))
 
     def plan(self, title, start, length):
@@ -87,8 +88,9 @@ class TestTheOtherItemGotItsTimeThisMessage(BinderyDay):
     def test_an_attention_item_right_behind_the_demo_extends_the_clear_time(self):
         self.plan(CLASS, "5:16 PM", "165 min")
         _, closed = self.lengthen_and_follow()
-        self.assertIn(f"is clear of {DEMO} and {CLASS} from 8:30 PM", closed)
-        self.assertIn("move it to 8:30 PM now", closed)
+        clear = format_clock(thirty_ceil(self.span(CLASS).end_dt))  # the first block start after the class
+        self.assertIn(f"is clear of {DEMO} and {CLASS} from {clear}", closed)
+        self.assertIn(f"move it to {clear} now", closed)
 
     def test_a_background_item_right_behind_the_demo_does_not(self):
         self.plan(SCANS, "5:16 PM", "165 min")
@@ -138,6 +140,18 @@ class TestAPartIsToldOnce(BinderyDay):
                   for s in STEPS]
         results = self.message(LONGER, *calls)
         self.assertEqual(sum(r.count(f"{DEMO} was moved") for r in results), 1, results)
+
+    def test_a_step_is_never_told_it_is_clear_of_its_own_part(self):
+        calls = [("update_event", {"event": SEW, "end": "5:03 PM", "push_later": True})]
+        calls += [("update_event", {"event": self.span(s).id, "start": "5:03 PM", "because": LONGER})
+                  for s in STEPS]
+        results = self.message(LONGER, *calls)
+        for result, step in zip(results[1:], STEPS):
+            self.assertFalse(result.startswith(NOT_DONE), result)
+            for mate in (s for s in STEPS if s != step):
+                self.assertNotIn(f"{mate} was moved", result)
+                self.assertNotIn(f"clear of {mate}", result)
+                self.assertNotIn(f"come after {mate}", result)
 
 
 class TestNoAddition(BinderyDay):
