@@ -152,10 +152,14 @@ def inside_resized(pt: "PlanTools", span: "EventSpan") -> str:
         if old_end is None or other.id == span.id or other.status != SpanStatus.PLANNED:
             continue
         if old_end <= span.start_dt < other.end_dt:  # clear of it as it was, inside it as it is
+            # --- the first block clear of it and of what needs attention right behind it (clear_of.py) ---
+            from thirties_core.clear_of import clear_from
+            clear, _ = clear_from(pt, span, other)
+            # --- end clear of what's behind it ---
             return (f"{pt._title(other)} ended at {format_clock(old_end)} before this turn and now runs until "
                     f"{format_clock(other.end_dt)}, so {pt._title(span)} at {format_clock(span.start_dt)} is inside "
                     f"it. If it was to come after {pt._title(other)}, move it to "
-                    f"{format_clock(thirty_ceil(other.end_dt))} now; if they share the time, leave it.")
+                    f"{format_clock(clear)} now; if they share the time, leave it.")
     return ""
 # --- end placed inside ---
 
