@@ -117,8 +117,9 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
     {
         "name": "remember",
         "description": "Save a short note about how things work for this user (e.g. 'Probation items are maybes'): what "
-                       "they ask you to keep in mind, or say holds for them from now on. A passing remark about "
-                       "today is not a lasting rule; leave those out.",
+                       "they ask you to keep in mind, say holds for them from now on, or a correction to a habit of "
+                       "yours (an item you've suggested again after they turned it down). A passing remark about "
+                       "today alone is not a rule.",
         "parameters": {"note": "The note."},
         "required": ["note"],
     },
