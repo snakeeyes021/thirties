@@ -118,13 +118,10 @@ class TestTheSwitch(AgentModeCase):
         self.sched.config.assistant.agent_mode = False
         self.assertTrue(agent_mode.is_on(self.sched.config, self.sched.state_db))
 
-    def test_the_switch_is_offered_only_behind_the_developer_switch(self):
-        self.assertFalse(agent_mode.offered(self.sched.config, self.sched.state_db))
-        self.sched.config.assistant.offer_gemma = True
-        self.assertTrue(agent_mode.offered(self.sched.config, self.sched.state_db))
-        self.sched.config.assistant.offer_gemma = False
-        Settings(self.sched.state_db).set(agent_mode.SETTING, True)  # on: shown, so it can be turned off
-        self.assertTrue(agent_mode.offered(self.sched.config, self.sched.state_db))
+    def test_the_switch_is_always_offered(self):
+        for offer_gemma in (False, True):
+            self.sched.config.assistant.offer_gemma = offer_gemma
+            self.assertTrue(agent_mode.offered(self.sched.config, self.sched.state_db))
 
 
 # --- routing ---
@@ -594,12 +591,9 @@ class TestDeveloperOptionsSwitch(unittest.TestCase):
         group = gui.settings_rows.gemini_group(ctx)
         return {r.get_title(): r for r in gui._rows_of_type(group, gui.Adw.SwitchRow)}
 
-    def test_hidden_without_the_developer_switch(self):
-        self.assertNotIn(gui.settings_rows.AGENT_MODE_TITLE, self.switches())
-
-    def test_shown_with_it_off_and_it_turns_agent_mode_on_and_off(self):
-        with patch.dict(os.environ, {"THIRTIES_OFFER_GEMMA": "1"}):  # the developer switch
-            row = self.switches()[gui.settings_rows.AGENT_MODE_TITLE]
+    def test_shown_without_any_developer_switch_and_it_turns_agent_mode_on_and_off(self):
+        self.assertFalse(self.core.config.assistant.offer_gemma)
+        row = self.switches()[gui.settings_rows.AGENT_MODE_TITLE]  # always there, nothing else to turn on first
         self.assertFalse(row.get_active())
         db = self.core.scheduler.state_db
         row.set_active(True)

@@ -70,10 +70,9 @@ def is_on(config: Any = None, state_db: Any = None) -> bool:
 
 
 def offered(config: Any = None, state_db: Any = None) -> bool:
-    """Whether Developer options shows the switch: only with the developer switch on (the one that offers the
-    on-device model), or while Agent mode is on, so it can be turned off where it was turned on."""
-    from thirties_core.brains import gemma_offered
-    return gemma_offered(config) or is_on(config, state_db)
+    """Whether Developer options shows the switch: always. It used to show only behind the switch that offers the
+    on-device model, which has no control in the app, so the user had no way to find it."""
+    return True
 
 
 def for_manager(manager: Any) -> bool:

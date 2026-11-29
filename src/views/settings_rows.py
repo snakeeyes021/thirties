@@ -475,7 +475,7 @@ def agent_mode_hint() -> str:
 
 
 def agent_mode_row(ctx: SettingsContext, group: Adw.PreferencesGroup):
-    """The Agent mode switch (thirties_core/agent_mode/): only with the developer switch on, or while it's on."""
+    """The Agent mode switch (thirties_core/agent_mode/), always in Developer options."""
     from thirties_core import agent_mode
     db = getattr(getattr(ctx.core, "scheduler", None), "state_db", None)
     if not agent_mode.offered(ctx.config(), db):
