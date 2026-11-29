@@ -141,6 +141,8 @@ def events_to_spans(
     for event in events:
         mode = calendar_mode(event, modes)
         decision = decisions.get(event.id) or decisions.get(series_key(event))
+        if decision == "moved":  # moved to another day on the user's plan (calendar_move.py): off this day
+            decision = "decline"
         if decision == "not_mine":
             decision = None if NOT_MINE_SERIES_BECOMES == "show" else "decline"
             mode = "show" if NOT_MINE_SERIES_BECOMES == "show" else mode

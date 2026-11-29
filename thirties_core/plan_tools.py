@@ -88,8 +88,8 @@ TOOL_SPECS: List[Dict[str, Any]] = [
     {
         "name": "update_event",
         "description": "Change an existing item: new start and/or end, new duration, a shift, or a new title. A "
-                       "calendar event takes only a start or end the user gives for it (kept on their plan; the "
-                       "calendar itself isn't changed).",
+                       "calendar event takes only a start or end the user gives for it, or a to_day (kept on their "
+                       "plan; the calendar itself isn't changed).",
         "parameters": {
             "event": "The item's id (or its exact title).",
             "start": "New start clock time. Without an end or duration, an activity keeps its length (it moves); work and sleep keep their end.",
@@ -1281,6 +1281,13 @@ class PlanTools:
         if fixed not in (None, ""):
             self._set_fixed(span, _as_bool(fixed))
         if span.source == "calendar":
+            # --- a calendar event moved to another day: a copy there on the plan, never the calendar (calendar_move.py) ---
+            if to_day not in (None, "") and shift in (None, "") and not title:
+                from thirties_core.calendar_move import to_another_day
+                moved_on = to_another_day(self, span, to_day, start, end, duration)
+                if moved_on:
+                    return moved_on
+            # --- end another day ---
             # --- the user's own start or end for a calendar event, kept on the plan (calendar_times.py) ---
             from thirties_core.calendar_times import own_times
             old_end = span.end_dt
@@ -1306,6 +1313,13 @@ class PlanTools:
         if title:
             title, _ = self._words_for(title, span.task_id)
             self._separate_things(str(title))
+        # --- a calendar event's copy moved back to its own day: the calendar's occurrence returns (calendar_move.py) ---
+        if to_day not in (None, "") and span.source_event_id and not title:
+            from thirties_core.calendar_move import back_home
+            home = back_home(self, span, to_day)
+            if home:
+                return home
+        # --- end moved back ---
         if to_day not in (None, ""):
             if span.status == SpanStatus.PLANNED and span.end_dt > self._now():
                 # judged on the day it goes to: that day's meal windows, not today's
