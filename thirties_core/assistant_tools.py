@@ -116,7 +116,9 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
     },
     {
         "name": "remember",
-        "description": "Save a short note about how things work for this user (e.g. 'Probation items are maybes').",
+        "description": "Save a short note about how things work for this user (e.g. 'Probation items are maybes'): what "
+                       "they ask you to keep in mind, or say holds for them from now on. A passing remark about "
+                       "today is not a lasting rule; leave those out.",
         "parameters": {"note": "The note."},
         "required": ["note"],
     },
@@ -128,7 +130,8 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
     },
     {
         "name": "update_profile",
-        "description": "Add to or rewrite a section of the user profile: " + ", ".join(PROFILE_SECTIONS) + ".",
+        "description": "Add to or rewrite a section of the user profile: " + ", ".join(PROFILE_SECTIONS) + ". Only what "
+                       "the user asks you to keep, or says is how things are for them for good.",
         "parameters": {
             "section": "Section name.",
             "text": "What to add (one line) or the new section text.",
@@ -2564,17 +2567,9 @@ class AssistantTools(KindTools):
 
     # --- memory & profile ---
 
-    def _asked_to_keep(self) -> None:
-        """Only what the user asked to keep, or said is how things are for them (profile_guard.py)."""
-        from thirties_core.profile_guard import refusal
-        refused = refusal(getattr(self.pt, "user_message", None))
-        if refused:
-            raise ToolError(refused)
-
     def remember(self, note: str, **_: Any) -> str:
         if not str(note or "").strip():
             raise ToolError("The note is empty.")
-        self._asked_to_keep()
         saved = self.s.memory.add(str(note))
         return f"Remembered: {saved.text} (note id {saved.id})."
 
@@ -2584,7 +2579,6 @@ class AssistantTools(KindTools):
         return f"Forgot note {note_id}."
 
     def update_profile(self, section: str, text: str, replace: Any = False, **_: Any) -> str:
-        self._asked_to_keep()
         name = next((s for s in self.s.profile.sections() if s.lower() == str(section).strip().lower()), None)
         if name is None:
             name = next((s for s in PROFILE_SECTIONS if str(section).strip().lower() in s.lower()), None)
