@@ -8,11 +8,8 @@ until the user was told to spell the items out. So now:
   "skip", "not doing", ...), or one of their last RECENT_MESSAGES messages did and this one isn't a no ("the two I
   mentioned are still there" after a request that didn't go through). Which items it means is the model's reading,
   and it stands.
-- **Asked to keep it**: "keep the varnish", "put the oil change back where I had it", "revert the varnish", "drop
-  the thwart but keep the varnish and the sanding": the item named, or pointed back to, in a clause asking to keep
-  it, leave it or have its earlier place back (or in the list such a clause starts), never comes off on those
-  words. A keep said in one of the recent messages a removal ask still counts from holds too, unless this message
-  names the item (``kept``).
+- **Asked to keep it**: the model decides this too ("keep the varnish" asks for it, "you keep adding it" only uses
+  the word). No word pattern refuses a removal or a skip on its own.
 - **Talked about the item**: the message names it or points back to it (done_reference.check), even only to grumble
   about it ("why is the varnish coat still there, not happening"). Whether that means taking it off is the model's
   reading; the tool's answer carries a note when the words read more like a complaint about its place, so the
@@ -94,102 +91,6 @@ def removal_asked(pt: Any) -> bool:
     return asked(pt, _removal_words())
 
 
-# --- asked to keep it, or to put it back: never a removal ---
-KEEP_RE = re.compile(
-    r"\b(?:keep(?!\s+(?:\w+\s+){0,5}?(?:off|out|away)\b)|leave (?:\w+\s+){0,4}?(?:there|alone|where|be|as (?:it|is)|"
-    r"on|in place)\b|stay(?:s)? (?:where|there|put|on)|(?:put|bring) (?:\w+\s+){0,5}?back|restore|"
-    rf"don'?t (?:drop|remove|take|skip|cancel|touch|lose)|{_RESTORE})", re.IGNORECASE)
-
-
-def kept(pt: Any, title: str, ids: Any = ()) -> str:
-    """Why the user's words keep this item: they ask to keep it, leave it, or have its earlier place back ("put the
-    oil change back where I had it", "revert the varnish", "drop the thwart but keep the varnish and the sanding"),
-    in words that name it or point back to it naming nothing else. A keep in one of the recent messages a removal
-    ask still counts from (``earlier_messages``) holds too, until a message after it names the item. "" when they
-    don't."""
-    message = getattr(pt, "user_message", None)
-    if getattr(pt, "by_hand", False) or not message:
-        return ""
-    titles = []
-    for s in getattr(getattr(pt, "day_plan", None), "spans", None) or []:
-        try:
-            titles.append(pt._title(s))
-        except Exception:
-            titles.append(s.title)
-    others = [t for t in titles if t and t != title]
-    said = _kept_in(pt, message, title, others, ids)
-    for earlier in earlier_messages(pt):  # newest first
-        if said is not None:
-            break
-        said = _kept_in(pt, earlier, title, others, ())
-    return _kept_why(title) if said else ""
-
-
-def _kept_in(pt: Any, text: str, title: str, others: List[str], ids: Any) -> Optional[bool]:
-    """True when the text asks to keep the item; False when it names the item otherwise (it speaks for it, so an
-    older keep no longer holds); None when it says nothing about it. Each clause is read on its own, and a keep
-    carries on through the list it starts ("keep the varnish and the sanding"), up to a clause with other words in
-    it ("keep the varnish and take the sanding out"). A pointer ("keep it") counts only when ``ids`` are given: in
-    this turn's message, read with done_reference.check."""
-    from thirties_core.done_reference import _named, check
-    from thirties_core.write_guard import _CLAUSE_RE, _POINTER_RE
-    named_here = False
-    keeping = False
-    for clause in (c for c in _CLAUSE_RE.split(text or "") if c and c.strip()):
-        named = _named(clause, title, others)
-        named_here = named_here or named
-        if KEEP_RE.search(clause):
-            keeping = True
-        elif not (keeping and _only_items(clause, [title] + others)):
-            keeping = False
-            continue
-        if named:
-            return True
-        if ids and KEEP_RE.search(clause) and _POINTER_RE.search(clause) \
-                and not any(_named(clause, o, [x for x in others if x != o] + [title]) for o in others):
-            try:
-                held, _ = check(pt, title, [i for i in ids if i])
-            except Exception:
-                held = "?"
-            if held is None:
-                return True
-    return False if named_here else None
-
-
-def _only_items(clause: str, titles: List[str]) -> bool:
-    """The clause is only another entry in a list: every word in it is an item's word or a word that goes with a
-    name ("the sanding", "my thwart too"). One with any other word in it ("take the sanding out") says something
-    else."""
-    from thirties_core.done_fit import _is_its
-    words = re.findall(r"[a-z]+", re.sub(r"[‘’'`]", "", clause.lower()))
-    return bool(words) and all(w in _WITH_A_NAME or any(_is_its(w, t) for t in titles) for w in words)
-
-
-# the words that go with an entry in a list of items
-_WITH_A_NAME = {"the", "a", "an", "my", "our", "that", "this", "those", "these", "too", "also", "both", "as", "well"}
-
-
-def _kept_why(title: str) -> str:
-    return (f"The user asked to keep {title} or put it back, so it stays on the plan. If they want it somewhere "
-            "else, move it there.")
-# --- end asked to keep it ---
-
-
-def removal_refused(pt: "PlanTools", span: "EventSpan") -> Optional[str]:
-    """Why this item can't come off the plan on the user's words this turn, or None. Only the user's ask to keep it
-    or put it back holds it here; whether their words (a question, a grumble, a "not yet") take it off is the
-    model's reading. A removal with no basis at all from a later day is held before this
-    (plan_tools.remove_event)."""
-    message = getattr(pt, "user_message", None)
-    if getattr(pt, "by_hand", False) or message is None:
-        return None
-    title = pt._title(span)
-    keep = kept(pt, title, (span.id, span.task_id))  # asked to keep it or put it back: never a removal
-    if keep:
-        return keep
-    return None  # which items their words mean, and what they mean for each, is the model's reading
-
-
 def removal_note(pt: "PlanTools", span: "EventSpan") -> str:
     """A note on a removal the model read from a complaint about the item's place rather than an ask to take it
     off. The removal stands; the note lets the model put it back if that was the meaning. "" when there's nothing
@@ -204,8 +105,8 @@ def removal_note(pt: "PlanTools", span: "EventSpan") -> str:
     return ""
 
 
-__all__ = ["removal_refused", "removal_asked", "removal_note", "kept", "KEEP_RE", "asked", "recent_said",
-           "earlier_messages", "COMPLAINT_RE", "RECENT_MESSAGES"]
+__all__ = ["removal_asked", "removal_note", "asked", "recent_said", "earlier_messages", "COMPLAINT_RE",
+           "RECENT_MESSAGES"]
 
 
 def merge_readd(pt: "PlanTools", copies: Any, start: Any, end: Any = None, duration: Any = None) -> Optional[str]:

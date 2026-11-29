@@ -548,7 +548,7 @@ def check(pt: "PlanTools", title: str, ids: Iterable[str] = (),
 def skip_check(pt: "PlanTools", title: str, start: Optional[Any] = None) -> Optional[str]:
     """Why a skip can't go ahead. Which items a skip is for, and whether the words mean one, are the model's to read,
     as for a done: it stops only when the user's words name the item as not skipped (left out of the skip: "apart
-    from the stoneware, not getting to the bisque round", done_exceptions.py; or asked to keep it, change_asks.kept),
+    from the stoneware, not getting to the bisque round", done_exceptions.py),
     or when nothing gives it a basis: the words don't name the item, point back to it, ask for many at once, answer
     a reply listing it without asking anything ("too tired, skipping this morning" after a list), give a stretch of
     the day by two times that its planned start (``start``) lies in ("from 1:10 to 2:40 I was out"), or tell of a
@@ -561,10 +561,6 @@ def skip_check(pt: "PlanTools", title: str, start: Optional[Any] = None) -> Opti
     left = left_out(message, title, [t for t in titles if t != title], kind="skip")
     if left:
         return left
-    from thirties_core.change_asks import kept
-    keep = kept(pt, title)
-    if keep:
-        return keep
     picks = getattr(pt, "picked_dones", None)
     pt.picked_dones = None  # a skip is never a done for the reply to name
     try:

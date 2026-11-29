@@ -113,15 +113,16 @@ class TestAGiveUpOrAGrumbleIsNoDone(WordsCase):
 
 
 class TestAKeepIsNoRemoval(WordsCase):
-    """A keep or a restore naming the item, or a busy word about something else, let the item come off."""
+    """No word pattern refuses a removal as a keep; the model decides what the words ask for
+    ("you keep adding the varnish" uses the word without asking for anything)."""
 
-    def test_a_restore_or_keep_never_takes_it_off(self):
-        for words in ("put the paddle varnish back where I had it", "keep the paddle varnish",
-                      "drop the thwart sanding but keep the paddle varnish",
-                      "tonight is way too packed, keep the paddle varnish though"):
-            with self.subTest(words=words):
-                self.assertHeld(self.remove("Varnish the paddle", words))
-                self.assertEqual(len(self.planned("Varnish the paddle")), 1)
+    def test_a_keep_word_never_refuses_a_removal_by_itself(self):
+        self.assertWent(self.remove("Varnish the paddle", "you keep adding the paddle varnish, why"))
+        self.assertEqual(self.planned("Varnish the paddle"), [])
+
+    def test_even_a_plain_keep_is_the_models_reading(self):
+        self.assertWent(self.remove("Varnish the paddle", "keep the paddle varnish"))
+        self.assertEqual(self.planned("Varnish the paddle"), [])
 
     def test_the_other_item_still_comes_off(self):
         self.assertWent(self.remove("Sand the canoe thwart", "drop the thwart sanding but keep the paddle varnish"))
@@ -243,11 +244,11 @@ class TestOffTodaysListOnTheSameGrounds(LeaveBase):
         self.assertEqual(self.planned("Fix the gate"), [])
         self.assertNotIn("Fix the gate", self.body("n_today"))
 
-    def test_busy_words_about_something_else_or_a_keep_take_no_line_off(self):
+    def test_a_keep_word_takes_a_line_off_when_the_model_reads_it_so(self):
         self.untimed_line("Oil the hinges")
-        out = self.say("keep the hinges on today", "remove_event", {"event": "Oil the hinges"})
-        self.assertTrue(out.startswith("NOT_DONE"), out)  # asked to keep it: never a removal
-        self.assertIn("Oil the hinges", self.body("n_today"))
+        out = self.say("you keep putting the hinges on today", "remove_event", {"event": "Oil the hinges"})
+        self.assertFalse(out.startswith("NOT_DONE"), out)  # no word pattern stops it; the model decides
+        self.assertNotIn("Oil the hinges", self.body("n_today"))
 
 
 class ShopEvening(WordsCase):
@@ -437,10 +438,8 @@ class TestAPushBackIsNoAsk(ShopEvening):
             with self.subTest(words=words):
                 self.assertTrue(asks_for_change(words))
 
-    def test_a_keep_never_comes_off(self):
-        # asked to keep it, it stays; a move on a question is the model's call (it is told the message is a question)
-        self.assertHeld(self.remove("Restock the clay bins", self.PUSH_BACK[0]))
-        self.assertEqual(len(self.planned("Restock the clay bins")), 1)
+    def test_a_move_on_a_question_is_the_models_call(self):
+        # a move on a question is the model's call (it is told the message is a question)
         out = self.said("update_event", {"event": "Restock the clay bins", "start": "8:40 PM"}, self.PUSH_BACK[1])
         self.assertWent(out)
 

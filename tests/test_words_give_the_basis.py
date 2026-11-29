@@ -23,15 +23,7 @@ class Earlier:
 
 
 class TestARestoreNeverRemoves(WordsCase):
-    """Words asking for an item's earlier place named it, so the model's removal went through."""
-
-    def test_restore_words_keep_it(self):
-        for words in ("move the paddle varnish back to 8:40 like I had it", "revert the paddle varnish",
-                      "put the paddle varnish back how it was", "undo moving the paddle varnish",
-                      "the paddle varnish, the way I had it before"):
-            with self.subTest(words=words):
-                self.assertHeld(self.remove("Varnish the paddle", words))
-                self.assertEqual(len(self.planned("Varnish the paddle")), 1)
+    """Removals stand when the model makes them; this class kept its name from the old veto tests."""
 
     def test_an_ask_to_take_it_off_still_takes_it_off(self):
         self.assertWent(self.remove("Varnish the paddle", "take the paddle varnish off, I'm back to the kiln at 8"))
@@ -50,27 +42,7 @@ class TestAFullDayNamesNoItem(WordsCase):
 
 
 class TestAKeepHoldsPerClause(WordsCase, Earlier):
-    """A keep was missed when its sentence also said "out", or listed more than one item."""
-
-    def test_a_keep_beside_a_removal(self):
-        for words in ("keep paddle varnish and take sanding out",
-                      "keep the paddle varnish and take the thwart sanding out"):
-            with self.subTest(words=words):
-                self.assertHeld(self.remove("Varnish the paddle", words))
-                self.assertEqual(len(self.planned("Varnish the paddle")), 1)
-        self.assertWent(self.remove("Sand the canoe thwart", "keep the paddle varnish and take the thwart sanding out"))
-
-    def test_a_keep_over_a_list(self):
-        words = "drop the kiln wash, keep the paddle varnish and the thwart sanding"
-        self.assertHeld(self.remove("Sand the canoe thwart", words))
-        self.assertHeld(self.remove("Varnish the paddle", words))
-        self.assertWent(self.remove("Kiln wash the shelves", words))
-
-    def test_a_keep_said_a_message_ago_still_holds(self):
-        earlier = ["drop the kiln wash, keep the paddle varnish"]
-        self.assertHeld(self.said_after("remove_event", {"event": "Varnish the paddle"}, "go ahead", earlier))
-        self.assertEqual(len(self.planned("Varnish the paddle")), 1)
-        self.assertWent(self.said_after("remove_event", {"event": "Kiln wash the shelves"}, "go ahead", earlier))
+    """A later message can ask for an item an earlier one wanted kept: the newer words count."""
 
     def test_this_message_can_take_back_an_earlier_keep(self):
         earlier = ["keep the paddle varnish for now"]

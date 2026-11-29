@@ -1710,13 +1710,6 @@ class PlanTools:
             # items the user's words mean (a reply to a list just shown) is the model's reading there
             raise ToolError(f"The user's message doesn't name {self._title(span)}, so it stays on the plan. Remove "
                             "something only when the user asks for that item; ask them if it isn't clear.")
-        # --- a removal needs the user's words for that item, like a done (change_asks.py) ---
-        if not span.is_envelope and outer_tool() == "remove_event":
-            from thirties_core.change_asks import removal_refused
-            why = removal_refused(self, span)
-            if why:
-                raise ToolError(why)
-        # --- end a removal needs the user's words ---
         self._drop(span)
         self._save_plan_after_change()
         # --- asked to take it off, it leaves today's list too (off_today.py) ---

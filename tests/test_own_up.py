@@ -5,13 +5,23 @@ even when the reply already asked about the refused item, and in words that told
 """
 
 import unittest
+from unittest import mock
 
 from tests.test_conversation import ConversationTestCase, reply
+from thirties_core.assistant_tools import ToolError
 from thirties_core.own_up import handled, plain_line
+from thirties_core.plan_tools import PlanTools
 
 OLD_WORDS = ("didn't go through", "recorded yet")
-# the fern may go (named); Bake bread is refused (the user asked to keep it)
-ASKED = "repotting the fern can wait till the weekend, but keep the bread baking"
+# the fern may go; Bake bread's removal is refused by the test itself (why it's refused doesn't matter here)
+ASKED = "repotting the fern can wait till the weekend, and the bread baking too"
+_REMOVE = PlanTools.remove_event
+
+
+def _refuse_bread(self, event, *a, **k):
+    if "bread" in str(event).lower():
+        raise ToolError("Bake bread can't come off just now.")
+    return _REMOVE(self, event, *a, **k)
 
 
 class TestPlainWords(unittest.TestCase):
@@ -34,6 +44,9 @@ class OwnUpCase(ConversationTestCase):
         super().setUp()
         for title, start in (("Repot the fern", "1:00 PM"), ("Bake bread", "5:00 PM")):
             self.manager.tools.execute("add_event", {"title": title, "start": start, "duration": "30 min"})
+        patcher = mock.patch.object(PlanTools, "remove_event", _refuse_bread)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def calls(self):
         return reply('CALL remove_event {"event": "Repot the fern"}\nCALL remove_event {"event": "Bake bread"}')

@@ -364,9 +364,8 @@ def drop_meant(pt: "PlanTools", title: str) -> bool:
 def remove_listed(pt: "PlanTools", event: Any, today_list: Any = None) -> Optional[str]:
     """remove_event for an item on today's list with no time: off the list, as the model chose (``today_list``,
     off by default). Which line the user meant is the model's reading, even when their words name none of them
-    (a reply to a list just shown): a line on today's list can be put back. What holds is the floor: never one
-    they asked to keep. None when the event isn't such an item (the caller says it isn't on the schedule)."""
-    from thirties_core.plan_tools import ToolError
+    (a reply to a list just shown), since a removed line can always return. Returns None for an event that isn't
+    such an item (the caller then says it isn't on the schedule)."""
     name = str(event or "").strip()
     a = _assistant(pt)
     if not name or a is None:
@@ -375,11 +374,7 @@ def remove_listed(pt: "PlanTools", event: Any, today_list: Any = None) -> Option
     line = today_line(pt, task.title if task is not None else name, task.id if task is not None else None)
     if line is None:
         return None
-    # asked for: which line is the model's reading; never one the user asked to keep (change_asks.py)
-    from thirties_core.change_asks import kept
-    keep = kept(pt, line, [task.id] if task is not None else [])
-    if keep:
-        raise ToolError(keep)
+    # the model decides which line is meant, and whether it should stay; no word pattern overrides that
     choice = list_choice(today_list)
     said = leave_list(pt, line, task.id if task is not None else None, choice, also=False).strip()
     return f"{said} (It had no time on the schedule.)"

@@ -226,9 +226,7 @@ class TestASkipIsReadTheSameWay(StudioBase):
         self.assertTrue(out.startswith(NOT_DONE), out)
         self.assertEqual(self.span(WEDGE).status, SpanStatus.PLANNED, out)
 
-    def test_kept_by_name_or_no_skip_said_stays(self):
-        out = self.skip("The bisque round can go, but keep the kiln log.", LOG)
-        self.assertTrue(out.startswith(NOT_DONE), out)
+    def test_no_skip_said_stays(self):
         out = self.skip("what's next after the wheel bay?", GLAZE)
         self.assertTrue(out.startswith(NOT_DONE), out)
         self.assertEqual(self.span(GLAZE).status, SpanStatus.PLANNED)
