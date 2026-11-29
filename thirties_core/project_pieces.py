@@ -416,6 +416,7 @@ def credit_overrun(assistant, span, planned_end: datetime) -> str:
                  if s.id != span.id and s.status == SpanStatus.PLANNED and not s.is_envelope and not s.tentative
                  and s.category in (SpanCategory.ACTIVITY, SpanCategory.TASK) and s.source != "calendar"
                  and not pt._is_fixed(s) and not pt._is_routine(s)
+                 and assistant._routine_of(s.title) is None  # a routine's step stays with its part
                  and s.start_dt < span.end_dt and s.end_dt > used_from]
     moved = _replace_displaced(assistant, displaced, span.end_dt) if displaced else []
     if db is not None:

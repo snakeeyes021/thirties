@@ -1665,7 +1665,10 @@ class AssistantTools(KindTools):
             result += which_times(span.actual_start, span.actual_end, said_start, said_end, guessed)
         said_end =finished not in (None, "") or (started not in (None, "") and duration not in (None, ""))
         credited = ""
-        if st in (SpanStatus.DONE, SpanStatus.PARTIAL) and said_end and not guessed and span.end_dt > planned_end:
+        # a tick in the app's own controls gives the click as the end: when it was ticked, not a reported finish,
+        # so it is never an overrun that moves other items
+        if (st in (SpanStatus.DONE, SpanStatus.PARTIAL) and said_end and not guessed and not self.pt.by_hand
+                and span.end_dt > planned_end):
             from thirties_core.project_pieces import credit_overrun  # the user kept going: progress, not a miss
             credited = credit_overrun(self, span, planned_end)
         if not span.task_id and span.category in (SpanCategory.TASK, SpanCategory.ACTIVITY):
