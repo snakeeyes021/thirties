@@ -740,6 +740,15 @@ class RoutineTools:
         except ValueError:
             return {}
 
+    def set_up_elsewhere(self, day: date, now: datetime, by: str) -> None:
+        """The day was set up by someone else (Agent mode: Gemini built it): the same records set_up_day writes,
+        with nothing placed by the app, so set_up_day leaves that day as it is. Never over a day already set up."""
+        if self.db is None or self.db.get_sync_meta(self._setup_key(day)):
+            return
+        self.db.set_sync_meta(f"day_built_at:{day.isoformat()}", now.isoformat())  # check-ins
+        self.db.set_sync_meta(self._setup_key(day), json.dumps(
+            {"state": "done", "placed": [], "moved": [], "unplaced": [], "on_today": [], "by": by}))
+
     def on_today_for(self, day: date) -> set:
         """What the set-up put on the Today note for that day (the morning reset leaves it there)."""
         return {t.lower() for t in self.set_up_state(day).get("on_today", [])}

@@ -107,13 +107,17 @@ def before_the_agent(manager: Any) -> None:
 
 def morning_built(manager: Any, day: Any) -> None:
     """Gemini set the plan for the day being lived during the user's turn: the morning is done, recorded as a usual
-    turn's morning records it (morning.mark_done), so the background never builds a second one over it."""
+    turn's morning records it (morning.mark_done), so the background never builds a second one over it; and the
+    day counts as set up (routines.set_up_elsewhere), so a later usual turn doesn't place the routines again."""
     from thirties_core import morning
     db = manager.scheduler.state_db if manager.scheduler is not None else None
     plan = manager.day_plan
     if db is None or day != plan.target_date or not manager.tools.is_current(plan) or morning.is_done(db, day):
         return
     morning.mark_done(db, day, _now(manager), "in_conversation")
+    assistant = getattr(manager.tools, "assistant", None)
+    if assistant is not None:
+        assistant.routines.set_up_elsewhere(day, _now(manager), "Agent mode")
 
 
 # --- "said once" ---

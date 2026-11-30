@@ -717,6 +717,26 @@ class TestTheMorningAfterAnAgentBuild(AgentTurnCase):
         self.assertTrue(out.endswith("Usual reply."))
         prepare.assert_not_called()
 
+    def test_after_an_agent_morning_a_usual_turn_places_no_routine_steps(self):
+        db = self.sched.state_db
+        self.say("morning, I'm up", "08:45", self.plan_today())
+        self.assertEqual(db.get_sync_meta(f"day_built_at:{DAY.isoformat()}"), at("08:45").isoformat())
+        self.engine.set_next_response({"role": "assistant", "content": "Usual reply.", "tool_calls": []})
+        self.say("what's after the clay?", "09:15", ok=False)  # handed to the usual assistant
+        titles = [s.title for s in self.sched.build_day_plan(DAY)[0].spans if s.source != "calendar"]
+        self.assertNotIn("Unlock the tool wall", titles)  # the routine isn't placed a second time
+        self.assertNotIn("Switch on the dust extractor", titles)
+        self.assertIn("Wedge the stoneware", titles)
+
+    def test_without_an_agent_morning_the_usual_turn_sets_up_the_day_as_before(self):
+        db = self.sched.state_db
+        self.say("is the kiln free?", "08:45", reply="It is.")  # no plan set: no morning yet
+        self.assertIsNone(db.get_sync_meta(f"day_set_up:{DAY.isoformat()}"))
+        self.engine.set_next_response({"role": "assistant", "content": "Usual morning.", "tool_calls": []})
+        self.say("what's after the clay?", "09:15", ok=False)
+        self.assertTrue(db.get_sync_meta(f"day_set_up:{DAY.isoformat()}"))  # set up by the usual turn
+        self.assertNotIn('"by": "Agent mode"', db.get_sync_meta(f"day_set_up:{DAY.isoformat()}"))
+
     def test_when_the_agent_fails_before_building_the_day_the_usual_assistant_builds_it(self):
         from thirties_core import morning
         db = self.sched.state_db
