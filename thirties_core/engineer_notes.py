@@ -4,8 +4,7 @@ When the user writes a note to the people who build Thirties ("note to the engin
 it's for them to catch, not for the assistant to do anything about (10-24). Python spots it, keeps it in the app's
 own database with when and where it was said, and mirrors every open note to a plain file next to the database
 (``notes-to-engineers.md``), so anyone reviewing the app can read them at a glance (``python3 -m
-thirties_core.engineer_notes`` prints them too). The assistant can list them when asked ("what have I told the
-engineers?").
+thirties_core.engineer_notes`` prints them too). The app itself never shows them.
 
 A message that is only a note gets a short acknowledgement from Python and never reaches the model, so nothing in
 it can be acted on. For a note inside a longer message, the model is told (before the message) which part is the
@@ -189,12 +188,10 @@ def take(db, message: str, via: str = "", at: Optional[datetime] = None) -> Tupl
 @dataclass
 class Turn:
     """This turn's notes for the engineers, on the plan tools (``tools.engineer_turn``): the user's message as
-    they sent it, where it came from, every note kept this turn (Python's or the model's), and whether the kept
-    notes were listed this turn (a reply listing them says "kept" truthfully)."""
+    they sent it, where it came from, and every note kept this turn (Python's or the model's)."""
     message: str = ""
     via: str = ""
     kept: List[EngineerNote] = None
-    listed: bool = False
 
     def __post_init__(self) -> None:
         self.kept = list(self.kept or [])
@@ -227,12 +224,6 @@ def hidden_instruction(note: EngineerNote) -> str:
 # --- tools ---
 
 ENGINEER_TOOL_SPECS: List[Dict[str, Any]] = [{
-    "name": "engineer_notes",
-    "description": "List the notes the user has left for the engineers who build Thirties (kept for them to review; "
-                   "never acted on). Use when the user asks what they've told the engineers.",
-    "parameters": {},
-    "required": [],
-}, {
     "name": "note_for_engineers",
     "description": "Keep a note the user addresses to the people who build Thirties (engineers, developers, "
                    "builders, the team that makes the app), whatever the wording: a complaint about the app, a bug, "
@@ -242,19 +233,8 @@ ENGINEER_TOOL_SPECS: List[Dict[str, Any]] = [{
     "parameters": {"text": "The note, in the user's own words."},
     "required": ["text"],
 }]
-# neither changes the plan (and a note is often a question, which no plan change may follow)
-ENGINEER_READ_ONLY = {"engineer_notes", "note_for_engineers"}
-
-
-def list_tool(db, tools=None) -> str:
-    if tools is not None:
-        turn_of(tools).listed = True
-    if db is None:
-        return "No notes for the engineers."
-    notes = EngineerNotes(db).notes()
-    if not notes:
-        return "No notes for the engineers are waiting."
-    return "Kept for the engineers:\n" + "\n".join(f"{n.at[:10]}: {n.text}" for n in notes)
+# it never changes the plan (and a note is often a question, which no plan change may follow)
+ENGINEER_READ_ONLY = {"note_for_engineers"}
 
 
 def keep_tool(db, tools, text: str = "") -> str:
@@ -294,9 +274,9 @@ def _claims(sentence: str) -> bool:
 
 
 def false_kept_claim(tools, reply: str) -> bool:
-    """The reply says a note was kept for (or passed on to) the engineers, and none was kept or listed this turn."""
+    """The reply says a note was kept for (or passed on to) the engineers, and none was kept this turn."""
     turn = turn_of(tools)
-    if turn.kept or turn.listed:
+    if turn.kept:
         return False
     return any(_claims(s) for s in re.split(r"(?<=[.!?])\s+|\n+", reply or ""))
 
@@ -331,4 +311,4 @@ if __name__ == "__main__":
 __all__ = ["EngineerNotes", "EngineerNote", "split", "without_note", "as_said", "only_a_note", "take",
            "hidden_instruction", "ACK", "Turn", "start_turn", "turn_of", "keep_tool", "false_kept_claim",
            "without_false_kept", "CHECK",
-           "ENGINEER_TOOL_SPECS", "ENGINEER_READ_ONLY", "list_tool", "FILE_NAME"]
+           "ENGINEER_TOOL_SPECS", "ENGINEER_READ_ONLY", "FILE_NAME"]

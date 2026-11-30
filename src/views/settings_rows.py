@@ -1094,33 +1094,6 @@ def reminders_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     return group
 
 
-def engineer_notes_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
-    """The notes the user left for the engineers: how many, and a read-only view of them."""
-    group = Adw.PreferencesGroup()
-    try:
-        from thirties_core.engineer_notes import EngineerNotes
-        store = EngineerNotes(ctx.core.scheduler.state_db)
-        notes = store.notes()
-    except Exception:  # not in this build, or nothing to read
-        group.set_visible(False)
-        return group
-    count = len(notes)
-    row = Adw.ActionRow(title="Notes to the engineers", activatable=True,
-                        subtitle="None waiting" if not count else f"{count} waiting to be read"
-                        if count != 1 else "1 waiting to be read")
-    row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
-
-    def show(_row) -> None:
-        from thirties.views.engineer_notes_dialog import EngineerNotesDialog
-        dialog = EngineerNotesDialog(store.notes())
-        dialog.present(ctx.parent if ctx.parent is not None else row.get_root())
-        group.dialog = dialog
-    row.connect("activated", show)
-    group.add(row)
-    group.row = row
-    return group
-
-
 def messages_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     group = Adw.PreferencesGroup(title="Messages",
                                  description="Sent to your desktop and, if paired, your phone, never while you're "

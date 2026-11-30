@@ -24,7 +24,6 @@ class PreferencesDialog(Adw.PreferencesDialog):
             for build in groups:
                 page.add(build(ctx))
             if title == "Assistant":
-                page.add(rows.engineer_notes_group(ctx))
                 page.add(rows.gemini_group(ctx))
             self.add(page)
         self.connect("closed", lambda *_: ctx.flush())

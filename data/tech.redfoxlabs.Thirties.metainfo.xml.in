@@ -94,7 +94,7 @@
           <li>The sun and the moon on request: the next sunrise, the moon's phase, and the next full and new moon, worked out for where you are</li>
           <li>A daily check of your theatre for rush tickets, off until you ask for it: tell Thirties the theatre and the page that lists its shows. Preferences has its switch, and one for the keep-in-touch nudges</li>
           <li>Thirties always works with the model and settings you chose: if its config file can't be read, reminders, check-ins, Telegram and sync don't start on stand-in choices until the file is fixed</li>
-          <li>A note to the engineers ("note to the engineers: the check-in came twice") is kept for them to read and never acted on, and Preferences shows the notes you've left</li>
+          <li>A note to the engineers ("for the developers: the timer label overlapped") is kept for them to read and never acted on</li>
         </ul>
       </description>
     </release>

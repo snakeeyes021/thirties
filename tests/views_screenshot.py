@@ -367,43 +367,25 @@ def scene_before_today_narrow(out: Path, prefix: str) -> list:
 
 
 def scene_reminders(out: Path, prefix: str) -> list:
-    """Preferences: the Reminders switches (rush tickets, keep in touch) and the notes left for the engineers, with
-    modules stood in by their own names (they're on another branch)."""
+    """Preferences: the Reminders switches (rush tickets, keep in touch), with modules stood in by their own names
+    (they're on another branch)."""
     import types
     from unittest import mock
     from thirties.views import settings_rows
-    from thirties.views.engineer_notes_dialog import EngineerNotesDialog
     from thirties_core.app_core import AppCore
     from thirties_core.config import ThirtiesConfig
     import thirties_core
-    notes = [types.SimpleNamespace(id="a1", at="2026-11-14T09:05:00-05:00", via="telegram",
-                                   text="the check-in came twice this morning",
-                                   message="note to the engineers: the check-in came twice this morning. Also, "
-                                           "move lunch to 1", state="open"),
-             types.SimpleNamespace(id="b2", at="2026-11-15T14:10:00-05:00", via="app",
-                                   text="the week view feels cramped on the laptop",
-                                   message="note to the devs: the week view feels cramped on the laptop", state="open")]
     modules = {"thirties_core.tickets": types.SimpleNamespace(SETTING="tickets.rush"),
-               "thirties_core.people": types.SimpleNamespace(SETTING="people.nudges"),
-               "thirties_core.engineer_notes": types.SimpleNamespace(
-                   EngineerNotes=lambda db: types.SimpleNamespace(notes=lambda: list(notes)))}
+               "thirties_core.people": types.SimpleNamespace(SETTING="people.nudges")}
     core = AppCore(use_keyring=False, config=ThirtiesConfig())
     ctx = settings_rows.SettingsContext(core)
     with mock.patch.dict(sys.modules, modules), \
             mock.patch.object(thirties_core, "tickets", modules["thirties_core.tickets"], create=True), \
-            mock.patch.object(thirties_core, "people", modules["thirties_core.people"], create=True), \
-            mock.patch.object(thirties_core, "engineer_notes", modules["thirties_core.engineer_notes"], create=True):
+            mock.patch.object(thirties_core, "people", modules["thirties_core.people"], create=True):
         page = Adw.PreferencesPage()
         page.add(settings_rows.reminders_group(ctx))
-        page.add(settings_rows.engineer_notes_group(ctx))
-    path = out / f"{prefix}preferences_reminders_and_engineer_notes.png"
-    shots = [(path, render(page, 640, 420, path))]
-    dialog = EngineerNotesDialog(notes)
-    content = dialog.get_child()
-    dialog.set_child(None)
-    path = out / f"{prefix}engineer_notes.png"
-    shots.append((path, render(content, 520, 460, path)))
-    return shots
+    path = out / f"{prefix}preferences_reminders.png"
+    return [(path, render(page, 640, 300, path))]
 
 
 def scene_days_ahead(out: Path, prefix: str) -> list:

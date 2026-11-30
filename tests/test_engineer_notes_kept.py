@@ -134,14 +134,6 @@ class KeptThroughTheTurn(unittest.TestCase):
         self.assertNotIn("developers", out)
         self.assertIn("free all afternoon", out)
 
-    def test_listing_the_kept_notes_is_no_false_claim(self):
-        EngineerNotes(self.sched.state_db).add("the proof preview flips sideways", via="app")
-        self.engine.responses = [call("engineer_notes"),
-                                 reply("Your note kept for the engineers: proof preview flips sideways.")]
-        out = self.m.send_user_message("what have I told the builders so far?")
-        self.assertIn("kept for the engineers", out)
-        self.assertEqual(len(self.engine.call_history), 2)  # no send-back
-
 
 if __name__ == "__main__":
     unittest.main()

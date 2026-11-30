@@ -189,15 +189,13 @@ class PreferencesLaneTests(unittest.TestCase):
         self.assertIsNone(group.one_off_row)
         self.assertIsNone(group.done_row)
 
-    def lane_m(self, notes=()):
-        """Tickets, people and engineer_notes, stood in by their own names (they aren't merged here)."""
+    def lane_m(self):
+        """Tickets and people, stood in by their own names (they aren't merged here)."""
         import sys
         import types
         from unittest import mock
         modules = {"thirties_core.tickets": types.SimpleNamespace(SETTING="tickets.rush"),
-                   "thirties_core.people": types.SimpleNamespace(SETTING="people.nudges"),
-                   "thirties_core.engineer_notes": types.SimpleNamespace(
-                       EngineerNotes=lambda db: types.SimpleNamespace(notes=lambda: list(notes)))}
+                   "thirties_core.people": types.SimpleNamespace(SETTING="people.nudges")}
         self.enterContext(mock.patch.dict(sys.modules, modules))
         import thirties_core
         for name, module in modules.items():
@@ -221,32 +219,31 @@ class PreferencesLaneTests(unittest.TestCase):
         import sys
         from unittest import mock
         from thirties.views import settings_rows
-        with mock.patch.dict(sys.modules, {"thirties_core.tickets": None, "thirties_core.people": None,
-                                           "thirties_core.engineer_notes": None}):
+        with mock.patch.dict(sys.modules, {"thirties_core.tickets": None, "thirties_core.people": None}):
             ctx = settings_rows.SettingsContext(self.core)
             self.assertFalse(settings_rows.reminders_group(ctx).get_visible())
-            self.assertFalse(settings_rows.engineer_notes_group(ctx).get_visible())
 
-    def test_the_notes_left_for_the_engineers(self) -> None:
-        import types
+    def test_the_notes_left_for_the_engineers_are_never_shown(self) -> None:
+        from unittest import mock
         from thirties.views import settings_rows
-        from thirties.views.engineer_notes_dialog import EngineerNotesDialog
-        notes = [types.SimpleNamespace(id="a1", at="2026-11-14T09:05:00-05:00", via="telegram",
-                                       text="the check-in came twice", message="note to the engineers: the check-in "
-                                       "came twice. Also move lunch to 1", state="open"),
-                 types.SimpleNamespace(id="b2", at="2026-11-15T14:10:00-05:00", via="app",
-                                       text="the week view is cramped", message="the week view is cramped",
-                                       state="open")]
-        self.lane_m(notes)
-        group = settings_rows.engineer_notes_group(settings_rows.SettingsContext(self.core))
-        self.assertTrue(group.get_visible())
-        self.assertEqual(group.row.get_subtitle(), "2 waiting to be read")
-        dialog = EngineerNotesDialog(notes)
-        self.assertEqual([r.get_title() for r in dialog.rows], ["the week view is cramped", "the check-in came twice"])
-        self.assertEqual(dialog.rows[0].get_subtitle(), "Sunday, November 15, 2:10 PM, in the app")
-        self.assertIn("Saturday, November 14, 9:05 AM, on Telegram\nSaid in: note to the engineers",
-                      dialog.rows[1].get_subtitle())
-        self.assertEqual(EngineerNotesDialog([]).rows, [])
+        from thirties.views.preferences import PreferencesDialog
+        self.assertFalse(hasattr(settings_rows, "engineer_notes_group"))
+        groups, add = [], Adw.PreferencesPage.add
+        with mock.patch.object(Adw.PreferencesPage, "add", lambda page, group: groups.append(group) or add(page, group)):
+            PreferencesDialog(self.core)
+        titles = []
+
+        def walk(w):
+            if hasattr(w, "get_title") and isinstance(w.get_title(), str):
+                titles.append(w.get_title())
+            c = w.get_first_child()
+            while c is not None:
+                walk(c)
+                c = c.get_next_sibling()
+        for group in groups:
+            walk(group)
+        self.assertNotIn("Notes to the engineers", titles)
+        self.assertIn("Developer options", titles)  # the Assistant page was built and read
 
 
 @unittest.skipUnless(GTK, "GTK 4 / libadwaita or a display is not available")

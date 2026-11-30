@@ -65,15 +65,15 @@ class KeptNotesTest(unittest.TestCase):
         self.assertEqual(len(EngineerNotes(self.sched.state_db).notes()), 1)
         self.assertNotIn("kept for them", " ".join(h["content"] for h in self.m.history()))  # hidden from the chat
 
-    def test_easy_to_see_a_file_beside_the_database_and_a_tool(self):
+    def test_easy_to_see_a_file_beside_the_database_never_in_the_app(self):
         store = EngineerNotes(self.sched.state_db)
         store.add("the morning message came at 3 AM", via="telegram")
         text = store.file.read_text(encoding="utf-8")
         self.assertIn("# Notes to the engineers", text)
         self.assertIn("the morning message came at 3 AM", text)
         self.assertIn("(telegram)", text)
-        out = self.m.tools.execute("engineer_notes", {})
-        self.assertIn("the morning message came at 3 AM", out)
+        names = [spec["name"] for spec in engineer_notes.ENGINEER_TOOL_SPECS]
+        self.assertEqual(names, ["note_for_engineers"])  # kept, never listed back to the user
         note = store.notes()[0]
         again = store.add("the morning message came at 3 AM", via="telegram")  # a retried turn: kept once
         self.assertEqual(again.id, note.id)

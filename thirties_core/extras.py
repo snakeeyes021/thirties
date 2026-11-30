@@ -26,7 +26,6 @@ EXTRA_READ_ONLY = (set(engineer_notes.ENGINEER_READ_ONLY) | media_picks.MEDIA_RE
 def extra_handlers(assistant) -> Dict[str, Callable[..., str]]:
     """The handlers, bound to the assistant's tools (``assistant._db`` is the app's database)."""
     return {
-        "engineer_notes": lambda **_: engineer_notes.list_tool(assistant._db, assistant.pt),
         "note_for_engineers": lambda text="", **_: engineer_notes.keep_tool(assistant._db, assistant.pt, text),
         "suggest_media": lambda kind="", alongside="", **_: media_picks.suggest(assistant, kind, alongside),
         "log_contact": lambda person="", how="", when=None, note="", **_: people.log_contact(
