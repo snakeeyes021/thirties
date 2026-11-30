@@ -498,6 +498,35 @@ class TestPlanTools(AgentModeCase):
         titles = {s.title for s in plan.spans if s.source == "user"}
         self.assertEqual(titles, {"Sort the sandpaper", "Oil the bandsaw"})
 
+    def test_read_plan_marks_what_set_plan_keeps(self):
+        db = self.sched.state_db
+        db.upsert_span(EventSpan("rest1", "Lights out", at("22:40"), at("23:55"), SpanCategory.SLEEP,
+                                 source="routine"))
+        db.upsert_span(EventSpan("mine1", "Sort the sandpaper", at("16:20"), at("16:50"), SpanCategory.TASK))
+        db.upsert_span(EventSpan("done1", "Oil the bandsaw", at("09:40"), at("10:05"), SpanCategory.ACTIVITY,
+                                 status=SpanStatus.DONE))
+        rows = {i["title"]: i for i in self.call(self.tools(), "read_plan")["items"]}
+        self.assertEqual(rows["Lights out"]["stays"], "the app's own sleep")
+        self.assertEqual(rows["Oil the bandsaw"]["stays"], "already done")
+        self.assertNotIn("stays", rows["Sort the sandpaper"])  # set_plan replaces it
+
+    def test_set_plan_never_adds_a_second_copy_of_an_item_that_stays(self):
+        db = self.sched.state_db
+        db.upsert_span(EventSpan("rest1", "Lights out", at("22:40"), at("23:55"), SpanCategory.SLEEP,
+                                 source="routine"))
+        t = self.tools()
+        out = self.call(t, "set_plan", items=[
+            {"title": "Load the bisque kiln", "start": "10:20", "length": 40},
+            {"title": "lights  OUT", "start": "10:40 PM", "length": 75}])
+        self.assertEqual(out["not_added"],
+                         ["not added: lights  OUT (22:40) is an item that stays, already on the plan"])
+        self.assertEqual([i["title"] for i in out["items"]], ["Load the bisque kiln"])
+        plan, _ = self.sched.build_day_plan(DAY)
+        self.assertEqual(sum(1 for s in plan.spans if s.title.lower() == "lights out"), 1)
+        # the same title at another time is a new item, not a copy
+        out = self.call(t, "set_plan", items=[{"title": "Lights out", "start": "9:20 PM", "length": 20}])
+        self.assertNotIn("not_added", out)
+
     def test_set_plan_refuses_an_unreadable_item_and_changes_nothing(self):
         t = self.tools()
         out = self.call(t, "set_plan", items=[{"title": "Wedge clay", "start": "whenever", "length": 30}])

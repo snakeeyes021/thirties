@@ -352,6 +352,28 @@ class AgentTools:
     def _hhmm(dt: datetime) -> str:
         return dt.strftime("%H:%M")
 
+    @staticmethod
+    def _replaceable(s) -> bool:
+        """What set_plan replaces: the planned tasks and activities the person (or Gemini) put on the day."""
+        from thirties_core.models import SpanStatus
+        return (s.source == "user" and s.status == SpanStatus.PLANNED
+                and getattr(s.category, "value", s.category) in ("task", "activity"))
+
+    @staticmethod
+    def _stays_why(s) -> str:
+        """Why set_plan keeps an item as it is, in a few words (only for items it keeps)."""
+        kind = getattr(s.category, "value", str(s.category))
+        status = getattr(s.status, "value", str(s.status))
+        if status != "planned":
+            return f"already {status}"
+        if kind == "sleep":
+            return "the app's own sleep"
+        if kind == "work":
+            return "work hours"
+        if s.source == "routine":
+            return "placed by the app from a routine"
+        return f"placed by the app ({s.source or kind})"
+
     def _span_row(self, s) -> Dict[str, Any]:
         row = {"id": s.id, "title": s.title, "start": self._hhmm(s.start_dt), "end": self._hhmm(s.end_dt),
                "length": int((s.end_dt - s.start_dt).total_seconds() // 60),
@@ -359,6 +381,8 @@ class AgentTools:
                "status": getattr(s.status, "value", str(s.status))}
         if s.start_dt.date() != s.end_dt.date():
             row["ends_next_day"] = True
+        if not self._replaceable(s):  # set_plan keeps it as it is: it never goes in set_plan's items
+            row["stays"] = self._stays_why(s)
         for key, value in (("note", s.notes), ("task_ref", s.task_id), ("firm", s.is_firm),
                            ("tentative", s.tentative), ("whose", s.whose)):
             if value:
@@ -382,7 +406,7 @@ class AgentTools:
 
     def t_set_plan(self, items: List[Dict[str, Any]], day: Optional[str] = None) -> Dict[str, Any]:
         from thirties_core.clock import ClockError, parse_duration_minutes, resolve_clock
-        from thirties_core.models import EventSpan, SpanCategory, SpanStatus, new_span_id
+        from thirties_core.models import EventSpan, SpanCategory, new_span_id
         plan, _ = self._plan(day)
         if not isinstance(items, list):
             raise ToolError("items must be a list of {title, start, length, note?, task_ref?}.")
@@ -399,8 +423,11 @@ class AgentTools:
             new.append(EventSpan(new_span_id(), str(item["title"]).strip(), start, start + timedelta(minutes=minutes),
                                  SpanCategory.TASK if task_ref else SpanCategory.ACTIVITY, source="user",
                                  task_id=task_ref, notes=str(item.get("note") or "")))
-        replaced = [s for s in plan.spans if s.source == "user" and s.status == SpanStatus.PLANNED
-                    and getattr(s.category, "value", s.category) in ("task", "activity")]
+        replaced = [s for s in plan.spans if self._replaceable(s)]
+        # an item that stays is already on the plan: the same title at the same start isn't added a second time
+        kept = {(" ".join(s.title.lower().split()), s.start_dt) for s in plan.spans if not self._replaceable(s)}
+        not_added = [s for s in new if (" ".join(s.title.lower().split()), s.start_dt) in kept]
+        new = [s for s in new if s not in not_added]
         db = self.scheduler.state_db
         for s in replaced:
             db.delete_span(s.id)
@@ -409,8 +436,12 @@ class AgentTools:
         self.journal.append({"kind": "plan", "verb": "set_plan", "day": plan.target_date.isoformat(),
                              "before": [s.to_dict() for s in replaced], "after": [s.id for s in new],
                              "args": {"items": items}})
-        return {"ok": True, "day": plan.target_date.isoformat(), "replaced": len(replaced),
-                "items": [self._span_row(s) for s in sorted(new, key=lambda s: s.start_dt)]}
+        out = {"ok": True, "day": plan.target_date.isoformat(), "replaced": len(replaced),
+               "items": [self._span_row(s) for s in sorted(new, key=lambda s: s.start_dt)]}
+        if not_added:
+            out["not_added"] = [f"not added: {s.title} ({self._hhmm(s.start_dt)}) is an item that stays, already on "
+                                "the plan" for s in not_added]
+        return out
 
     def t_now(self) -> Dict[str, Any]:
         from thirties_core.astronomy import get_current_time

@@ -59,7 +59,9 @@ TOOLS = [
                     "the plan to the person in half-hour blocks.",
      "inputSchema": {"type": "object", "required": ["items"], "properties": {
          "day": _DAY,
-         "items": {"type": "array", "items": {"type": "object", "required": ["title", "start", "length"],
+         "items": {"type": "array",
+                   "description": "Never send an item read_plan flags as \"stays\".",
+                   "items": {"type": "object", "required": ["title", "start", "length"],
                                               "properties": {
              "title": {"type": "string"},
              "start": {"type": "string", "description": "Clock time, e.g. '14:30' or '2:30 PM'."},
