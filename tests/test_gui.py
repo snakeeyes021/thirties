@@ -1175,32 +1175,30 @@ class SetupAndPreferencesTests(unittest.TestCase):
         win._finish(None)
         self.assertEqual(done, [True])
         self.assertTrue(self.core.setup_done)
-        self.assertEqual(self.core.settings.get("assistant.brain"), "frontier")  # Gemma isn't offered yet
+        self.assertEqual(self.core.settings.get("assistant.brain"), "frontier")  # Gemini while Gemma isn't ready
         self.assertEqual(self.core.config.general.work_days, ["sat", "sun"])  # applied live
         self.app.request_background_permission.assert_called_once()
 
-    def test_the_main_menu_loses_its_brain_choice(self):
+    def test_the_main_menu_keeps_its_assistant_section(self):
         import re
         from pathlib import Path
-        from gi.repository import Gtk
+        from gi.repository import GLib, Gtk
         ui = Path(__file__).resolve().parent.parent / "src" / "window.ui"
         menu_xml = re.search(r'<menu id="primary_menu">.*?</menu>', ui.read_text(), re.S).group(0)
         menu = Gtk.Builder.new_from_string(f"<interface>{menu_xml}</interface>", -1).get_object("primary_menu")
-        n = menu.get_n_items()
-        self.assertTrue(settings_rows.drop_brain_section(menu))
-        self.assertEqual(menu.get_n_items(), n - 1)
-        self.assertFalse(settings_rows.drop_brain_section(menu))  # gone: nothing else is taken
+        label = menu.get_item_attribute_value(0, "label", GLib.VariantType.new("s")).get_string()
+        self.assertEqual(label, "Assistant")
+        section = menu.get_item_link(0, "section")
+        targets = [section.get_item_attribute_value(i, "target", GLib.VariantType.new("s")).get_string()
+                   for i in range(section.get_n_items())]
+        from thirties_core.assistant_choice import CHOICES
+        self.assertEqual(targets, [key for key, _label in CHOICES])  # the same choices as Preferences
 
-    def test_gemma_is_offered_only_with_the_developer_switch(self):
-        from unittest import mock
-        with mock.patch.dict(os.environ, {"THIRTIES_OFFER_GEMMA": ""}):
-            group = settings_rows.brain_group(settings_rows.SettingsContext(self.core))
-            self.assertEqual(group.get_description(), settings_rows.NOT_READY)  # said plainly: debug mode, on Gemini
-            self.assertIn("isn't ready", group.get_description())
-        with mock.patch.dict(os.environ, {"THIRTIES_OFFER_GEMMA": "1"}):
-            group = settings_rows.brain_group(settings_rows.SettingsContext(self.core))
-            self.assertTrue(group.get_visible())
-            self.assertNotEqual(group.get_description(), settings_rows.NOT_READY)
+    def test_the_assistant_note_says_debug_mode_plainly(self):
+        group = settings_rows.brain_group(settings_rows.SettingsContext(self.core))
+        self.assertEqual(group.get_description(), settings_rows.NOT_READY)  # said plainly: debug mode, on Gemini
+        self.assertIn("isn't ready", group.get_description())
+        self.assertTrue(group.get_visible())
 
     def test_setup_sorts_the_lists_and_shows_its_guesses(self):
         from unittest import mock

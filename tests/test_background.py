@@ -495,16 +495,16 @@ class TestBeforeTheUserIsUp(unittest.TestCase):
         self.assertTrue(user_is_up(self.sched.state_db, self.sched.build_day_plan(DAY)[0], plan.sunrise + _td(minutes=5)))
         self.assertNotEqual(wake, early)
 
-    def test_the_morning_line_comes_from_the_brain_in_use_not_an_old_setting(self):
+    def test_the_morning_line_comes_from_the_brain_in_use(self):
         from unittest.mock import patch
+        from thirties_core.settings import Settings
         self.sched.config.assistant.morning_message_at = "sunrise"
-        self.sched.config.assistant.brain = "slm"  # chosen once; the on-device model isn't offered now
-        self.sched.config.assistant.offer_gemma = False
+        self.sched.config.assistant.brain = "slm"  # chosen in config, but this device chose Gemini
+        Settings(self.sched.state_db).set("assistant.brain", "frontier")
         plan = self.svc.manager().day_plan
         engines = []
         set_debug_time(plan.sunrise)
-        with patch("thirties_core.wake.write_hello", lambda engine, *a, **k: engines.append(engine) or "Morning."), \
-                patch.dict("os.environ", {"THIRTIES_OFFER_GEMMA": ""}):
+        with patch("thirties_core.wake.write_hello", lambda engine, *a, **k: engines.append(engine) or "Morning."):
             self.svc.morning_hello(plan.sunrise)
         self.assertEqual(engines, [self.svc.inference_engine])  # Gemini writes it, as for the cloud brain
 

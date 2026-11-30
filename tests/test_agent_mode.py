@@ -118,11 +118,6 @@ class TestTheSwitch(AgentModeCase):
         self.sched.config.assistant.agent_mode = False
         self.assertTrue(agent_mode.is_on(self.sched.config, self.sched.state_db))
 
-    def test_the_switch_is_always_offered(self):
-        for offer_gemma in (False, True):
-            self.sched.config.assistant.offer_gemma = offer_gemma
-            self.assertTrue(agent_mode.offered(self.sched.config, self.sched.state_db))
-
 
 # --- routing ---
 
@@ -566,37 +561,3 @@ class TestBridgeAndServer(AgentModeCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-# --- the switch in Developer options ---
-
-from tests import test_gui as gui  # noqa: E402  (GTK, a private session only)
-
-
-@unittest.skipUnless(gui.GTK, "GTK 4 / libadwaita or a display is not available")
-class TestDeveloperOptionsSwitch(unittest.TestCase):
-
-    def setUp(self) -> None:
-        from thirties_core.app_core import AppCore
-        from thirties_core.config import ThirtiesConfig
-        env = patch.dict(os.environ, {"XDG_DATA_HOME": temp_dir("thirties_gui_data_")})
-        env.start()
-        self.addCleanup(env.stop)
-        os.environ.pop(agent_mode.AGENT_MODE_ENV, None)
-        os.environ.pop("THIRTIES_OFFER_GEMMA", None)
-        self.core = AppCore(use_keyring=False, config=ThirtiesConfig())
-
-    def switches(self):
-        ctx = gui.settings_rows.SettingsContext(self.core)
-        group = gui.settings_rows.gemini_group(ctx)
-        return {r.get_title(): r for r in gui._rows_of_type(group, gui.Adw.SwitchRow)}
-
-    def test_shown_without_any_developer_switch_and_it_turns_agent_mode_on_and_off(self):
-        self.assertFalse(self.core.config.assistant.offer_gemma)
-        row = self.switches()[gui.settings_rows.AGENT_MODE_TITLE]  # always there, nothing else to turn on first
-        self.assertFalse(row.get_active())
-        db = self.core.scheduler.state_db
-        row.set_active(True)
-        self.assertTrue(agent_mode.is_on(self.core.config, db))
-        row.set_active(False)
-        self.assertFalse(agent_mode.is_on(self.core.config, db))

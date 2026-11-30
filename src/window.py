@@ -8,7 +8,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from thirties_core.astronomy import get_diurnal_date
 from thirties_core.backlog import load_backlog
-from thirties_core.brains import BRAINS, brain_choice
+from thirties_core.brains import BRAINS
 from thirties_core.conversation import ConversationManager
 from thirties.views.chat_panel import ChatPanel
 from thirties.views.day_view import DayView
@@ -141,15 +141,13 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         toggle.connect("activate", lambda *_: self.chat_toggle_btn.set_active(not self.chat_toggle_btn.get_active()))
         self.add_action(toggle)
 
-        brain = Gio.SimpleAction.new_stateful(
+        from thirties_core import assistant_choice
+        brain = Gio.SimpleAction.new_stateful(  # Main menu → Assistant: Gemma, Gemini or one-shot agent mode
             "brain", GLib.VariantType.new("s"),
-            GLib.Variant("s", brain_choice(self.config, self.scheduler.state_db)))
+            GLib.Variant("s", assistant_choice.current(self.config, self.scheduler.state_db)))
         brain.connect("change-state", self._on_brain_change)
+        brain.set_enabled(not assistant_choice.held())  # held on by the environment for this run
         self.add_action(brain)
-        from thirties_core.brains import gemma_offered
-        if not gemma_offered(self.config):  # one brain to use: no Assistant section in the menu
-            from thirties.views.settings_rows import drop_brain_section
-            drop_brain_section(self.main_menu_btn.get_menu_model())
 
         profile = Gio.SimpleAction.new("profile-memory", None)
         profile.connect("activate", lambda *_: self._show_profile_dialog())
@@ -166,10 +164,16 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         self.toast_overlay.add_toast(Adw.Toast(title=text, timeout=4))
 
     def _on_brain_change(self, action, value) -> None:
-        """Main menu → Assistant: switch brains on this device; the conversation carries on."""
-        name = value.get_string()
-        if name == action.get_state().get_string():
+        """Main menu → Assistant: Thirties' own assistant (Gemma), Gemini, or one-shot agent mode, on this device;
+        the conversation carries on."""
+        from thirties_core import assistant_choice
+        choice = value.get_string()
+        if choice == action.get_state().get_string() or choice not in assistant_choice.LABELS:
             return
+        if assistant_choice.held():
+            self._toast(assistant_choice.HELD)
+            return
+        name = assistant_choice.brain_of(choice)
         from thirties_core.brains import brain_unavailable_reason
         why = brain_unavailable_reason(name, self.config)
         if why:
@@ -178,20 +182,25 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         if self.chat_panel.is_busy:
             self._toast("Switch after the current reply arrives.")
             return
+        from thirties_core.settings import Settings
+        assistant_choice.choose(choice, Settings(self.scheduler.state_db).set)
         if self.conv_manager is not None:
             self.conv_manager.set_brain(name)
-        else:
-            from thirties_core.settings import Settings
-            Settings(self.scheduler.state_db).set("assistant.brain", name)
         action.set_state(value)
-        self._toast(f"Now using {BRAINS[name]}" + (". It takes a few seconds to load." if name == "slm" else "."))
+        if choice == assistant_choice.AGENT:
+            self._toast("Now using one-shot agent mode.")
+        else:
+            self._toast(f"Now using {BRAINS[name]}" + (". It takes a few seconds to load." if name == "slm" else "."))
 
     def _sync_brain_action(self) -> None:
-        """Show a switch made elsewhere (/brain in Telegram) in the menu."""
+        """Show a switch made elsewhere (/brain in Telegram, Preferences) in the menu."""
         action = self.lookup_action("brain")
-        if action is not None and self.conv_manager is not None and \
-                action.get_state().get_string() != self.conv_manager.brain_name:
-            action.set_state(GLib.Variant("s", self.conv_manager.brain_name))
+        if action is None or self.conv_manager is None:
+            return
+        from thirties_core import assistant_choice
+        now = assistant_choice.current(self.config, self.scheduler.state_db, brain=self.conv_manager.brain_name)
+        if action.get_state().get_string() != now:
+            action.set_state(GLib.Variant("s", now))
 
     def _install_type_to_chat(self) -> None:
         """Typing anywhere in the window goes to the chat input while the chat is shown."""

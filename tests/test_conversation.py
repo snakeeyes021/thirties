@@ -321,29 +321,33 @@ class TestChoosingTheBrain(ConversationTestCase):
         warm = patch.object(ConversationManager, "warm_in_background")  # don't load Gemma in unit tests
         warm.start()
         self.addCleanup(warm.stop)
-        offered = patch.dict("os.environ", {"THIRTIES_OFFER_GEMMA": "1"})  # the developer switch: Gemma can be picked
+        offered = patch.dict("os.environ", {"THIRTIES_OFFER_PIPELINE": ""})
         offered.start()
         self.addCleanup(offered.stop)
 
-    def test_gemma_is_hidden_without_the_developer_switch(self) -> None:
-        from unittest.mock import patch
+    def test_gemma_is_offered_with_no_switch_and_gemini_is_the_default(self) -> None:
         from thirties_core.brains import brain_choice, offered_brains
         from thirties_core.settings import Settings
         sched = self.manager.scheduler
-        with patch.dict("os.environ", {"THIRTIES_OFFER_GEMMA": ""}):
-            self.assertNotIn("slm", offered_brains(sched.config))
-            self.assertNotIn("pipeline", offered_brains(sched.config))  # parked: behind the switch too
-            self.assertIn("Unknown assistant", self.manager.send_user_message("/brain pipeline"))
-            out = self.manager.send_user_message("/brain gemma")
-            self.assertIn("Unknown assistant", out)
-            self.assertEqual(self.manager.brain_name, "frontier")
-            self.assertNotIn("gemma", self.manager.send_user_message("/brain").lower())
-            Settings(sched.state_db).set("assistant.brain", "slm")  # chosen before it was hidden
-            self.assertEqual(brain_choice(sched.config, sched.state_db), "frontier")
-            sched.config.assistant.brain = "slm"
-            self.assertEqual(brain_choice(sched.config), "frontier")
-            sched.config.assistant.offer_gemma = True  # the switch in config
-            self.assertEqual(brain_choice(sched.config), "slm")
+        self.assertEqual(list(offered_brains(sched.config)), ["slm", "frontier"])
+        self.assertEqual(brain_choice(sched.config, sched.state_db), "frontier")  # nothing chosen: Gemini
+        self.assertIn("/brain gemma", self.manager.send_user_message("/brain"))
+        Settings(sched.state_db).set("assistant.brain", "slm")  # a device that chose Gemma uses it
+        self.assertEqual(brain_choice(sched.config, sched.state_db), "slm")
+        sched.config.assistant.brain = "slm"
+        self.assertEqual(brain_choice(sched.config), "slm")
+
+    def test_the_parked_pipeline_only_behind_its_switch(self) -> None:
+        from unittest.mock import patch
+        from thirties_core.brains import offered_brains
+        sched = self.manager.scheduler
+        self.assertNotIn("pipeline", offered_brains(sched.config))
+        self.assertIn("Unknown assistant", self.manager.send_user_message("/brain pipeline"))
+        self.assertEqual(self.manager.brain_name, "frontier")
+        with patch.dict("os.environ", {"THIRTIES_OFFER_PIPELINE": "1"}):
+            self.assertIn("pipeline", offered_brains(sched.config))
+        sched.config.assistant.offer_pipeline = True  # the switch in config
+        self.assertIn("pipeline", offered_brains(sched.config))
 
     def test_switching_keeps_the_conversation_and_sticks_on_this_device(self) -> None:
         self.engine.set_next_response(reply("Morning!"))

@@ -693,7 +693,7 @@ def build_manager(scn: SimScenario, brain: str, tasks: List[TaskItem], notes: Li
     cfg = load_config()
     cfg.general.work_days = ["mon", "tue", "wed", "thu", "fri"]  # the week the simulated person keeps
     cfg.assistant.brain = brain
-    cfg.assistant.offer_gemma = True  # evals test every brain, offered to users or not
+    cfg.assistant.offer_pipeline = True  # evals test every brain, offered to users or not
     cfg.sync.enabled = False
     events = (synthetic_calendar(scn.day) if scn.background_calendar else []) + list(scn.extra_events)
     from tests.fixtures import temp_dir

@@ -530,8 +530,7 @@ class BackgroundService:
         from thirties_core.brains.slm import fit
         record = fit.FitRecord(self.scheduler.state_db)
         record.check_startup()
-        from thirties_core.brains import gemma_offered
-        if (self.config.assistant.brain or "") != "slm" or not gemma_offered(self.config):
+        if (self.config.assistant.brain or "") != "slm":
             return
         if record.should_offer(current_model=self.config.assistant.slm_model or ""):
             record.offered()
@@ -1034,7 +1033,7 @@ class BackgroundService:
             recent = json.loads(db.get_sync_meta(RECENT_KEY) or "[]")
         except ValueError:
             recent = []
-        from thirties_core.brains import brain_choice  # the brain actually in use (Gemma only behind its switch)
+        from thirties_core.brains import brain_choice  # the brain actually in use
         engine = self.inference_engine if brain_choice(self.config, db) == "frontier" else None
         line = write_hello(engine, mode, at, recent, now)  # the model writes it fresh each morning (11-05)
         db.set_sync_meta(RECENT_KEY, json.dumps((recent + [line])[-5:]))

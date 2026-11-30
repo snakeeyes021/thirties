@@ -92,9 +92,10 @@ class AssistantConfig:
     slm_model_path: str = ""  # empty: look in ~/.local/share/thirties/models
     slm_model: str = ""       # which on-device model (brains/slm/catalog.py); empty: Gemma 4 E4B. "gemma-4-e2b" on small devices
     slm_voice: bool = True    # SLM: rewrite template replies naturally (facts are verified, else the template is used)
-    # A developer switch: offer the on-device model (Gemma) anywhere a user could pick it. Off until a study shows
-    # it's no worse than the cloud brain; the env var THIRTIES_OFFER_GEMMA=1 turns it on too.
-    offer_gemma: bool = False
+    # A developer switch: offer Gemini on the shared pipeline (parked, docs/SLM_BRAIN.md) to /brain. Off; the env
+    # var THIRTIES_OFFER_PIPELINE=1 turns it on too. Gemma and Gemini are always offered.
+    offer_pipeline: bool = False
+    offer_gemma: bool = False  # no longer read (Gemma is always offered): kept so a config file that sets it loads
     # The one-prompt turn's bookkeeping (failures per item, every round checked, spent drafts, replies glued onto
     # calls, an ambiguous "done" asking): off until its study passes; off is the turn as it was before.
     turn_bookkeeping: bool = False
@@ -123,7 +124,7 @@ class AssistantConfig:
     sunset_notice: bool = False
     # A developer switch: Agent mode (agent_mode/). Each turn goes to one full Gemini run through agy, acting on
     # the lists and the plan through plain tools, instead of to Thirties' own assistant. Off by default; also on
-    # with THIRTIES_AGENT_MODE=1 or the switch in Developer options. The model and its effort, apart.
+    # with THIRTIES_AGENT_MODE=1 or the Assistant choice in the app. The model and its effort, apart.
     agent_mode: bool = False
     agent_model: str = ""  # empty: agent_mode/session.py DEFAULT_MODEL
     agent_effort: str = "low"

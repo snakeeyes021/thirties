@@ -39,37 +39,38 @@ BRAIN_ALIASES = {"frontier": "frontier", "gemini": "frontier", "cloud": "frontie
                  "pipeline": "pipeline", "gemini-pipeline": "pipeline", "gemini-steps": "pipeline"}
 
 
-GEMMA_FLAG_ENV = "THIRTIES_OFFER_GEMMA"  # also brings back the pipeline brain (parked: docs/SLM_BRAIN.md)
+DEFAULT_BRAIN = "frontier"  # while the on-device model isn't ready: what a device that chose nothing uses
+PIPELINE_FLAG_ENV = "THIRTIES_OFFER_PIPELINE"
 
 
-def gemma_offered(config=None) -> bool:
-    """Whether the on-device model may be offered or chosen at all: a developer switch (``[assistant]
-    offer_gemma``, or THIRTIES_OFFER_GEMMA=1) until a study shows it's no worse than the cloud brain. Everything
-    behind it stays built and tested; it's only never shown or picked without it."""
+def pipeline_offered(config=None) -> bool:
+    """Whether Gemini on the shared pipeline may be chosen: a developer switch (``[assistant] offer_pipeline``, or
+    THIRTIES_OFFER_PIPELINE=1), since that design is parked (docs/SLM_BRAIN.md). Gemma and Gemini are always
+    offered."""
     import os
-    if os.environ.get(GEMMA_FLAG_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
+    if os.environ.get(PIPELINE_FLAG_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
         return True
-    return bool(getattr(getattr(config, "assistant", None), "offer_gemma", False))
+    return bool(getattr(getattr(config, "assistant", None), "offer_pipeline", False))
 
 
 def offered_brains(config=None) -> Dict[str, str]:
-    """The brains a user can pick on this device: the one-prompt brain, and the pipeline brains (Gemma, and Gemini
-    on the same pipeline) only behind the developer switch; the pipeline design is parked."""
-    return {k: v for k, v in BRAINS.items() if k == "frontier" or gemma_offered(config)}
+    """The brains a user can pick on this device: Gemma and Gemini, and Gemini on the pipeline only behind its
+    developer switch."""
+    return {k: v for k, v in BRAINS.items() if k != "pipeline" or pipeline_offered(config)}
 
 
 def brain_choice(config, state_db=None) -> str:
-    """The brain to use: this device's choice from the app (if any), else ``[assistant] brain`` in config. Gemma
-    only while it's offered (gemma_offered); a device that chose it earlier uses the cloud brain meanwhile."""
+    """The brain to use: this device's choice from the app (if any), else ``[assistant] brain`` in config, else
+    Gemini (DEFAULT_BRAIN)."""
     offered = offered_brains(config)
     if state_db is not None:
         from thirties_core.settings import Settings
         chosen = Settings(state_db).get("assistant.brain")
         if chosen in offered:
             return chosen
-    configured = (getattr(getattr(config, "assistant", None), "brain", "frontier") or "frontier").lower()
-    name = BRAIN_ALIASES.get(configured, "frontier")
-    return name if name in offered else "frontier"
+    configured = (getattr(getattr(config, "assistant", None), "brain", DEFAULT_BRAIN) or DEFAULT_BRAIN).lower()
+    name = BRAIN_ALIASES.get(configured, DEFAULT_BRAIN)
+    return name if name in offered else DEFAULT_BRAIN
 
 
 def brain_unavailable_reason(name: str, config) -> "str | None":
@@ -98,4 +99,4 @@ def make_brain(config, tools, inference_engine, tasks=None, active_notes=None, c
 
 
 __all__ = ["BRAINS", "BRAIN_ALIASES", "BRAIN_WORDS", "Brain", "FrontierBrain", "brain_choice", "brain_unavailable_reason", "make_brain",
-           "gemma_offered", "offered_brains", "GEMMA_FLAG_ENV"]
+           "DEFAULT_BRAIN", "pipeline_offered", "offered_brains", "PIPELINE_FLAG_ENV"]

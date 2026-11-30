@@ -131,7 +131,7 @@ class TestWhatTheUserSeesAtRunTime(unittest.TestCase):
             reply = m.send_user_message(said)
             plain = re.sub(r"`?/\w+`?", "", reply)
             self.assertFalse(INTERNAL_IDS.search(plain), reply)  # internal ids only
-        self.assertIn("Choose one of: gemini", m.send_user_message("/brain gpt"))
+        self.assertIn("Choose one of: gemma, gemini.", m.send_user_message("/brain gpt"))
 
     def test_a_reply_never_echoes_what_the_model_was_fed(self):
         """The prompt hands the model each tool's result as "(Result of …, for the assistant only: …)". A reply that

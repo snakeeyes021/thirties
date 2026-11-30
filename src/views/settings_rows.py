@@ -8,7 +8,7 @@ import random
 import threading
 from datetime import datetime, time as dtime
 
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk
 
 from thirties_core.clock import format_clock
 from thirties_core.config import load_config
@@ -303,20 +303,62 @@ NOT_READY = ("Thirties' own assistant runs privately on this computer, but it is
              "Thirties runs in debug mode on Gemini, in Google's cloud (Developer options, below).")
 
 
+ASSISTANT_TITLE = "Assistant"
+
+
+def _full_label_factory(combo: Adw.ComboRow) -> Gtk.SignalListItemFactory:
+    """A pulldown's open list with each choice's whole label (the default cuts long ones short) and a check on the
+    chosen one."""
+    factory = Gtk.SignalListItemFactory()
+    shown = []
+
+    def mark():
+        for item, check in shown:
+            check.set_opacity(1 if item.get_position() == combo.get_selected() else 0)
+
+    def setup(_factory, item):
+        box = Gtk.Box(spacing=12)
+        box.append(Gtk.Label(xalign=0, hexpand=True))
+        box.append(Gtk.Image(icon_name="object-select-symbolic"))
+        item.set_child(box)
+
+    def bind(_factory, item):
+        label, check = item.get_child().get_first_child(), item.get_child().get_last_child()
+        label.set_label(item.get_item().get_string())
+        shown.append((item, check))
+        mark()
+
+    def unbind(_factory, item):
+        shown[:] = [(i, c) for i, c in shown if i is not item]
+
+    factory.connect("setup", setup)
+    factory.connect("bind", bind)
+    factory.connect("unbind", unbind)
+    combo.connect("notify::selected", lambda *_: mark())
+    return factory
+
+
 def brain_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
-    from thirties_core.brains import brain_unavailable_reason, gemma_offered
+    """Which assistant answers: one pulldown of three (assistant_choice.py), the same as the main menu's Assistant
+    section, with Gemma's download and the smaller model shown while Gemma is chosen."""
+    from thirties_core import assistant_choice
+    from thirties_core.brains import brain_unavailable_reason
     from thirties_core.brains.slm.runtime import find_model
-    group = Adw.PreferencesGroup(title="Assistant",
-                                 description="Gemma runs privately on this computer. Nothing you say leaves it.")
-    if not gemma_offered(ctx.config()):  # the on-device model isn't offered yet: say so plainly, no choice to make
-        group.set_description(NOT_READY)
-        group.refresh = lambda: None
-        return group
-    chosen = ctx.get("assistant.brain") or "slm"  # Gemma unless the user chose otherwise
-    gemma = Adw.ActionRow(title="Gemma (on this computer)")
-    gemma_check = Gtk.CheckButton(active=chosen == "slm", valign=Gtk.Align.CENTER)
-    gemma.add_prefix(gemma_check)
-    gemma.set_activatable_widget(gemma_check)
+    group = Adw.PreferencesGroup(description=NOT_READY)
+    db = getattr(getattr(ctx.core, "scheduler", None), "state_db", None)
+    keys = [key for key, _label in assistant_choice.CHOICES]
+    combo = Adw.ComboRow(title=ASSISTANT_TITLE)
+    combo.set_use_subtitle(True)  # the choice in full, under the title (set before the model, so the first shows)
+    combo.set_list_factory(_full_label_factory(combo))  # and in full in the open list
+    combo.set_model(Gtk.StringList.new([label for _key, label in assistant_choice.CHOICES]))
+    combo.set_selected(keys.index(assistant_choice.current(ctx.config(), db)))
+    combo.set_sensitive(not assistant_choice.held())  # held on by the environment for this run
+    group.add(combo)
+    note = Gtk.Label(wrap=True, xalign=0, margin_top=12, visible=False)  # a plain line under the rows
+    note.add_css_class("dim-label")
+    group.add(note)
+
+    gemma = Adw.ActionRow(title="Gemma")
     progress = Gtk.ProgressBar(valign=Gtk.Align.CENTER, visible=False, show_text=True)
     progress.set_size_request(160, -1)
     download = Gtk.Button(label="Download", valign=Gtk.Align.CENTER)
@@ -325,26 +367,29 @@ def brain_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     gemma.add_suffix(download)
     group.add(gemma)
 
-    gemini = Adw.ActionRow(title="Gemini (cloud, debug mode)")
-    gemini_check = Gtk.CheckButton(group=gemma_check, active=chosen == "frontier", valign=Gtk.Align.CENTER)
-    gemini.add_prefix(gemini_check)
-    gemini.set_activatable_widget(gemini_check)
-    group.add(gemini)
+    def chosen():
+        return keys[combo.get_selected()] if combo.get_selected() < len(keys) else assistant_choice.FRONTIER
 
     def refresh():
+        choice = chosen()
         have = find_model(ctx.config().assistant.slm_model_path) is not None
         gemma.set_subtitle("Ready" if have else "Needs a one-time download (about 3 GB)")
+        gemma.set_visible(choice == assistant_choice.SLM or progress.get_visible())
         download.set_visible(not have and not progress.get_visible())
-        why = brain_unavailable_reason("frontier", ctx.config())
-        gemini.set_subtitle(why[0].upper() + why[1:] if why else "Ready (see Developer options below)")
-        gemini.set_sensitive(why is None or gemini_check.get_active())
+        why = brain_unavailable_reason("frontier", ctx.config()) if choice != assistant_choice.SLM else None
+        said = [why[0].upper() + why[1:]] if why else []
+        if choice == assistant_choice.AGENT:
+            said.append(assistant_choice.HELD if assistant_choice.held() else agent_mode_hint())
+        note.set_label(" ".join(said))
+        note.set_visible(bool(said))
 
-    def pick(check, name):
-        if check.get_active():
-            ctx.set("assistant.brain", name)
+    def pick(*_):
+        if assistant_choice.held():
+            return
+        assistant_choice.choose(chosen(), ctx.set)
+        refresh_all()
 
-    gemma_check.connect("toggled", pick, "slm")
-    gemini_check.connect("toggled", pick, "frontier")
+    combo.connect("notify::selected", pick)
     cancel = threading.Event()
 
     def on_download(_btn):
@@ -362,7 +407,7 @@ def brain_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
                 ctx.toast(f"The download stopped: {error}. Press Download to resume.")
             else:
                 ctx.toast("Gemma is ready")
-                if gemma_check.get_active():
+                if chosen() == assistant_choice.SLM:
                     ctx.set("assistant.brain", "slm")
             refresh()
         ctx.run_async(lambda: download_model(progress=report, cancel=cancel), finished)
@@ -380,7 +425,7 @@ def brain_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     def refresh_small():
         using = (ctx.get("assistant.slm_model") or "") == fit.SMALL_MODEL
         offered = fit.FitRecord(ctx.core.scheduler.state_db).should_offer() if hasattr(ctx.core, "scheduler") else False
-        small.set_visible(using or fit.small_device() or offered)
+        small.set_visible(chosen() == assistant_choice.SLM and (using or fit.small_device() or offered))
         small_btn.set_label(SMALL_MODEL_BACK if using else SMALL_MODEL_USE)
 
     def on_small(_btn):
@@ -401,21 +446,9 @@ def brain_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
         refresh()
         refresh_small()
     group.refresh = refresh_all
+    group.combo, group.note, group.gemma_row, group.small_row = combo, note, gemma, small  # for tests
     refresh_all()
     return group
-
-
-def drop_brain_section(menu) -> bool:
-    """Take the Assistant section (the brain choice) out of the main menu: while the on-device model isn't
-    offered, there's only one brain to use."""
-    if not isinstance(menu, Gio.Menu):
-        return False
-    for i in range(menu.get_n_items()):
-        if menu.get_item_attribute_value(i, "label", GLib.VariantType.new("s")) is not None and \
-                menu.get_item_attribute_value(i, "label", GLib.VariantType.new("s")).get_string() == "Assistant":
-            menu.remove(i)
-            return True
-    return False
 
 
 SMALL_MODEL_TITLE = "Smaller model (Gemma 4 E2B)"
@@ -463,31 +496,14 @@ def gemini_group(ctx: SettingsContext, on_change=None) -> Adw.PreferencesGroup:
     for row in (agy, key, api, first):
         group.add(row)
     first.set_sensitive(agy.get_active() and api.get_active())
-    agent_mode_row(ctx, group)
     return group
 
 
-AGENT_MODE_TITLE = "Agent mode (Gemini on its own, no Thirties assistant)"
 def agent_mode_hint() -> str:
+    """What one-shot agent mode does, under the Assistant pulldown while it's chosen."""
     from thirties_core.agent_mode import UNDO_COMMAND
     return (f"Each message goes to Gemini, which changes your lists and plan itself. Send {UNDO_COMMAND} to take "
             "back its last change.")
-
-
-def agent_mode_row(ctx: SettingsContext, group: Adw.PreferencesGroup):
-    """The Agent mode switch (thirties_core/agent_mode/), always in Developer options."""
-    from thirties_core import agent_mode
-    db = getattr(getattr(ctx.core, "scheduler", None), "state_db", None)
-    if not agent_mode.offered(ctx.config(), db):
-        return None
-    row = Adw.SwitchRow(title=AGENT_MODE_TITLE, subtitle=agent_mode_hint(),
-                        active=agent_mode.is_on(ctx.config(), db))
-    row.set_sensitive(not agent_mode.env_on())  # the env var holds it on for this run
-    row.connect("notify::active", lambda r, _p: (ctx.set(agent_mode.SETTING, bool(r.get_active())),
-                                                 agent_mode.forget_choice()))
-    group.add(row)
-    group.agent_mode_row = row
-    return row
 
 
 # --- tasks ---

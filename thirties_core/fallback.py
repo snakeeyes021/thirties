@@ -7,7 +7,7 @@ extra, and keeps answering:
 1. A second cloud model through the same subscription (``[assistant] fallback_model``): a different quota group,
    but a small one shared with other work, so it's capped (``fallback_calls_per_5h`` calls in any 5 hours) and
    left alone after its own first usage-limit error.
-2. The on-device model, only when it's offered (brains.gemma_offered) and already installed: nothing is
+2. The on-device model, only when it's already installed: nothing is
    downloaded for this.
 3. No model at all: the lists, the Day page, ticking things off and what's next keep working (they're Python);
    a chat message gets a plain "unavailable until about <time>" reply with what's next, and is kept, marked
@@ -270,10 +270,7 @@ class FallbackEngine:
 
 
 def device_brain_ready(config) -> bool:
-    """The on-device model may stand in: offered (the developer switch) and installed. Never downloads it."""
-    from thirties_core.brains import gemma_offered
-    if not gemma_offered(config):
-        return False
+    """True when an installed on-device model can take over for a while; nothing is ever downloaded for that."""
     try:
         from thirties_core.brains.slm.runtime import slm_unavailable_reason
         return slm_unavailable_reason(config) is None

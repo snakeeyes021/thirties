@@ -7,8 +7,8 @@ the lists and the day plan through plain tools (tools.py), reached over a small 
 journaled, and the undo command (UNDO_COMMAND) takes the last one back. Before each turn the quota guard (guard.py) may hand the
 turn to the usual assistant instead.
 
-Off by default. On with ``[assistant] agent_mode = true``, the switch in Developer options (a device setting), or
-THIRTIES_AGENT_MODE=1. Turning it off returns to the usual assistant; what Gemini left stays as it is.
+Off by default. On with ``[assistant] agent_mode = true``, the Assistant choice "One-shot agent mode" (main menu or
+Preferences → Assistant, a device setting; assistant_choice.py), or THIRTIES_AGENT_MODE=1. Turning it off returns to the usual assistant; what Gemini left stays as it is.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ _choices: dict = {}  # would slow messages that arrive together enough to change
 
 
 def _device_choice(state_db: Any) -> Any:
-    """This device's switch from Developer options (None when never set), read at most every few seconds."""
+    """This device's choice (None when never set), read at most every few seconds."""
     import time
     key = id(state_db)
     hit = _choices.get(key)
@@ -58,7 +58,7 @@ def forget_choice() -> None:
 
 
 def is_on(config: Any = None, state_db: Any = None) -> bool:
-    """Whether turns go to Gemini: the env var, else this device's switch (Developer options), else config."""
+    """Whether turns go to Gemini: the env var, else this device's choice (assistant_choice.py), else config."""
     if env_on():
         return True
     if state_db is not None:
@@ -67,12 +67,6 @@ def is_on(config: Any = None, state_db: Any = None) -> bool:
             return _truthy(chosen)
     assistant = getattr(config, "assistant", None)
     return _truthy(assistant.agent_mode) if hasattr(assistant, SETTING.split(".")[1]) else False
-
-
-def offered(config: Any = None, state_db: Any = None) -> bool:
-    """Whether Developer options shows the switch: always. It used to show only behind the switch that offers the
-    on-device model, which has no control in the app, so the user had no way to find it."""
-    return True
 
 
 def for_manager(manager: Any) -> bool:
