@@ -54,7 +54,7 @@ class TestNoUrgencyNoPressingWords(TodayTestCase):
     def test_the_options_give_its_own_reason_and_no_pressing(self):
         options = self.t.execute("day_options", {})
         self.assertIn(SEW, options)
-        self.assertIn("a free-time pick", options)
+        self.assertIn("Free-time menu:", options)
         self.assertIn("Time on Bindery (keeps the project moving", options)
         for word in ("pressing", "urgent"):
             self.assertNotIn(word, options.lower())

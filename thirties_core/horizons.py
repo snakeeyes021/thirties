@@ -83,6 +83,7 @@ PICKS = {"day": 3, "week": 5, "month": 6, "year": 8}
 # still offered this many days in. One session a morning, the biggest first.
 SESSION_GRACE_DAYS = {"week": 2, "month": 4, "year": 10}
 PROPOSAL_FRESH_HOURS = 4  # like the day's rollover: a morning offer left unanswered doesn't catch a "yes" at night
+DRAWN_SAME_RUN = timedelta(minutes=10)  # a stored proposal this close to its session's start was that session's
 
 _WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 _MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
@@ -978,15 +979,17 @@ class HorizonPlanner:
 
     # --- candidates ---
 
-    def candidates(self, p: Period, limit: Optional[int] = 12) -> List[Candidate]:
+    def candidates(self, p: Period, limit: Optional[int] = 12, say_who_drew: bool = False) -> List[Candidate]:
         """What could go into the period, best first. Pinned to it; due by its end; left over from earlier periods
         at this level; in the plan one level up and not placed lower yet; then what belongs at this horizon (and,
         last, at the one above). Never: what's done, gone, someday, routine, reference, or already placed in
-        another period, or already on the schedule within this one."""
+        another period, or already on the schedule within this one. ``say_who_drew`` (a day): an item the week's
+        own planning session put in, untouched since, says so in its reason (week_plan_why)."""
         today = self.today()
         level = "week" if p.level == "day" else p.level  # a day is planned out of its week plan
         maps = self._horizon_maps()
         self.tidy_pins()
+        drawn = self.week_plan_why(p) if say_who_drew and p.level == "day" else (lambda r: "")
         rows = self.plans.rows()
         pinned_ids = {r["item_id"] for r in rows}
         tasks = {t.id: t for t in self.tasks if not t.id.startswith("media:") or t.id in pinned_ids}
@@ -1060,7 +1063,9 @@ class HorizonPlanner:
             where = self.where_pinned(r)
             if p.level == "day":
                 if r["level"] == "week" and r["slot"] == p.start.isoformat():
-                    add(t, "pinned", f"pinned to {self.label(p)}", r["slot"])
+                    by_itself = drawn(r)
+                    add(t, "pinned", f"{by_itself}; set there for {self.label(p)}" if by_itself else f"pinned to {self.label(p)}",
+                        r["slot"])
             elif r["level"] == p.level and r["period"] == p.start.isoformat():
                 slot = r["slot"]
                 share = None
@@ -1106,12 +1111,14 @@ class HorizonPlanner:
                     continue  # pinned to this very day: step 1
                 where = row_period(r, self.week_start)
                 share = share_of(t, r)
+                by_itself = drawn(r)
                 if share is not None:
                     if share[0] <= 0:
                         continue  # the budget up there is used up (done or already planned)
                     bp = budget_period(r, self.week_start)
                     b = budget_of(self, t, bp.start, level=bp.level)
-                    add(t, "from_plan", f"from the plan for {self.label(bp)}"
+                    add(t, "from_plan", (by_itself if by_itself and bp == where
+                                         else f"from the plan for {self.label(bp)}")
                         + (f", {b.left} of {b.sessions} sessions still to place" if b is not None else ""),
                         share=share)
                     continue
@@ -1119,9 +1126,10 @@ class HorizonPlanner:
                     # The plan's period ends today or tomorrow ("this weekend", asked on Friday night): there's
                     # still room only now, so it's pressing, like something due (10-31)
                     left = "today" if where.end <= p.end else "tomorrow"
-                    add(t, "due", f"from the plan for {self.label(where)}, which ends {left}")
+                    add(t, "due", f"{by_itself}; that week ends {left}" if by_itself
+                        else f"from the plan for {self.label(where)}, which ends {left}")
                 else:
-                    add(t, "from_plan", f"from the plan for {self.label(where)}")
+                    add(t, "from_plan", by_itself or f"from the plan for {self.label(where)}")
 
         # 5. what belongs at this horizon now, then at the one above
         here = "day" if p.level == "day" else p.level
@@ -1428,8 +1436,62 @@ class HorizonPlanner:
         self.session_names = [self.named(c) for c in picks]
         text = self.session_text(p, picks)  # how the last period went, before this one's picks move in
         self.apply(p)  # at once: no approval step (the user corrects the plan if it's wrong)
+        # what this session put in by itself, with each row as it was left, so the day's options can say so
+        ids = {c.task_id for c in picks if c.source != "pinned"}
+        rows = {r["id"]: r["updated_at"] for r in self.plans.in_period(p) if r["item_id"] in ids}
+        self.db.set_sync_meta(self._drawn_key(p), json.dumps({"at": self.pt._now().isoformat(),
+                                                              "ids": sorted(ids), "rows": rows}))
         self.db.set_sync_meta("horizon_session_day", self.today().isoformat())
         return text
+
+    @staticmethod
+    def _drawn_key(p: Period) -> str:
+        return f"horizon_drawn:{p.key}"
+
+    def drawn_by_itself(self, p: Period) -> Tuple[Optional[datetime], set, Dict[str, str]]:
+        """When Thirties planned the period by itself at its start (offer_session), the items that session put in,
+        and each of their rows as the session left it: (None, set(), {}) when no such session ran. No stored state
+        records the user confirming such a plan: the session applies it at once and stores it as applied."""
+        try:
+            data = json.loads(self.db.get_sync_meta(self._drawn_key(p)) or "{}")
+        except ValueError:
+            data = {}
+        if isinstance(data, dict) and data.get("at"):
+            try:
+                return (datetime.fromisoformat(data["at"]), set(data.get("ids") or []),
+                        dict(data.get("rows") or {}))
+            except (TypeError, ValueError):
+                return None, set(), {}
+        # a session that ran before this record was kept: its stored proposal, applied as the session ran
+        ran = self.db.get_sync_meta(f"horizon_session:{p.key}")
+        try:
+            prop = json.loads(self.db.get_sync_meta(self._proposal_key(p)) or "{}")
+            ran_at = datetime.fromisoformat(ran) if ran else None
+            offered = datetime.fromisoformat(prop["offered_at"]) if prop.get("offered_at") else None
+        except (TypeError, ValueError, KeyError):
+            return None, set(), {}
+        if ran_at is None or offered is None or prop.get("state") != "applied" \
+                or abs(offered - ran_at) > DRAWN_SAME_RUN:
+            return None, set(), {}
+        return ran_at, {c.get("task_id") for c in prop.get("picks", []) if c.get("task_id")}, {}
+
+    def week_plan_why(self, day: Period) -> Callable[[Dict[str, Any]], str]:
+        """For the day's options: a test of a week plan row that gives, for an item the week's own planning session
+        put in (and nobody has set again since), what's true about it: Thirties drew that plan up by itself, on
+        that date, and the user hasn't confirmed it. '' for any other row."""
+        week = period_of("week", day.start, self.week_start)
+        at, ids, rows = self.drawn_by_itself(week)
+        if at is None or not ids:
+            return lambda r: ""
+        on = at.astimezone(self.pt.day_plan.day_start.tzinfo) if at.tzinfo else at
+
+        def why(r: Dict[str, Any]) -> str:
+            if r.get("level") != "week" or r.get("period") != week.start.isoformat() or r.get("item_id") not in ids:
+                return ""
+            if rows and rows.get(r.get("id")) != r.get("updated_at"):
+                return ""  # set again since the session: no longer only its doing
+            return f"on the week plan Thirties drew up by itself on {on:%a %b} {on.day}, which the user hasn't confirmed"
+        return why
 
     # --- for the Frontier prompt ---
 
@@ -1492,13 +1554,15 @@ def _span_text(p: Period) -> str:
 
 # --- entry points for other parts of the core ------------------------------------------------------------------------
 
-def candidates_for_day(pt: "PlanTools", day: Optional[date] = None, limit: Optional[int] = 12) -> List[Candidate]:
+def candidates_for_day(pt: "PlanTools", day: Optional[date] = None, limit: Optional[int] = 12,
+                       say_who_drew: bool = False) -> List[Candidate]:
     """For the morning day proposal: what the day could hold beyond its routines, best first. Pinned to the day in
     the week plan, due, left over from an earlier day of the plan, the week plan's unplaced items, then what can't
     wait and what's for this week. Excludes what's done, already on the day's schedule or on the Today note.
-    Each Candidate has .line() for a prompt, .why, .source, .task (the TaskItem) and .score."""
+    Each Candidate has .line() for a prompt, .why, .source, .task (the TaskItem) and .score. ``say_who_drew``: the
+    reasons say which items the week's own planning session put in (HorizonPlanner.week_plan_why)."""
     planner = HorizonPlanner(pt)
-    return planner.candidates(period_of("day", day or planner.today()), limit)
+    return planner.candidates(period_of("day", day or planner.today()), limit, say_who_drew=say_who_drew)
 
 
 def candidates_for_week(pt: "PlanTools", day: Optional[date] = None, limit: Optional[int] = 12) -> List[Candidate]:

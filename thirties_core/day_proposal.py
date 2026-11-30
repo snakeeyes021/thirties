@@ -3,7 +3,8 @@
 The user shouldn't have to manage the daily items by hand, or work out what has to be scheduled to keep the goals
 on track (10-30). Each morning, once the routines and anchors are on (routines.py), the assistant offers
 one short, concrete plan for the open time: what's pressing, not the whole backlog. Python gathers the candidates
-(due dates, urgency now / soon, what's on the Today note, a little project time) and the free time; the model picks
+(due dates, urgency now / soon, what's on the Today note, a little project time), every item on the free-time lists
+with what's on record for each (free_time_facts.py), and the free time; the model picks
 and says why (propose_day); the proposal is the schedule: it goes on the plan at once, exactly as proposed, and
 is said as a notice, which the user can still change, as with the rollover.
 
@@ -40,7 +41,8 @@ def _named(assistant, title: str, task_id: Optional[str] = None, limit: int = 80
     return named(getattr(getattr(assistant, "s", None), "tasks", None), title, task_id or "", limit)
 
 
-MAX_CANDIDATES = 8   # what the model chooses from: enough to choose, never the backlog
+MAX_CANDIDATES = 8   # what's pressing, for the model to choose from: enough to choose, never the backlog
+FREE_TIME_RANK = (5, 0)  # an item on a free-time ("menu") list: all of them are offered, after the rest, unranked
 MAX_DEFAULT = 3      # Python's own proposal (no model): a few things, not a full day
 PENDING_HOURS = 4    # a proposal left unanswered this long doesn't catch a later "yes"
 MIN_FREE_MINUTES = 60  # less free time than this ahead: nothing to propose
@@ -91,8 +93,11 @@ PLAIN_WHY = ("Explain a choice in plain words the user would use themselves (\"i
 
 MORNING_INSTRUCTION = (
     "[Morning, not from the user] The user is up, and the day is being built: its routines and anchors are on the "
-    "plan. Plan the free time: pick a few concrete things from DAY OPTIONS (they come best first; not the whole "
-    "backlog) and call propose_day with them. " + POLICY + " Your message holds only words of your own; "
+    "plan. Plan the free time: pick a few concrete things from DAY OPTIONS (the options come best first; the "
+    "free-time menu comes whole, in its lists' own order, with what's on record for each item; not the whole "
+    "backlog) and call propose_day with them, with a duration for each item whose length DAY OPTIONS doesn't "
+    "know. "
+    + POLICY + " Your message holds only words of your own; "
     "the app places the day's list under it by itself, what you put on included, so never list rows; give one line "
     "on why you chose them. " + PLAIN_WHY + " The week's planned items may get a line too, by name. Ask nothing, "
     "unless the facts say something doesn't fit today: then that is your one question (the day as it is, what "
@@ -117,7 +122,8 @@ PROPOSAL_TOOL_SPECS: List[Dict[str, Any]] = [
         "name": "day_options",
         "description": "What's pressing and the free time left in the day, for proposing what to do with it, or "
                        "for \"two free hours and plenty of energy: what's best to do?\". Sorted to fit the "
-                       "user's energy. Read-only (energy is noted when given).",
+                       "user's energy; then every item on the free-time menu, unranked, with what's on record "
+                       "for each. Read-only (energy is noted when given).",
         "parameters": {"energy": "How the user says they feel: their words ('very motivated') or 1 (drained) to 5 "
                                  "(great), if they said.",
                        "hours": "How much time they say they have, e.g. '3 hours' (default: the free time left)."},
@@ -128,8 +134,9 @@ PROPOSAL_TOOL_SPECS: List[Dict[str, Any]] = [
         "description": "Plan the free time: a few concrete items (from DAY OPTIONS, or what the user named), each "
                        "with a start. " + POLICY,
         "parameters": {"items": "A list of {item, start, duration}: item is a task_id or title, start a clock time "
-                                "in the free time, duration optional (default: how long it usually takes). A new "
-                                "thing not on the lists also takes because: the user's exact words it comes from.",
+                                "in the free time, duration how long it gets: needed when DAY OPTIONS shows no length "
+                                "for the item (otherwise optional: how long it usually takes). A new thing not "
+                                "on the lists also takes because: the user's exact words it comes from.",
                        "why": "One short line on why these, in plain words the user would use (optional)."},
         "required": ["items"],
     },
@@ -237,7 +244,7 @@ class DayProposal:
         return _proposal_candidates(self, plan or self.pt.day_plan)
 
     def own_candidates(self, plan: "DayPlan") -> List[Dict[str, Any]]:
-        """Due within a week, 'now', on the Today note, 'soon'; then a free-time pick or two and time on a project.
+        """Due within a week, 'now', on the Today note, 'soon'; time on a project; then every free-time item.
         Never routines, anchors, someday or reference items, anything done, or what's already on the plan."""
         from thirties_core.backlog import DONE_HIDES_DAYS
         from thirties_core.list_reading import do_now
@@ -320,21 +327,22 @@ class DayProposal:
             elif t.urgency == "soon":
                 rank, why = (3, 0), SOON_WHY
             elif t.list_role == "menu":
-                rank, why = (5, 0), "a free-time pick"
+                rank, why = FREE_TIME_RANK, ""  # its facts are given instead (free_time_facts.py)
             else:
                 continue
             if low not in out or rank < out[low]["rank"]:
                 out[low] = {"rank": rank, "task": t, "title": title, "why": why,
                             "where": t.parent_note_title or t.source_notebook or "",
-                            "minutes": usual_minutes(self.a, t, title),
+                            "minutes": usual_minutes(self.a, t, title),  # for placing it, never shown as a fact
                             "unknown": bool(left) and not users,  # left unmarked: its status isn't known
-                            "guessed": rank[0] == 4}
-        found = sorted(out.values(), key=lambda c: (c["rank"], c["title"].lower()))
-        menus = [c for c in found if c["rank"][0] == 5][:2]
-        found = [c for c in found if c["rank"][0] < 5][:MAX_CANDIDATES - len(menus)] + menus
+                            "guessed": rank[0] == 4, "free_time": rank == FREE_TIME_RANK}
+        # what's pressing, best first and within MAX_CANDIDATES, and time on a project where there's room; then
+        # every free-time item in the lists' own order, none ranked or left out, taking none of those places
+        found = sorted((c for c in out.values() if not c["free_time"]), key=lambda c: (c["rank"], c["title"].lower()))
+        found = found[:MAX_CANDIDATES]
         if len(found) < MAX_CANDIDATES:
             found += self._project_time(plan, on_plan)[:min(2, MAX_CANDIDATES - len(found))]
-        return found
+        return found + [c for c in out.values() if c["free_time"]]
 
     def _project_time(self, plan: "DayPlan", on_plan: set) -> List[Dict[str, Any]]:
         """Time on a project ("Recipe app dev"): planned as time on the project, never ticket by ticket."""
@@ -357,12 +365,16 @@ class DayProposal:
         cands, slots = self.candidates(plan), self.slots(plan, until)
         if not cands or not slots:
             return ""
-        lines = ["Options, best first (each with why it's here):"]
+        free = [c for c in cands if c.get("free_time")]
+        cands = [c for c in cands if not c.get("free_time")]
+        lines = ["Options, best first (each with why it's here):"] if cands else []
         said = energy.line(energy.today(self.a, plan))
         if said:
             lines.insert(0, said)
         if until is not None:
             lines.insert(0, f"The time they have: until {format_clock(until)}.")
+        from thirties_core.free_time_facts import HEADING, FreeTimeRecord
+        record = FreeTimeRecord(self.a, plan.day_start.tzinfo, self.a._today())
         guesses = False
         for c in cands:
             if c.get("guessed") and not guesses:  # after what's pressing, under their own heading
@@ -372,11 +384,17 @@ class DayProposal:
             ref = f" task_id={c['task'].id}" if c["task"] is not None else ""
             size = energy.weight(c) if said else ""  # light or bigger, when the energy makes it matter
             name = _named(self.a, c["title"], c["task"].id if c["task"] is not None else None, 120)
-            lines.append(f"- {name} ({c['why']}; {c['where']}; about {format_duration(c['minutes'])}"
+            known = record.length(c["task"], c["title"])  # a length only when one is really known
+            length = "no usual length on record" if known.startswith("none") else f"usual length {known}"
+            lines.append(f"- {name} ({c['why']}; {c['where']}; {length}"
                          f"{'; ' + size if size else ''}){ref}")
             if c.get("pieces"):  # its open lines: which one, if any, is the model's choice (project_pieces rule 4)
                 lines.append("  its open lines, in the note's order (to propose one, use its task_id): "
                              + "; ".join(f"{_named(self.a, k.title, k.id, 80)} task_id={k.id}" for k in c["pieces"]))
+        if free:  # the whole free-time list, in its own order, each item with what's on record for it
+            lines.append(HEADING)
+            for c in free:
+                lines += record.lines(_named(self.a, c["title"], c["task"].id, 120), c)
         lines.append("Free time:")
         saved, self.pt.day_plan = self.pt.day_plan, plan
         try:
@@ -645,13 +663,59 @@ class DayProposal:
 
 
 def _proposal_candidates(dp: DayProposal, plan: "DayPlan") -> List[Dict[str, Any]]:
-    """The candidates for a day, best first: what the horizon plans bubble down into it (pinned to the day, due,
-    the week's unplaced items, ...: horizons.candidates_for_day), then this module's own (urgency, Today, menus,
-    time on a project) for what they don't cover. Each is {"rank", "task", "title", "why", "where", "minutes"}."""
+    """The candidates for a day: what's pressing, best first (_pressing), then every item on the free-time lists, in
+    the lists' own order (_free_time). Each is {"rank", "task", "title", "why", "where", "minutes"}; a free-time one
+    also has "free_time": True."""
     own = _resting_out(dp, plan.target_date, dp.own_candidates(plan))
+    pressing = _pressing(dp, plan, [c for c in own if not c.get("free_time")])
+    return pressing + _free_time(dp, plan, [c for c in own if c.get("free_time")], pressing)
+
+
+def _free_time(dp: DayProposal, plan: "DayPlan", free: List[Dict[str, Any]],
+               pressing: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The free-time items still open for the day, in the order they came: what's out of season, timed by someone
+    else, paused while the user is away, waiting to be broken down or already offered above is left out; an item
+    with open pieces is offered as its first one. Never sorted and never cut to a number."""
+    taken = {c["title"].strip().lower() for c in pressing} | {c["task"].id for c in pressing
+                                                              if c.get("task") is not None}
+    out = [c for c in free if c["title"].strip().lower() not in taken and c["task"].id not in taken]
+    if not out:
+        return []
+    try:
+        from thirties_core.horizons import HorizonPlanner
+        from thirties_core.seasons import in_season
+        planner = HorizonPlanner(dp.a.pt)
+        out = [c for c in out if in_season(planner.months_of(c["task"]), plan.target_date)]
+    except Exception as e:
+        logger.warning("Free-time list: season check skipped (%s)", e)
+    try:
+        from thirties_core.project_pieces import first_pieces
+        out = first_pieces(dp.a, out, plan.target_date, {sp.task_id for sp in plan.spans if sp.task_id})
+    except Exception as e:
+        logger.warning("Couldn't find the free-time items' first pieces: %s", e)
+    from thirties_core.traits import time_set_by
+    out = [c for c in out if not time_set_by(dp.a.pt, c["title"], c["task"].id)]
+    from thirties_core.away_periods import not_paused
+    out = not_paused(dp.db, plan.target_date, out)
+    from thirties_core.backlog_tickets import drop_tickets
+    from thirties_core.break_down import held as waits_to_break
+    out = [c for c in drop_tickets(out) if not waits_to_break(dp.db, c["task"].id)]
+    try:
+        from thirties_core.efforts import apply_to_candidates  # the user's own estimates, for placing it
+        out = apply_to_candidates(dp.a, out)
+    except Exception as e:
+        logger.warning("Couldn't apply the estimates to the free-time items: %s", e)
+    out = [c for c in out if c["title"].strip().lower() not in taken and c["task"].id not in taken]
+    return [{**c, "free_time": True} for c in out]
+
+
+def _pressing(dp: DayProposal, plan: "DayPlan", own: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What's pressing for a day, best first: what the horizon plans bubble down into it (pinned to the day, due,
+    the week's unplaced items, ...: horizons.candidates_for_day), then this module's own (urgency, Today, time on a
+    project) for what they don't cover."""
     try:
         from thirties_core.horizons import candidates_for_day
-        bubbled = candidates_for_day(dp.a.pt, plan.target_date, limit=MAX_CANDIDATES)
+        bubbled = candidates_for_day(dp.a.pt, plan.target_date, limit=MAX_CANDIDATES, say_who_drew=True)
     except Exception as e:  # the proposal never fails for want of the horizons
         logger.warning("Horizon candidates failed: %s", e)
         return own

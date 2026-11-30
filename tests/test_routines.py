@@ -589,7 +589,8 @@ class TestProposingTheDay(RoutineCase):
         self.assertEqual([c["title"] for c in cands], ["Buy stamps", "Call the bank", "Clean the garage"])
         self.assertNotIn("30-minute start", cands[2]["why"])  # put off often: no smaller re-offer (backoff.py)
         text = self.t.execute("day_options", {})
-        line_with(text, "Buy stamps", "due Saturday", "Errands/Admin", "30m", "task_id=t_stamps")  # horizons
+        line_with(text, "Buy stamps", "due Saturday", "Errands/Admin", "no usual length on record",
+                  "task_id=t_stamps")  # horizons
         self.assertIn("Free time:\n- 4:30 PM – ", text)  # after work (and half an hour clear after it), before bed
 
     def test_the_proposal_is_the_plan_at_once(self):
