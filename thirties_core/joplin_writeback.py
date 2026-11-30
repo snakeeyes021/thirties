@@ -431,7 +431,9 @@ class JoplinWriter:
         return (now or get_current_time(timezone.utc)) > end
 
     def submit(self, op: Dict[str, Any]) -> Tuple[str, str]:
-        """("done" | "queued" | "failed" | "not_allowed", message). Never blocks long."""
+        """("done" | "queued" | "failed" | "not_allowed", message). Never blocks long. After "done",
+        ``last_edits`` holds what landed: [(note_id, title, before, after)]."""
+        self.last_edits: List[Tuple[Optional[str], str, str, str]] = []
         op = self.stamp(op)
         refused = self._refuse_id_text(op)
         if refused:
@@ -466,6 +468,7 @@ class JoplinWriter:
             op = {**op, "_turn": current_turn.get()[:500]}
         if self.api.ping() and not self._held(op):
             ok, msg = self._apply(op)
+            self.last_edits = list(getattr(self, "_edits", []) or [])
             if ok or msg.startswith("gone:"):
                 return ("done", msg) if ok else ("failed", msg[5:])
         self.db.outbox_add(json.dumps(op), datetime.now(timezone.utc).isoformat())
@@ -687,26 +690,7 @@ class JoplinWriter:
                 return True, ""
         return False, "The notes kept changing while Thirties wrote to them; it'll try again."
 
-    # --- whole-body edits for Agent mode (agent_mode/tools.py): checked and logged like every other write ---
-
-    def edit_note(self, note_id: str, edit, op: Dict[str, Any]) -> Tuple[bool, str, List[Tuple[str, str, str, str]]]:
-        """Apply ``edit`` (old body -> new body, or None when it no longer applies) to one note now, never queued:
-        (ok, message, [(note_id, title, before, after)] for what landed). Logged in the write log as ``op``."""
-        if not self.api.ping():
-            return False, "Joplin isn't reachable right now, so nothing was written.", []
-        self._edits = []
-        self._op = op
-        ok, msg = self._edit_body(note_id, edit)
-        if msg.startswith("gone:"):
-            msg = msg[5:].strip()
-        edits = list(self._edits)
-        try:
-            log = WriteLog(self.db)
-            for nid, title, before, after in edits or [(note_id, "", "", "")]:
-                log.record(op, title or str(op.get("title", "")), ok, msg, before, after, note_id=nid)
-        except Exception as e:  # the log must never stop a write
-            logger.warning("Couldn't log the Joplin write: %s", e)
-        return ok, msg, [(nid, title, before, after) for nid, title, before, after in edits]
+    # --- Agent mode's undo (agent_mode/tools.py): a note put back only if it's still as Gemini's write left it ---
 
     def revert(self, note_id: str, written: str, original: str) -> bool:
         """Put a note back as it was, only if it still holds exactly what was written to it (logged)."""
@@ -788,6 +772,9 @@ class JoplinWriter:
                                                                           op.get("state") or "any"))
         if kind == "untick_all":
             return self._edit_body(op["note_id"], untick_all)
+        if kind == "agent_edit":  # a line Agent mode wrote (agent_mode/tools.py), worked out on the note as it is now
+            from thirties_core.agent_mode.tools import apply_edit
+            return self._edit_body(op["note_id"], lambda b: apply_edit(op, b))
         if kind == "clear_ticked":
             return self._edit_body(op["note_id"], lambda b: clear_ticked(b, op.get("only")))
         if kind == "today_reset":

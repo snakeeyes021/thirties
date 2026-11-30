@@ -282,6 +282,8 @@ class AgentSession:
             if not note.exists():
                 _write_if_changed(note, f"# {d.isoformat()}\n")
         conv = self.conversations.get(day)
+        from thirties_core.privacy import SHIELD
+        text = SHIELD.redact_prompt(text)  # leaving the machine: shielded like all cloud calls
         message = text if conv else f"{BRIEF}\n---\n\n{text}"  # a new conversation also gets its instructions inline
         cmd = build_command(agy_bin, self.ws, settings, self.model, conv)
         stdin = json.dumps({"event": "user", "message": {"content": message}}) + "\n"
@@ -298,7 +300,8 @@ class AgentSession:
         if conv_id and conv_id != conv:
             self.conversations.set(day, conv_id)
         if outcome == "ok" and result is not None:
-            return TurnResult(True, reply=str(result.get("response", "")).strip(), conversation_id=conv_id)
+            reply = SHIELD.restore(str(result.get("response", "")))  # the real words back in what's shown and kept
+            return TurnResult(True, reply=reply.strip(), conversation_id=conv_id)
         error = str((result or {}).get("error") or res.stderr or "")[-600:]
         return TurnResult(False, error=error or "agy failed", conversation_id=conv_id,
                           quota=outcome == "quota" or bool(AGY_QUOTA_RE.search(error)))

@@ -93,7 +93,7 @@ class AgentModeCase(unittest.TestCase):
         from thirties_core.joplin_writeback import JoplinWriter
         return AgentTools(self.sched, self.joplin, lambda: JoplinWriter(self.sched.config, self.sched.state_db,
                                                                         self.api),
-                          Journal(agent_dir() / "journal.jsonl"), day=lambda: DAY)
+                          Journal(route.journal_path(agent_dir())), day=lambda: DAY)
 
     def call(self, tools: AgentTools, name: str, **args) -> dict:
         return json.loads(tools.call(name, args))
@@ -411,13 +411,11 @@ class TestListTools(AgentModeCase):
         self.assertEqual(self.api.notes["n_open"]["body"], OPENING)
         self.assertEqual(self.api.updates, [])
 
-    def test_nothing_written_when_joplin_is_closed_or_writing_is_off(self):
-        self.api.up = False
-        self.assertIn("isn't reachable", self.call(self.tools(), "tick_line", note="n_coop", line=1)["error"])
-        self.api.up = True
+    def test_nothing_written_when_writing_is_off(self):
         self.sched.config.joplin.write_back = False
         self.assertIn("isn't allowed", self.call(self.tools(), "tick_line", note="n_coop", line=1)["error"])
         self.assertEqual(self.api.updates, [])
+        self.assertEqual(self.sched.state_db.outbox_pending(), [])
 
     def test_every_write_is_journaled_and_logged(self):
         t = self.tools()
@@ -536,6 +534,26 @@ class TestPlanTools(AgentModeCase):
 
 # --- the bridge and the MCP server ---
 
+class TestTheJournalStaysOutOfReach(AgentModeCase):
+
+    def test_the_journal_is_kept_beside_the_workspace_not_in_it(self):
+        ws = agent_dir()
+        path = route.journal_path(ws)
+        self.assertNotIn(ws, path.parents)
+        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        t = self.tools()
+        self.call(t, "tick_line", note="Bike Co-op", line=1)
+        self.assertTrue(path.is_file())
+        self.assertFalse((ws / "journal.jsonl").exists())
+
+    def test_a_journal_left_in_the_workspace_is_moved_out(self):
+        ws = agent_dir()
+        (ws / "journal.jsonl").write_text('{"kind": "lines"}\n')
+        path = route.journal_path(ws)
+        self.assertFalse((ws / "journal.jsonl").exists())
+        self.assertIn('"kind"', path.read_text())
+
+
 class TestBridgeAndServer(AgentModeCase):
 
     def test_a_tool_call_goes_through_the_socket(self):
@@ -586,6 +604,314 @@ class TestBridgeAndServer(AgentModeCase):
         self.assertEqual([o["id"] for o in out], [1, 2])
         lines = json.loads(out[1]["result"]["content"][0]["text"])["notes"][0]["lines"]
         self.assertEqual(lines[0], "1: - [ ] Return the spoke wrench")
+
+
+# --- the app's bookkeeping around a turn in Agent mode (route.before_the_agent, route.morning_built) ---
+
+class AgentTurnCase(AgentModeCase):
+    """Agent mode on, the background service running on the same data, and Gemini stood in for by a run that calls
+    its tools over the real socket, the way agy's tool server does."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        from thirties_core.background import BackgroundService
+        Settings(self.sched.state_db).set(agent_mode.SETTING, True)
+        go = patch.object(guard, "check", return_value=guard.Verdict(True))
+        go.start()
+        self.addCleanup(go.stop)
+        binary = patch.object(AgentSession, "agy_binary", return_value="/nonexistent/agy")
+        binary.start()
+        self.addCleanup(binary.stop)
+        self.sched.config.assistant.message_level = "heavy"
+        self.joplin.fetch_tasks.return_value = []
+        self.desktop = []
+        self.svc = BackgroundService(self.sched.config, lambda t, b, k: self.desktop.append((k, b)),
+                                     scheduler=self.sched, joplin_engine=self.joplin, inference_engine=self.engine,
+                                     sync_engine=MagicMock())
+        self.svc.today = lambda: DAY
+        self.svc.bridge = MagicMock()
+        self.results = []
+
+    def gemini_turn(self, *calls, reply="Done that.", ok=True):
+        """Gemini's run: each (tool, args) called through the bridge, then its reply."""
+        def run(session, text, day):
+            for name, args in calls:
+                text_out, _ = tools_server.relay(str(session.socket_path), name, args)
+                self.results.append(json.loads(text_out))
+            return TurnResult(ok, reply=reply if ok else "", error="" if ok else "agy failed")
+        return patch.object(AgentSession, "run", run)
+
+    def say(self, words: str, when: str, *calls, **kw) -> str:
+        set_debug_time(at(when))
+        with self.gemini_turn(*calls, **kw):
+            return self.svc.manager().send_user_message(words)
+
+    def kinds(self) -> list:
+        return [k for k, _ in self.desktop]
+
+
+class TestTheUserWrote(AgentTurnCase):
+
+    def test_after_an_agent_turn_the_user_is_up_and_a_due_check_in_goes_out(self):
+        from thirties_core.wake import user_is_up
+        self.tiles()
+        self.assertEqual(self.say("the clay's wedged, tiles next", "08:45"), "Done that.")
+        self.assertEqual(self.sched.state_db.get_sync_meta("last_user_message_at"), at("08:45").isoformat())
+        self.assertTrue(user_is_up(self.sched.state_db, self.svc.manager().day_plan, at("08:45")))
+        self.assertTrue(self.svc._talking(at("08:45")))  # what waits while they talk waits, as after any turn
+        self.svc.tick(at("10:45"))  # the tiles' thirty is over, plus the grace period
+        asked = [b for k, b in self.desktop if k == "checkin"]
+        self.assertEqual(len(asked), 1)
+        self.assertIn("Glaze the test tiles", asked[0])
+
+    def test_with_no_turn_the_same_check_in_waits(self):
+        self.tiles()
+        self.svc.tick(at("10:45"))  # nobody has written today: nothing to ask yet
+        self.assertNotIn("checkin", self.kinds())
+
+    def tiles(self):
+        from tests.fixtures import morning_sent
+        morning_sent(self.sched.state_db)  # these tests are about the check-in, not the morning
+        self.sched.state_db.upsert_span(EventSpan("tiles", "Glaze the test tiles", at("09:15"), at("10:05"),
+                                                  SpanCategory.TASK))
+
+    def test_unanswered_check_ins_count_again_from_the_agent_turn(self):
+        from thirties_core.away import UnansweredCheckins
+        db = self.sched.state_db
+        db.set_sync_meta("last_user_message_at", at("07:15").isoformat())
+        count = UnansweredCheckins(db)
+        count.sent()
+        count.sent()
+        self.assertTrue(count.paused())
+        self.say("wedging clay now", "10:45")
+        self.assertEqual(count.count(), 0)  # the user wrote: the check-ins aren't paused any more
+
+
+class TestTheMorningAfterAnAgentBuild(AgentTurnCase):
+
+    def plan_today(self, day=None):
+        args = {"items": [{"title": "Wedge the stoneware", "start": "9:15 AM", "length": 35},
+                          {"title": "Patch the demo tube", "start": "1:45 PM", "length": 50}]}
+        if day:
+            args["day"] = day
+        return ("set_plan", args)
+
+    def test_a_plan_set_for_today_counts_as_the_morning(self):
+        db = self.sched.state_db
+        self.say("morning, I'm up", "08:45", self.plan_today())
+        self.assertTrue(self.results[0]["ok"])
+        self.assertEqual(db.get_sync_meta(f"rollover_offered:{DAY.isoformat()}"), "in_conversation")
+        self.assertEqual(db.get_sync_meta("morning_sent_at"), at("08:45").isoformat())
+        self.svc.rollover(at("09:15"))  # the background's fallback morning: not again
+        self.svc.tick(at("09:15"))
+        self.assertNotIn("rollover", self.kinds())
+        titles = [s.title for s in self.sched.build_day_plan(DAY)[0].spans if s.source == "user"]
+        self.assertEqual(sorted(titles), ["Patch the demo tube", "Wedge the stoneware"])
+
+    def test_a_turn_handed_to_the_usual_assistant_builds_no_second_morning(self):
+        from thirties_core import morning
+        self.say("morning, I'm up", "08:45", self.plan_today())
+        self.engine.set_next_response({"role": "assistant", "content": "Usual reply.", "tool_calls": []})
+        with patch.object(morning, "prepare", MagicMock(return_value=("", ""))) as prepare:
+            out = self.say("what's after the clay?", "09:15", ok=False)
+        self.assertTrue(out.endswith("Usual reply."))
+        prepare.assert_not_called()
+
+    def test_when_the_agent_fails_before_building_the_day_the_usual_assistant_builds_it(self):
+        from thirties_core import morning
+        db = self.sched.state_db
+        self.engine.set_next_response({"role": "assistant", "content": "Usual morning.", "tool_calls": []})
+        with patch.object(morning, "prepare", MagicMock(return_value=("", ""))) as prepare:
+            out = self.say("morning, I'm up", "08:45", ok=False)  # Gemini fails on the day's first turn
+        self.assertTrue(out.endswith("Usual morning."))
+        prepare.assert_called_once()  # the morning is built in that turn, by the usual assistant
+        self.assertTrue(morning.is_done(db, DAY))
+        self.svc.rollover(at("09:15"))  # and nothing builds it again
+        self.engine.set_next_response({"role": "assistant", "content": "Usual reply.", "tool_calls": []})
+        with patch.object(morning, "prepare", MagicMock(return_value=("", ""))) as again:
+            self.say("what's after the clay?", "09:15", ok=False)
+        again.assert_not_called()
+
+    def test_without_a_plan_for_today_no_morning_comes_from_the_background(self):
+        db = self.sched.state_db
+        self.say("is the kiln free?", "08:45", reply="It is.")
+        self.assertIsNone(db.get_sync_meta(f"rollover_offered:{DAY.isoformat()}"))
+        self.say("plan tomorrow then", "09:15", self.plan_today((DAY + timedelta(days=1)).isoformat()))
+        self.assertTrue(self.results[0]["ok"])
+        self.assertIsNone(db.get_sync_meta(f"rollover_offered:{DAY.isoformat()}"))  # another day isn't the morning
+        self.svc.rollover(at("09:15"))  # in Agent mode Gemini sets up the day during a chat turn, never the background
+        self.assertIsNone(db.get_sync_meta(f"rollover_offered:{DAY.isoformat()}"))
+
+    def test_the_morning_reset_runs_before_the_agent_looks_and_nothing_is_placed_for_it(self):
+        db = self.sched.state_db
+        seen = []
+
+        def run(session, text, day):
+            seen.append(self.api.notes["n_open"]["body"])
+            return TurnResult(True, reply="Morning.")
+        set_debug_time(at("08:45"))
+        with patch.object(AgentSession, "run", run), \
+                patch("thirties_core.routines.RoutineTools.set_up_current", autospec=True,
+                      return_value="") as routines:
+            self.svc.manager().send_user_message("up and about")
+        self.assertEqual(seen, ["- [ ] Unlock the tool wall\n- [ ] Switch on the dust extractor\n"])
+        self.assertEqual(db.get_sync_meta(f"day_started:{DAY.isoformat()}"), "done")
+        routines.assert_not_called()  # in Agent mode, placing the routines is Gemini's job
+
+
+class TestQueuedListWrites(AgentModeCase):
+
+    def outbox(self):
+        return [json.loads(r["op"]) for r in self.sched.state_db.outbox_pending()]
+
+    def test_with_joplin_closed_a_write_waits_and_lands_when_it_is_back(self):
+        from thirties_core.joplin_writeback import JoplinWriter, WriteLog
+        t = self.tools()
+        t.turn = "[app] got the wrench back to the co-op, add rim tape"
+        self.api.up = False
+        ticked = self.call(t, "tick_line", note="Bike Co-op", line=1, expect="Return the spoke wrench")
+        added = self.call(t, "add_line", note="Bike Co-op", text="Order rim tape")
+        self.assertTrue(ticked["ok"] and added["ok"])
+        self.assertIn("Joplin", added["waiting"])
+        self.assertEqual(added["lines"][2], "3: - [ ] Order rim tape")  # as it will be: both waiting changes in
+        self.assertEqual(added["lines"][0], "1: - [x] Return the spoke wrench")
+        self.assertEqual(self.api.notes["n_coop"]["body"], COOP)
+        self.assertEqual([op["verb"] for op in self.outbox()], ["tick_line", "add_line"])
+        read = self.call(t, "read_lists", note="Bike Co-op")["notes"][0]["lines"]
+        self.assertEqual(read[:2], ["1: - [x] Return the spoke wrench", "2: - [ ] Patch the demo tube"])
+        # a line typed in on the phone meanwhile: the tick still finds its line by its words
+        self.api.notes["n_coop"]["body"] = "- [ ] Count the inner tubes\n" + COOP
+        self.api.up = True
+        self.assertEqual(JoplinWriter(self.sched.config, self.sched.state_db, self.api).flush(launch=False), 2)
+        self.assertEqual(self.api.notes["n_coop"]["body"],
+                         "- [ ] Count the inner tubes\n- [x] Return the spoke wrench\n- [ ] Patch the demo tube\n"
+                         "- [ ] Order rim tape\n")
+        self.assertEqual(self.outbox(), [])
+        logged = [r for r in WriteLog(self.sched.state_db).since() if r["op"].get("op") == "agent_edit"]
+        self.assertEqual(len(logged), 2)
+        self.assertTrue(all(r["turn"] == t.turn for r in logged))  # why, as every write of a turn says
+
+    def test_the_background_delivers_it(self):
+        from thirties_core.background import BackgroundService
+        self.api.up = False
+        self.call(self.tools(), "edit_line", note="Kiln Studio", line=6, text="Load the glaze kiln")
+        self.api.up = True
+        self.joplin.fetch_tasks.return_value = []
+        svc = BackgroundService(self.sched.config, lambda *a: None, scheduler=self.sched, joplin_engine=self.joplin,
+                                inference_engine=self.engine, sync_engine=MagicMock())
+        svc.deliver_outbox()
+        self.assertIn("- [ ] Load the glaze kiln\n", self.api.notes["n_kiln"]["body"])
+
+    def test_undo_of_a_waiting_write_takes_it_out_of_the_outbox(self):
+        from thirties_core.joplin_writeback import JoplinWriter
+        t = self.tools()
+        self.api.up = False
+        self.call(t, "tick_line", note="Bike Co-op", line=2)
+        ok, said = t.undo_last()
+        self.assertTrue(ok, said)
+        self.assertIn("waiting", said)
+        self.assertEqual(self.outbox(), [])
+        self.api.up = True
+        JoplinWriter(self.sched.config, self.sched.state_db, self.api).flush(launch=False)
+        self.assertEqual(self.api.notes["n_coop"]["body"], COOP)
+
+    def test_undo_after_it_was_delivered_puts_the_note_back(self):
+        from thirties_core.joplin_writeback import JoplinWriter
+        t = self.tools()
+        self.api.up = False
+        self.call(t, "remove_line", note="Kiln Studio", line=4, expect="Label the shelf bins")
+        self.api.up = True
+        JoplinWriter(self.sched.config, self.sched.state_db, self.api).flush(launch=False)
+        self.assertNotIn("Label the shelf bins", self.api.notes["n_kiln"]["body"])
+        ok, said = t.undo_last()
+        self.assertTrue(ok, said)
+        self.assertEqual(self.api.notes["n_kiln"]["body"], KILN)
+
+    def test_a_waiting_write_whose_line_went_is_set_aside_not_guessed(self):
+        from thirties_core.joplin_writeback import JoplinWriter
+        self.api.up = False
+        self.call(self.tools(), "tick_line", note="Bike Co-op", line=2)
+        self.api.notes["n_coop"]["body"] = "- [ ] Return the spoke wrench\n- [ ] Patch both demo tubes\n"
+        self.api.up = True
+        self.assertEqual(JoplinWriter(self.sched.config, self.sched.state_db, self.api).flush(launch=False), 0)
+        self.assertEqual(self.api.notes["n_coop"]["body"],
+                         "- [ ] Return the spoke wrench\n- [ ] Patch both demo tubes\n")
+        self.assertEqual(self.outbox(), [])  # parked, never retried
+
+    def test_a_hidden_detail_left_in_the_words_is_never_written_or_queued(self):
+        t = self.tools()
+        t.turn = "[app] deposit slip please"
+        for up in (True, False):
+            self.api.up = up
+            out = self.call(t, "add_line", note="Bike Co-op", text="Pay the deposit with [password 7]")
+            self.assertIn("hidden detail", out["error"])
+        self.assertEqual(self.outbox(), [])
+        self.assertEqual(self.api.notes["n_coop"]["body"], COOP)
+
+
+class TestPrivacyShield(AgentModeCase):
+
+    CARD = "4111 1111 1111 1111"
+    HIDDEN = "Book the hearing check with the audiologist (ask about the ringing and bring the old referral letter)"
+    PRIVATE_LINE = "Ear protection for the bandsaw days, foam not the band kind"
+
+    def setUp(self) -> None:
+        super().setUp()
+        from thirties_core.privacy import SHIELD
+        kept = (list(SHIELD._private_lines), list(SHIELD._private_items))
+
+        def put_back():
+            SHIELD._private_lines, SHIELD._private_items = kept
+        self.addCleanup(put_back)
+        self.api.notes["n_kiln"]["body"] = KILN + f"- [ ] Pay the glaze order with card {self.CARD}\n"
+        self.api.notes["n_ear"] = {"id": "n_ear", "title": "Health log",
+                                   "body": f"- [ ] {self.HIDDEN}\n{self.PRIVATE_LINE}\n"}
+
+    def test_what_the_tools_send_back_goes_through_the_shield(self):
+        from thirties_core.privacy import PRIVATE_BODY, SHIELD
+        text = self.tools().call("read_lists", {})
+        self.assertNotIn(self.CARD, text)
+        self.assertIn(SHIELD.redact(self.CARD), text)
+        self.assertNotIn(self.PRIVATE_LINE, text)
+        self.assertIn(PRIVATE_BODY, text)
+        self.assertNotIn("referral letter", text)
+        self.assertIn("1: - [ ] Book the hearing check with the audiologist", text)
+        error = self.tools().call("tick_line", {"note": "Kiln Studio", "line": 7, "expect": "Sieve it twice"})
+        self.assertNotIn(self.CARD, error)  # an error that quotes the line, too
+
+    def test_what_gemini_sends_has_the_real_words_put_back_before_it_is_written(self):
+        from thirties_core.privacy import SHIELD
+        t = self.tools()
+        self.call(t, "read_lists")
+        shown = SHIELD.redact(self.CARD)
+        out = self.call(t, "edit_line", note="Kiln Studio", line=7, expect=f"Pay the glaze order with card {shown}",
+                        text=f"Pay the glaze and kiln shelf order with card {shown}")
+        self.assertTrue(out["ok"], out)
+        self.assertIn(f"- [ ] Pay the glaze and kiln shelf order with card {self.CARD}\n",
+                      self.api.notes["n_kiln"]["body"])
+        # a private item it only saw shortened: reworded, its hidden detail stays in the list
+        out = self.call(t, "edit_line", note="Health log", line=1,
+                        expect="Book the hearing check with the audiologist",
+                        text="Book the hearing check for Thursday")
+        self.assertTrue(out["ok"], out)
+        first = self.api.notes["n_ear"]["body"].split("\n")[0]
+        self.assertEqual(first, "- [ ] Book the hearing check for Thursday (ask about the ringing and bring the old "
+                                "referral letter)")
+
+    def test_the_users_message_is_shielded_and_the_reply_restored(self):
+        from thirties_core.privacy import SHIELD
+        sent = []
+
+        def runner(cmd, **kw):
+            sent.append(json.loads(kw["input"])["message"]["content"])
+            return subprocess.CompletedProcess(cmd, 0, stdout=agy_stream(
+                f"Paid with {SHIELD.redact(self.CARD)}.", "conv-p5"), stderr="")
+        session = AgentSession(runner=runner)
+        with patch.object(AgentSession, "agy_binary", return_value="/opt/agy"):
+            out = session.run(f"pay the glaze order with {self.CARD}", DAY)
+        self.assertNotIn(self.CARD, sent[0])
+        self.assertIn(SHIELD.redact(self.CARD), sent[0])
+        self.assertEqual(out.reply, f"Paid with {self.CARD}.")
 
 
 if __name__ == "__main__":

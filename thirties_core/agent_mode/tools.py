@@ -3,10 +3,15 @@
 No meaning checks and no rewrites: a verb does what it's told, or says plainly why it couldn't (a line that isn't
 there any more, Joplin not reachable). Three safety rails only, none of them a judgement:
 
-- every write is appended to the journal (journal.jsonl in Gemini's workspace), with what was there before;
+- every write is appended to the journal (kept beside Gemini's workspace, not in it), with what was there before;
 - ``undo_last`` takes the last write back, only if nothing has changed it since;
 - a whole note is never deleted, a note's last line is never removed, and routine notes are never written (they
   are reset by Thirties each morning).
+
+A list write goes the way every other write of Thirties' goes (``JoplinWriter.submit``): through the same checks,
+written now when Joplin is up, else kept in the outbox and written when it's back (``apply_edit`` works the change
+out again then, on the note as it is). What Gemini is sent goes through the privacy shield, as every other cloud
+call does; what it sends back has the shield's placeholders turned back into the real words.
 
 Notes are addressed by id or exact title, lines by their 1-based number in ``read_lists``; a write may also give
 the line's current text (``expect``), and then refuses when the line no longer says that.
@@ -94,9 +99,15 @@ def _pick(lines: List[str], line: Any, expect: Optional[str]) -> int:
         raise ToolError(f"line must be a line number, got {line!r}.")
     if not 1 <= n <= len(lines):
         raise ToolError(f"The note has {len(lines)} lines; there's no line {n}.")
-    if expect is not None and _plain(lines[n - 1]) != _plain(expect):
+    if expect is not None and _plain(expect) not in (_plain(lines[n - 1]), _shown(_plain(lines[n - 1]))):
         raise ToolError(f"Line {n} now reads {lines[n - 1]!r}, not {expect!r}. Read the lists again.")
     return n - 1
+
+
+def _shown(text: str) -> str:
+    """A line as Gemini was shown it (the privacy shield's version)."""
+    from thirties_core.privacy import SHIELD
+    return SHIELD.redact(text)
 
 
 def _plain(text: str) -> str:
@@ -147,6 +158,107 @@ def new_line(text: str, indent: str = "", checkbox: bool = True) -> str:
     return f"{indent}- [ ] {text.strip()}" if checkbox else f"{indent}- {text.strip()}"
 
 
+# --- one change to a note, worked out on its body (now, or later from the outbox) ---
+
+def _change(verb: str, lines: List[str], i: int, op: Dict[str, Any]) -> List[str]:
+    """``lines`` with the change made at index ``i`` (for add_line: the line it goes after, -1 for the top)."""
+    if verb == "add_line":
+        indent = _indent_of(lines[i]) if i >= 0 and not lines[i].lstrip().startswith("#") else ""
+        if op.get("nested") and i >= 0:
+            indent += _indent_unit(lines)
+        lines.insert(i + 1, new_line(op["text"], indent, op.get("checkbox", True)))
+    elif verb in ("tick_line", "untick_line"):
+        changed = tick(lines[i], verb == "tick_line")
+        if changed is None:
+            raise ToolError(f"Line {i + 1} has no checkbox: {lines[i]!r}.")
+        lines[i] = changed
+    elif verb == "edit_line":
+        text, old = str(op["text"]), lines[i]
+        if "\n" in text:
+            raise ToolError("One line at a time: the text has a line break.")
+        if _MARKUP_START_RE.match(text):
+            lines[i] = _indent_of(old) + text.lstrip()
+        else:  # the words change; the indent, bullet and box stay
+            m = _BOX_RE.match(old)
+            b = _BULLET_RE.match(old) or _NUMBERED_RE.match(old)
+            if m:
+                lines[i] = f"{m.group(1)}{m.group(2)} [{m.group(3)}] {text.strip()}"
+            elif b:
+                lines[i] = f"{b.group(1)}{b.group(2)} {text.strip()}"
+            else:
+                lines[i] = _indent_of(old) + text.strip()
+    elif verb == "remove_line":
+        del lines[i]
+    else:
+        raise ToolError(f"unknown change {verb!r}")
+    if not any(line.strip() for line in lines):
+        raise ToolError("That would leave the note empty; a whole note is never cleared.")
+    return lines
+
+
+def _end(lines: List[str]) -> int:
+    """The last line with words on it (-1 for an empty note): where a line added at the end goes after."""
+    anchor = len(lines) - 1
+    while anchor >= 0 and not lines[anchor].strip():
+        anchor -= 1
+    return anchor
+
+
+def _found(lines: List[str], number: Any, text: Optional[str]) -> int:
+    """Where the line the change was worked out for is now: at its number if it still says the same, else the one
+    line that says it (a line added above it meanwhile)."""
+    n = int(number)
+    if 1 <= n <= len(lines) and lines[n - 1] == text:
+        return n - 1
+    same = [k for k, line in enumerate(lines) if line == text]
+    if len(same) == 1:
+        return same[0]
+    raise ToolError("the line isn't there any more")
+
+
+def apply_edit(op: Dict[str, Any], body: str) -> Optional[str]:
+    """A list write of Gemini's (an "agent_edit" change, as the outbox keeps it) made on ``body``, the note as it is
+    when the change is written: the new body, or None when the line it was for isn't there any more."""
+    lines = _lines(body)[0]
+    verb = op.get("verb")
+    try:
+        if verb == "add_line":
+            after = op.get("after_line")
+            i = _end(lines) if after is None else -1 if int(after) == 0 else _found(lines, after, op.get("_anchor"))
+        else:
+            i = _found(lines, op.get("line"), op.get("_expect"))
+        return _join(_change(str(verb), list(lines), i, op))
+    except (ToolError, KeyError, TypeError, ValueError):
+        return None
+
+
+# --- the privacy shield on what goes to Gemini and what comes back (privacy.py) ---
+
+def _walk(value: Any, fn: Callable[[str], str]) -> Any:
+    if isinstance(value, str):
+        return fn(value)
+    if isinstance(value, list):
+        return [_walk(v, fn) for v in value]
+    if isinstance(value, dict):
+        return {k: _walk(v, fn) for k, v in value.items()}
+    return value
+
+
+def shielded(value: Any) -> Any:
+    """What a tool returns, as it may go to the cloud: every text through the shield (counts logged, never values)."""
+    from thirties_core.privacy import SHIELD, log_counts
+    counts: Dict[str, int] = {}
+    out = _walk(value, lambda s: SHIELD.redact(s, counts))
+    log_counts(counts)
+    return out
+
+
+def restored(value: Any) -> Any:
+    """What Gemini sent, with the shield's placeholders turned back into the real words before anything acts on it."""
+    from thirties_core.privacy import SHIELD
+    return _walk(value, SHIELD.restore)
+
+
 # --- the tools ---
 
 READ_TOOLS = ("read_lists", "read_calendar", "read_plan", "now")
@@ -158,31 +270,40 @@ class AgentTools:
     writer, the day the conversation is on, and the workspace's journal."""
 
     def __init__(self, scheduler, joplin_engine, writer_factory: Callable[[], Any], journal: Journal,
-                 day: Callable[[], date], on_change: Optional[Callable[[], None]] = None) -> None:
+                 day: Callable[[], date], on_change: Optional[Callable[[], None]] = None,
+                 on_plan_set: Optional[Callable[[date], None]] = None) -> None:
         self.scheduler = scheduler
         self.joplin = joplin_engine
         self._writer_factory = writer_factory
         self.journal = journal
         self._day = day
         self._on_change = on_change
+        self._on_plan_set = on_plan_set  # a day's plan was set (route.py: the morning counts as done)
         self.writes = 0  # this session's writes (route.py refreshes the views when any were made)
+        self.turn = ""  # the user's turn these calls answer, as every write of a turn records it (current_turn)
 
     # --- the dispatcher (what the MCP bridge calls) ---
 
     def call(self, name: str, args: Optional[Dict[str, Any]] = None) -> str:
-        args = dict(args or {})
+        """One tool call from Gemini (the bridge's thread): its arguments with the real words back in, and its
+        result as it goes back to the cloud, through the privacy shield."""
+        args = restored(dict(args or {}))
         fn = getattr(self, f"t_{name}", None) if name in READ_TOOLS + WRITE_TOOLS else None
         if fn is None:
             return json.dumps({"error": f"no tool named {name!r}"})
+        from thirties_core.joplin_writeback import current_turn
+        token = current_turn.set(self.turn)  # the bridge's thread doesn't carry the turn's context
         try:
             result = fn(**args)
         except ToolError as e:
-            return json.dumps({"error": str(e)})
+            return json.dumps(shielded({"error": str(e)}), ensure_ascii=False)
         except TypeError as e:
-            return json.dumps({"error": f"bad arguments for {name}: {e}"})
+            return json.dumps(shielded({"error": f"bad arguments for {name}: {e}"}), ensure_ascii=False)
         except Exception as e:  # never take the bridge down: say what broke
             logger.exception("Agent tool %s failed", name)
-            return json.dumps({"error": f"{name} failed: {e}"})
+            return json.dumps(shielded({"error": f"{name} failed: {e}"}), ensure_ascii=False)
+        finally:
+            current_turn.reset(token)
         if name in WRITE_TOOLS:
             self.writes += 1
             if self._on_change is not None:
@@ -190,7 +311,7 @@ class AgentTools:
                     self._on_change()
                 except Exception as e:
                     logger.warning("Refreshing after a write from Gemini failed: %s", e)
-        return json.dumps(result, ensure_ascii=False)
+        return json.dumps(shielded(result), ensure_ascii=False)
 
     # --- lists ---
 
@@ -214,9 +335,10 @@ class AgentTools:
 
     def t_read_lists(self, note: Optional[str] = None) -> Dict[str, Any]:
         notes = [self._note(note)] if note else self._notes()
+        self._learn_private(notes)
         out = []
         for n in notes:
-            body = self._live_body(n["id"], n.get("body", ""))
+            body = self._seen_body(n["id"], n.get("body", ""))
             out.append({"id": n["id"], "title": n.get("title", ""), "notebook": n.get("source_notebook", ""),
                         "lines": [f"{i}: {line}" for i, line in enumerate(_lines(body)[0], 1)]})
         return {"notes": out}
@@ -232,6 +354,39 @@ class AgentTools:
             logger.debug("Reading the note live failed: %s", e)
         return fallback
 
+    def _learn_private(self, notes: List[Dict[str, Any]]) -> None:
+        """The shield learns which notes are private from this read, as it does from every read of the lists."""
+        from thirties_core.backlog import remember_private
+        from thirties_core.privacy import SHIELD
+        try:
+            remember_private(self.scheduler, notes, SHIELD)
+        except Exception as e:
+            logger.warning("Couldn't note the private lists: %s", e)
+
+    def _waiting(self, note_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Gemini's list writes still in the outbox (Joplin was closed), oldest first."""
+        if self.scheduler is None:
+            return []
+        out = []
+        for row in self.scheduler.state_db.outbox_pending():
+            try:
+                op = json.loads(row["op"])
+            except (ValueError, TypeError):
+                continue
+            if isinstance(op, dict) and op.get("op") == "agent_edit" and note_id in (None, op.get("note_id")):
+                out.append(op)
+        return out
+
+    def _seen_body(self, note_id: str, fallback: str) -> str:
+        """A note as Gemini's next write will see it: the live Joplin text (the cached text while Joplin is closed),
+        with its own writes still waiting in the outbox made on it, in order."""
+        body = self._live_body(note_id, fallback)
+        for op in self._waiting(note_id):
+            new = apply_edit(op, body)
+            if new is not None:
+                body = new
+        return body
+
     def _guard_note(self, note_id: str) -> None:
         if self.scheduler is None:
             return
@@ -239,100 +394,88 @@ class AgentTools:
         if ListCatalog(self.scheduler.state_db).role(note_id) == "routine":
             raise ToolError("That's a routine note: Thirties resets it each morning, so it isn't changed here.")
 
-    def _edit(self, verb: str, note: str, edit: Callable[[List[str]], List[str]], args: Dict[str, Any]) -> Dict:
+    def _edit(self, verb: str, note: str, fields: Dict[str, Any], place: Callable[[List[str], Dict], int],
+              args: Dict[str, Any]) -> Dict[str, Any]:
+        """One list write: worked out on the note as Gemini sees it (``place`` finds where, and records the line's
+        words for later), then handed to the writer like any other write: written now, or queued while Joplin is
+        closed."""
         target = self._note(note)
         note_id = target["id"]
         self._guard_note(note_id)
         writer = self._writer_factory()
         if writer is None or not getattr(writer, "allowed", False):
             raise ToolError("Thirties isn't allowed to change the lists on this device (Preferences › Tasks).")
-        failure: List[str] = []
-
-        def apply(body: str) -> Optional[str]:
-            lines, _ = _lines(body)
-            try:
-                new = edit(list(lines))
-            except ToolError as e:
-                failure.append(str(e))
-                return body  # unchanged: nothing is written
-            if not any(line.strip() for line in new):
-                failure.append("That would leave the note empty; a whole note is never cleared.")
-                return body
-            return _join(new)
-
-        op = {"op": "agent_edit", "verb": verb, "note_id": note_id, "title": target.get("title", "")}
-        ok, msg, edits = writer.edit_note(note_id, apply, op)
-        if failure:
-            raise ToolError(failure[0])
-        if not ok:
+        seen = self._seen_body(note_id, target.get("body", ""))
+        lines = _lines(seen)[0]
+        op = {"op": "agent_edit", "verb": verb, "note_id": note_id, "title": target.get("title", ""), **fields}
+        i = place(lines, op)
+        after = _join(_change(verb, list(lines), i, op))  # what Gemini meant; a refusal here writes nothing
+        op = writer.stamp(op)
+        state, msg = writer.submit(op)
+        title = target.get("title", "")
+        if state == "queued":
+            self.journal.append({"kind": "note", "verb": verb, "args": args, "note_id": note_id, "title": title,
+                                 "queued": op["_id"], "before": seen, "after": after})
+            return {"ok": True, "note": title, "waiting": msg,
+                    "lines": [f"{n}: {line}" for n, line in enumerate(_lines(after)[0], 1)]}
+        if state != "done":
             raise ToolError(msg or "The change didn't go through.")
-        for nid, title, before, after in edits:
-            self.journal.append({"kind": "note", "verb": verb, "args": args, "note_id": nid, "title": title,
-                                 "before": before, "after": after})
-        body = edits[-1][3] if edits else self._live_body(note_id, target.get("body", ""))
-        return {"ok": True, "note": target.get("title", ""), "lines": [f"{i}: {line}" for i, line in
-                                                                      enumerate(_lines(body)[0], 1)]}
+        edits = [e for e in getattr(writer, "last_edits", []) if e[0]]
+        for nid, ntitle, before, written in edits:
+            self.journal.append({"kind": "note", "verb": verb, "args": args, "note_id": nid, "title": ntitle or title,
+                                 "before": before, "after": written})
+        body = edits[-1][3] if edits else self._live_body(note_id, after)
+        return {"ok": True, "note": title, "lines": [f"{n}: {line}" for n, line in enumerate(_lines(body)[0], 1)]}
+
+    @staticmethod
+    def _at_line(line: Any, expect: Optional[str]) -> Callable[[List[str], Dict], int]:
+        def place(lines: List[str], op: Dict[str, Any]) -> int:
+            i = _pick(lines, line, expect)
+            op["line"], op["_expect"] = i + 1, lines[i]  # kept so delivery can match the same line later
+            return i
+        return place
 
     def t_add_line(self, note: str, text: str, after_line: Optional[int] = None, nested: bool = False,
                    checkbox: bool = True) -> Dict[str, Any]:
-        def edit(lines: List[str]) -> List[str]:
+        def place(lines: List[str], op: Dict[str, Any]) -> int:
             if after_line is None:
-                anchor = len(lines) - 1
-                while anchor >= 0 and not lines[anchor].strip():
-                    anchor -= 1
-            elif int(after_line) == 0:
-                anchor = -1
-            else:
-                anchor = _pick(lines, after_line, None)
-            indent = _indent_of(lines[anchor]) if anchor >= 0 and not lines[anchor].lstrip().startswith("#") else ""
-            if nested and anchor >= 0:
-                indent += _indent_unit(lines)
-            lines.insert(anchor + 1, new_line(text, indent, checkbox))
-            return lines
-        return self._edit("add_line", note, edit, {"text": text, "after_line": after_line, "nested": nested})
+                return _end(lines)
+            if int(after_line) == 0:
+                return -1
+            i = _pick(lines, after_line, None)
+            op["_anchor"] = lines[i]
+            return i
+        new_line(text)  # one line only: refused before anything else
+        fields = {"text": str(text), "after_line": None if after_line is None else int(after_line),
+                  "nested": bool(nested), "checkbox": bool(checkbox)}
+        return self._edit("add_line", note, fields, place, {"text": text, "after_line": after_line,
+                                                            "nested": nested})
 
-    def _set_tick(self, verb: str, note: str, line: Any, expect: Optional[str], on: bool) -> Dict[str, Any]:
-        def edit(lines: List[str]) -> List[str]:
-            i = _pick(lines, line, expect)
-            changed = tick(lines[i], on)
-            if changed is None:
-                raise ToolError(f"Line {i + 1} has no checkbox: {lines[i]!r}.")
-            lines[i] = changed
-            return lines
-        return self._edit(verb, note, edit, {"line": line, "expect": expect})
+    def _set_tick(self, verb: str, note: str, line: Any, expect: Optional[str]) -> Dict[str, Any]:
+        return self._edit(verb, note, {}, self._at_line(line, expect), {"line": line, "expect": expect})
 
     def t_tick_line(self, note: str, line: Any, expect: Optional[str] = None) -> Dict[str, Any]:
-        return self._set_tick("tick_line", note, line, expect, True)
+        return self._set_tick("tick_line", note, line, expect)
 
     def t_untick_line(self, note: str, line: Any, expect: Optional[str] = None) -> Dict[str, Any]:
-        return self._set_tick("untick_line", note, line, expect, False)
+        return self._set_tick("untick_line", note, line, expect)
 
     def t_edit_line(self, note: str, line: Any, text: str, expect: Optional[str] = None) -> Dict[str, Any]:
-        def edit(lines: List[str]) -> List[str]:
-            i = _pick(lines, line, expect)
-            if "\n" in str(text):
-                raise ToolError("One line at a time: the text has a line break.")
-            old = lines[i]
-            if _MARKUP_START_RE.match(str(text)):
-                lines[i] = _indent_of(old) + str(text).lstrip()
-            else:  # the words change; the indent, bullet and box stay
-                m = _BOX_RE.match(old)
-                b = _BULLET_RE.match(old) or _NUMBERED_RE.match(old)
-                if m:
-                    lines[i] = f"{m.group(1)}{m.group(2)} [{m.group(3)}] {str(text).strip()}"
-                elif b:
-                    lines[i] = f"{b.group(1)}{b.group(2)} {str(text).strip()}"
-                else:
-                    lines[i] = _indent_of(old) + str(text).strip()
-            return lines
-        return self._edit("edit_line", note, edit, {"line": line, "text": text, "expect": expect})
+        if "\n" in str(text):
+            raise ToolError("One line at a time: the text has a line break.")
+        at_line = self._at_line(line, expect)
+
+        def place(lines: List[str], op: Dict[str, Any]) -> int:
+            i = at_line(lines, op)
+            if not _MARKUP_START_RE.match(str(text)):  # a private item Gemini saw shortened keeps its detail
+                from thirties_core.privacy import SHIELD
+                op["text"] = SHIELD.keep_hidden(_plain(lines[i]), str(text))
+            return i
+        return self._edit("edit_line", note, {"text": str(text)}, place,
+                          {"line": line, "text": text, "expect": expect})
 
     def t_remove_line(self, note: str, line: Any, expect: Optional[str] = None) -> Dict[str, Any]:
-        def edit(lines: List[str]) -> List[str]:
-            i = _pick(lines, line, expect)
-            del lines[i]
-            return lines
-        return self._edit("remove_line", note, edit, {"line": line, "expect": expect})
+        return self._edit("remove_line", note, {}, self._at_line(line, expect), {"line": line, "expect": expect})
 
     # --- the day ---
 
@@ -436,6 +579,11 @@ class AgentTools:
         self.journal.append({"kind": "plan", "verb": "set_plan", "day": plan.target_date.isoformat(),
                              "before": [s.to_dict() for s in replaced], "after": [s.id for s in new],
                              "args": {"items": items}})
+        if self._on_plan_set is not None:
+            try:
+                self._on_plan_set(plan.target_date)
+            except Exception as e:  # the plan is set; the bookkeeping after it never undoes that
+                logger.warning("Recording the day's plan failed: %s", e)
         out = {"ok": True, "day": plan.target_date.isoformat(), "replaced": len(replaced),
                "items": [self._span_row(s) for s in sorted(new, key=lambda s: s.start_dt)]}
         if not_added:
@@ -470,6 +618,11 @@ class AgentTools:
             writer = self._writer_factory()
             if writer is None or not getattr(writer, "allowed", False):
                 return False, "Thirties isn't allowed to change the lists on this device."
+            if entry.get("queued") and self._unqueue(entry["queued"]):  # never written: it just won't be
+                self.journal.append({"undo": entry["id"], "kind": "undo"})
+                self._changed()
+                return True, (f"Undone: Gemini's last change to \"{entry.get('title') or 'a list'}\" (it was "
+                              "still waiting for Joplin, so it won't be made).")
             if not writer.api.ping():
                 return False, "Joplin isn't reachable, so the change can't be undone right now."
             if not writer.revert(entry["note_id"], entry["after"], entry["before"]):
@@ -488,6 +641,19 @@ class AgentTools:
         self.journal.append({"undo": entry["id"], "kind": "undo"})
         self._changed()
         return True, "Undone: Gemini's last change to the plan."
+
+    def _unqueue(self, op_id: str) -> bool:
+        """Take a waiting write out of the outbox. False when it isn't waiting any more (it was written)."""
+        db = self.scheduler.state_db if self.scheduler is not None else None
+        for row in (db.outbox_pending() if db is not None else []):
+            try:
+                op = json.loads(row["op"])
+            except (ValueError, TypeError):
+                continue
+            if isinstance(op, dict) and op.get("_id") == op_id:
+                db.outbox_done(row["id"])
+                return True
+        return False
 
     def _changed(self) -> None:
         if self._on_change is not None:

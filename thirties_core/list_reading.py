@@ -891,7 +891,7 @@ def looks_like_id(text: Any) -> bool:
 
 # What each change writes as new text into a note (the rest only looks an item up by its words).
 WRITTEN_FIELDS = {"add_task": ("title",), "rename": ("new_title",), "split": ("parts",), "break_down": ("steps",),
-                  "create_list": ("title", "items"), "move_many": ("new_title",)}
+                  "create_list": ("title", "items"), "move_many": ("new_title",), "agent_edit": ("text",)}
 
 
 def refused_text(op: Dict[str, Any]) -> Optional[str]:
