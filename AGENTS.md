@@ -107,7 +107,7 @@ The language model handles **dialogue, intent extraction, and fuzzy negotiation*
 
 ## 4. One Shared Core, Two Brains
 
-Thirties is a private assistant that runs on the user's own computer: **the on-device brain is the product.** It isn't ready yet, so it stays behind a developer switch, and meanwhile Thirties runs on a frontier model (Gemini) as a **debug stand-in**, so the app can be used and tested today (the car is in the shop until Tuesday, and something still has to get you to work). Say so plainly when only debug mode is usable; never present the stand-in as the product, or the on-device brain as a side project. They are **two brains on one shared core**, living side by side on `main`, not two long-lived branches.
+Thirties is a private assistant that runs on the user's own computer: **the on-device brain is the product.** It isn't ready yet: the user can choose it, but Gemini is the default and it never stands in for Gemini unless chosen. Meanwhile Thirties runs on a frontier model (Gemini) as a **debug stand-in**, so the app can be used and tested today (the car is in the shop until Tuesday, and something still has to get you to work). Say so plainly when only debug mode is usable; never present the stand-in as the product, or the on-device brain as a side project. They are **two brains on one shared core**, living side by side on `main`, not two long-lived branches.
 
 The on-device SLM (Gemma 4-E4B) is *extremely* weak. A smaller copy of the frontier prompt will not work for it. Its brain has to be a structurally different, heavily scaffolded harness. That difference lives entirely in the brain layer; everything below it is shared.
 
@@ -131,7 +131,7 @@ The on-device SLM (Gemma 4-E4B) is *extremely* weak. A smaller copy of the front
 
 | Dimension | Frontier Brain (the debug stand-in) | On-device SLM Brain (the product) |
 | :--- | :--- | :--- |
-| **Primary Mission** | Stands in so the app can be used and tested today, and shows in real use which tools the product needs. Never the goal. | The product: a private assistant running locally on the user's own hardware (a 4B SLM). Not ready yet, so it's behind a developer switch. |
+| **Primary Mission** | Stands in so the app can be used and tested today, and shows in real use which tools the product needs. Never the goal. | The product: a private assistant running locally on the user's own hardware (a 4B SLM). Not ready yet: it can be chosen, never the default. |
 | **Model Backend** | **Gemini 3.8 Flash** (via Antigravity `agy` CLI bridge or direct API). | **Gemma 4B / 2B** (via LiteRT-LM Vulkan/GPU). |
 | **Context Window** | **1M+ tokens**: Ingests complete task hierarchies and notes without artificial truncation. | **2K–4K tokens**: Highly constrained budget requiring strict token conservation. |
 | **Backlog Strategy** | Full ingestion with taxonomy and checklist extraction. | Need to research and test various strategies, given token/context constraints of SLM. Python pre-scores; the model sees a handful of candidates. |
