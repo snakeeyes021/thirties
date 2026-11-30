@@ -7,8 +7,8 @@ extra, and keeps answering:
 1. A second cloud model through the same subscription (``[assistant] fallback_model``): a different quota group,
    but a small one shared with other work, so it's capped (``fallback_calls_per_5h`` calls in any 5 hours) and
    left alone after its own first usage-limit error.
-2. The on-device model, only when it's already installed: nothing is
-   downloaded for this.
+2. The on-device model, only when the user has chosen it (brains.gemma_chosen) and it's installed: nothing
+   is downloaded for this.
 3. No model at all: the lists, the Day page, ticking things off and what's next keep working (they're Python);
    a chat message gets a plain "unavailable until about <time>" reply with what's next, and is kept, marked
    unanswered, for when the usual assistant is back (the lost-turn retry, conversation.py).
@@ -200,13 +200,14 @@ class FallbackEngine:
     when nothing is left, the reply is a usage-limit failure (EXHAUSTED) that the turn keeps for later. Anything
     it doesn't own (model, model_name, a test's responses) is the wrapped engine's."""
 
-    _OWN = ("primary", "config", "state", "clock", "_fallback", "_device_ready")
+    _OWN = ("primary", "config", "state", "clock", "_fallback", "_device_ready", "_state_db")
 
     def __init__(self, primary: Any, config, state_db, clock: Callable[[], datetime],
                  fallback: Any = None, device_ready: Optional[Callable[[], bool]] = None) -> None:
         object.__setattr__(self, "primary", primary)
         object.__setattr__(self, "config", config)
         object.__setattr__(self, "state", FallbackState(state_db))
+        object.__setattr__(self, "_state_db", state_db)
         object.__setattr__(self, "clock", clock)
         object.__setattr__(self, "_fallback", fallback)
         object.__setattr__(self, "_device_ready", device_ready)
@@ -241,7 +242,7 @@ class FallbackEngine:
     def device_ready(self) -> bool:
         if self._device_ready is not None:
             return bool(self._device_ready())
-        return device_brain_ready(self.config)
+        return device_brain_ready(self.config, self._state_db)
 
     def is_available(self) -> bool:
         available = getattr(self.primary, "is_available", None)
@@ -269,8 +270,12 @@ class FallbackEngine:
         return {"role": "assistant", "content": EXHAUSTED, "tool_calls": []}
 
 
-def device_brain_ready(config) -> bool:
-    """True when an installed on-device model can take over for a while; nothing is ever downloaded for that."""
+def device_brain_ready(config, state_db=None) -> bool:
+    """True when the user has chosen the on-device model and it's installed, so it can take over for a while;
+    nothing is ever downloaded for that. A device set to Gemini keeps Gemini."""
+    from thirties_core.brains import gemma_chosen
+    if not gemma_chosen(config, state_db):
+        return False
     try:
         from thirties_core.brains.slm.runtime import slm_unavailable_reason
         return slm_unavailable_reason(config) is None

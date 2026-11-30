@@ -300,7 +300,9 @@ class TestTransports(unittest.TestCase):
             cfg.inference.backend = "litert"
             self.assertIsInstance(get_inference_engine(cfg), LiteRTInferenceEngine)
             cfg = ThirtiesConfig()
-            cfg.inference.backend = "antigravity"  # no agy and no key: the installed on-device model
+            cfg.inference.backend = "antigravity"  # no agy and no key, Gemma not chosen: no stand-in
+            self.assertIsInstance(get_inference_engine(cfg), MockInferenceEngine)
+            cfg.assistant.brain = "slm"  # chosen: the installed on-device model stands in
             self.assertIsInstance(get_inference_engine(cfg), LiteRTInferenceEngine)
         with patch.object(LiteRTInferenceEngine, "is_available", return_value=False), \
                 patch("thirties_core.inference.find_agy_binary", return_value=None), \

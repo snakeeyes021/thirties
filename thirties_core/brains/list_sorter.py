@@ -258,8 +258,9 @@ def list_sorter_for(config, state_db=None, inference_engine=None):
     from thirties_core.brains.slm.runtime import GemmaRuntime, SlmUnavailable, slm_unavailable_reason
     from thirties_core.inference import GeminiSourcesEngine
 
-    def gemma():  # the on-device model, when it's installed
-        if slm_unavailable_reason(config) is not None:
+    def gemma():  # the on-device model, only when the user chose it and it's installed
+        from thirties_core.brains import gemma_chosen
+        if not gemma_chosen(config, state_db) or slm_unavailable_reason(config) is not None:
             return None
         try:
             return GemmaListSorter(GemmaRuntime.shared(config.assistant.slm_model_path))

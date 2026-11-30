@@ -73,6 +73,13 @@ def brain_choice(config, state_db=None) -> str:
     return name if name in offered else DEFAULT_BRAIN
 
 
+def gemma_chosen(config, state_db=None) -> bool:
+    """The user has chosen Thirties' own assistant (Gemma) on this device. Only then does Gemma stand in on the
+    backup paths (the usage-limit fallback, the backend fallback, the list sorter). A device set to Gemini keeps
+    Gemini on those paths too."""
+    return brain_choice(config, state_db) == "slm"
+
+
 def brain_unavailable_reason(name: str, config) -> "str | None":
     """Why a brain can't be chosen on this device, or None if it can."""
     if name == "slm":
@@ -98,5 +105,5 @@ def make_brain(config, tools, inference_engine, tasks=None, active_notes=None, c
     return FrontierBrain(tools, inference_engine, tasks=tasks, active_notes=active_notes)
 
 
-__all__ = ["BRAINS", "BRAIN_ALIASES", "BRAIN_WORDS", "Brain", "FrontierBrain", "brain_choice", "brain_unavailable_reason", "make_brain",
+__all__ = ["BRAINS", "BRAIN_ALIASES", "BRAIN_WORDS", "Brain", "FrontierBrain", "brain_choice", "brain_unavailable_reason", "gemma_chosen", "make_brain",
            "DEFAULT_BRAIN", "pipeline_offered", "offered_brains", "PIPELINE_FLAG_ENV"]

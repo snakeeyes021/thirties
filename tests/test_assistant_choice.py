@@ -139,6 +139,45 @@ class TestGemmaPickedIsGemmaUsed(ChoiceCase):
         self.assertEqual(type(self.manager.brain).__name__, "FrontierBrain")
 
 
+class TestGemmaStandsInOnlyWhenChosen(ChoiceCase):
+    """Backup paths follow the choice: the usage-limit fallback, the backend fallback and the list sorter use the
+    installed on-device model only on a device set to it."""
+
+    def installed(self):
+        return patch("thirties_core.brains.slm.runtime.slm_unavailable_reason", return_value=None)
+
+    def test_the_usage_limit_fallback(self) -> None:
+        from thirties_core.fallback import device_brain_ready
+        with self.installed():
+            self.assertFalse(device_brain_ready(self.config, self.db))  # nothing chosen: Gemini
+            self.store(brain="frontier", agent=True)
+            self.assertFalse(device_brain_ready(self.config, self.db))
+            self.store(brain="slm", agent=False)
+            self.assertTrue(device_brain_ready(self.config, self.db))
+
+    def test_the_list_sorter(self) -> None:
+        from thirties_core.brains import list_sorter
+        made = []
+        with self.installed(), \
+                patch("thirties_core.brains.slm.runtime.GemmaRuntime.shared", side_effect=lambda *_: made.append(1)), \
+                patch("thirties_core.inference.GeminiSourcesEngine.is_available", return_value=False):
+            list_sorter.list_sorter_for(self.config, self.db)
+            self.assertEqual(made, [])  # on Gemini, with Gemini not set up: no Gemma sorter
+            self.store(brain="slm")
+            list_sorter.list_sorter_for(self.config, self.db)
+            self.assertEqual(made, [1])
+
+    def test_the_backend_fallback(self) -> None:
+        from thirties_core import inference
+        self.config.inference.backend = "antigravity"
+        with patch.object(inference.AntigravityInferenceEngine, "is_available", return_value=False), \
+                patch.object(inference.GeminiInferenceEngine, "is_available", return_value=False), \
+                patch.object(inference.LiteRTInferenceEngine, "is_available", return_value=True):
+            self.assertIsInstance(inference.get_inference_engine(self.config), inference.MockInferenceEngine)
+            self.config.assistant.brain = "slm"  # chosen in config
+            self.assertIsInstance(inference.get_inference_engine(self.config), inference.LiteRTInferenceEngine)
+
+
 class TestTheMenuOffersTheSameThree(unittest.TestCase):
 
     def test_window_ui_assistant_section(self) -> None:

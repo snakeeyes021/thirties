@@ -1004,9 +1004,11 @@ def get_inference_engine(config: Optional[ThirtiesConfig] = None) -> InferenceEn
             "Checking LiteRT fallback.",
             backend,
         )
-        litert = LiteRTInferenceEngine(cfg)
-        if litert.is_available():
-            return litert
+        from thirties_core.brains import gemma_chosen  # the on-device model only when the user chose it
+        if gemma_chosen(cfg):
+            litert = LiteRTInferenceEngine(cfg)
+            if litert.is_available():
+                return litert
         return MockInferenceEngine()
 
     elif backend in ("gemini_api", "gemini-api"):

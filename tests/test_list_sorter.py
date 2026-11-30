@@ -44,11 +44,12 @@ class FakeEngine:
 
 
 class TestTheOnDeviceSorter(unittest.TestCase):
-    def test_no_gemini_means_the_installed_on_device_model_and_none_without_it(self):
+    def test_gemma_chosen_and_no_gemini_means_the_installed_on_device_model_and_none_without_it(self):
         from unittest.mock import patch
         from thirties_core.brains import list_sorter
         from thirties_core.config import ThirtiesConfig
         cfg = ThirtiesConfig()
+        cfg.assistant.brain = "slm"  # Gemma stands in only when chosen
         loaded = []
         with patch("thirties_core.brains.slm.runtime.slm_unavailable_reason", return_value=None), \
                 patch("thirties_core.brains.slm.runtime.GemmaRuntime.shared", lambda path: loaded.append(path) or object()), \
