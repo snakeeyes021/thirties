@@ -27,6 +27,9 @@ from thirties_core.lists import ListCatalog
 from thirties_core.models import SpanStatus
 from thirties_core.plan_log import model_call
 from thirties_core.plan_tools import NOT_DONE, PlanTools
+from thirties_core.turn_facts import OPENER
+
+FACTS = "[System check, not from the user] " + OPENER  # the turn's facts (turn_facts.py)
 
 REPAIR = "cal:repair"
 
@@ -170,7 +173,8 @@ class TestNoChangeMadeToDropAQuestion(ConversationTestCase):
         self.engine.set_next_response(reply("The test kiln ends around 12:00 PM, after the lake shuttle leaves. "
                                             "Would you like me to move the firing to this afternoon?"))
         out = self.manager.send_user_message("the test kiln needs about three hours. tell me when it ends")
-        asked = [str(c[-1]["content"]) for c in self.engine.call_history]
+        asked = [str(c[-1]["content"]) for c in self.engine.call_history
+                 if not str(c[-1]["content"]).startswith(FACTS)]  # the turn's facts send nothing back
         self.assertFalse(any(a.startswith("[System check") for a in asked), asked)  # no check sent it back
         kiln = next(s for s in self.manager.day_plan.spans if s.title == "Fire the test kiln")
         self.assertEqual(kiln.start_dt, at("09:00"))  # under way: its start stays

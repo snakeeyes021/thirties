@@ -10,7 +10,8 @@ this is the last word, in Python, on every reply:
   cut off before its closing bracket goes to the end of the reply (nothing after it was meant for the user). A note
   Python adds beside the user's message ("(The user's message asks why about …)", ``NOTE_OPENER``) goes the same
   way;
-- a line with a check, a refusal ("NOT_DONE"), "for the assistant only", or a call written out goes;
+- a line with a check, a refusal ("NOT_DONE"), "for the assistant only", the turn's facts (turn_facts.py), or a call
+  written out goes;
 - a sentence about the app's own workings goes: CALL lines, tool or function calls, commands it can't run, what
   "the system" returned ("I can't make that change with a command in plain text"). The user never sees those
   workings, so a sentence about them only puzzles them. The brains send such a reply back once for plain words
@@ -29,6 +30,8 @@ from __future__ import annotations
 
 import re
 
+from thirties_core.turn_facts import NONE_CHANGED, NOTHING_ELSE, OPENER
+
 # how every note Python adds for the model beside the user's message opens (why_notes, on_site, engineer_notes,
 # the ask for quiet): copied into a reply, it goes whole, like an echoed result
 NOTE_OPENER = "(The user's message"
@@ -37,6 +40,7 @@ _RESULT_RE = re.compile(r"\(\s*(?:Result of|The user['’]s message)\b", re.IGNO
 # a line that's for the model only: a check, a refusal, the prompt's own wording, a call written out
 _LINE_RE = re.compile(
     r"for the assistant only|\[System check\b|\bNOT_DONE\b|\bResult of [a-z]+_[a-z_]+\b|"
+    rf"\b{re.escape(OPENER)}[^\n]*(?:{re.escape(NONE_CHANGED)}|{re.escape(NOTHING_ELSE)})|"  # the turn's facts
     r"^\W*`*\s*(?-i:CALL)\s+[A-Za-z_]\w*|"  # CALL add_event {...}, never "Call the plumber"
     r"^\W*[a-z]+_[a-z_]+\s*(?:\(\s*)?\{",  # update_event {...}, show_schedule({...})
     re.IGNORECASE)

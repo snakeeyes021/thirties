@@ -1,25 +1,13 @@
-"""A reply can't say the whole plan is fixed when nothing changed; an item comes off the plan only on the user's
-words for it; and adding what's already planned keeps it one item.
+"""Removals happen only when the user asks for them; re-adding a planned item never makes a second copy.
 
-Seen in a simulated day: "All fixed" and "everything is back in place" over a plan that hadn't changed, items
-taken off that the user had only complained about, and items put on again after that.
+Seen in a simulated day: items taken off that the user had only complained about, and items put on again after
+that.
 """
 
 import unittest
 
 from tests.test_conversation import ConversationTestCase, reply
-from thirties_core.own_up import claims_all_fixed
 from thirties_core.plan_tools import NOT_DONE
-
-
-class TestBlanketClaims(unittest.TestCase):
-    def test_what_counts(self):
-        for text in ("All fixed!", "Everything is back in place exactly as you laid out.", "It's all sorted.",
-                     "Everything is right where you want it.", "I've fixed it.", "All back the way you had it."):
-            self.assertTrue(claims_all_fixed(text), text)
-        for text in ("Everything was already where you had it.", "Is everything where you want it?",
-                     "Everything else is still as it was.", "The fern is at 2:00."):
-            self.assertFalse(claims_all_fixed(text), text)
 
 
 class PlanCase(ConversationTestCase):
@@ -32,31 +20,6 @@ class PlanCase(ConversationTestCase):
 
     def planned(self, title):
         return [s for s in self.manager.day_plan.spans if s.title == title]
-
-
-class TestAllFixedWithNothingChanged(PlanCase):
-    def test_it_is_sent_back_and_the_true_reply_is_kept(self):
-        self.engine.responses = [reply("Everything is back in place exactly as you laid out."),
-                                 reply("Nothing on the plan has changed yet: the fern is still at 2:00 and bread at 5:00.")]
-        out = self.manager.send_user_message("put my day back the way i wrote it pls")
-        self.assertEqual(out, "Nothing on the plan has changed yet: the fern is still at 2:00 and bread at 5:00.")
-
-    def test_after_calls_that_changed_nothing(self):
-        self.engine.responses = [reply('CALL update_event {"event": "Bake bread", "start": "5:00 PM"}'),
-                                 reply("All fixed: everything is right where you want it."),
-                                 reply("Bake bread was already at 5:00, so nothing needed to change.")]
-        out = self.manager.send_user_message("bread at 5 like i said")
-        self.assertEqual(out, "Bake bread was already at 5:00, so nothing needed to change.")
-
-    def test_insisting_never_reaches_the_user(self):
-        self.engine.responses = [reply("All fixed!")] * 6
-        out = self.manager.send_user_message("fix my day")
-        self.assertNotIn("All fixed", out)
-
-    def test_saying_it_was_already_so_is_fine(self):
-        self.engine.responses = [reply("Everything was already where you had it: the fern at 2:00, bread at 5:00.")]
-        out = self.manager.send_user_message("is it all where i wrote it?")
-        self.assertEqual(out, "Everything was already where you had it: the fern at 2:00, bread at 5:00.")
 
 
 class TestRemovalNeedsTheUsersWords(PlanCase):
@@ -136,16 +99,6 @@ class TestReaddingKeepsOneItem(PlanCase):
         out = self.add("bake bread again at 8", title="Bake bread", start="8:00 PM", again=True)
         self.assertFalse(out.startswith(NOT_DONE), out)
         self.assertEqual(len(self.planned("Bake bread")), 2)
-
-
-class WithBookkeeping:
-    def setUp(self):
-        super().setUp()
-        self.manager.scheduler.config.assistant.turn_bookkeeping = True
-
-
-class TestAllFixedWithBookkeeping(WithBookkeeping, TestAllFixedWithNothingChanged):
-    pass
 
 
 if __name__ == "__main__":

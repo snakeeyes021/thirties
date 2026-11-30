@@ -71,15 +71,18 @@ class TestTurnBookkeeping(BookkeepingOn):
         return self.manager.tools.execute("add_event", {"title": title, "start": start, "duration": "30 min"})
 
     def test_a_failure_isnt_forgotten_because_something_else_worked(self):
-        """A failure used to be forgotten when another change worked: "move A refused, add B" ended with "All set"."""
+        """A failure used to be forgotten when another change worked: "move A refused, add B" ended with "All set".
+        The model's next draft reads both in the turn's facts; its reply is its own (turn_facts.py)."""
         self.engine.set_next_response(reply('CALL update_event {"event": "Nonexistent chore", "start": "6:00 PM"}\n'
-                                            'CALL add_event {"title": "Water the ferns", "start": "7:00 PM", '
-                                            '"duration": "30 min", "because": "add ferns at 7"}'))
-        self.engine.set_next_response(reply("All set: moved and added."))
-        self.engine.set_next_response(reply("All set: moved and added."))  # the rewrite, still claiming it
-        out = self.manager.send_user_message("move the chore to 6 and add ferns at 7")
-        self.assertIn("I couldn't change Nonexistent chore.", out)
-        self.assertNotIn("All set", out)
+                                            'CALL add_event {"title": "Water the ferns", "start": "11:30 PM", '
+                                            '"duration": "15 min", "because": "plus ferns at 11:30"}'))
+        self.engine.set_next_response(reply("Water the ferns is in at 11:30; I couldn't find the chore."))
+        out = self.manager.send_user_message("chore at 6 please, plus ferns at 11:30")
+        told = str(self.engine.call_history[1][-1]["content"])
+        self.assertTrue(told.startswith("[System check, not from the user] This turn: "), told)
+        self.assertIn("Water the ferns added at 11:30 PM", told)
+        self.assertIn("; refused: Nonexistent chore", told)
+        self.assertEqual(out, "Water the ferns is in at 11:30; I couldn't find the chore.")
 
     def test_a_later_call_on_the_same_item_clears_its_failure(self):
         self.add("Stretch", "5:00 PM")
@@ -106,15 +109,17 @@ class TestTurnBookkeeping(BookkeepingOn):
 
     def test_history_keeps_the_final_reply_only(self):
         """Drafts and the app's own checks went back to the model on every later turn."""
-        self.engine.set_next_response(reply("Your plan has been updated."))  # a claim with no call: checked
+        self.engine.set_next_response(reply("Let me check the plan (tool results first)."))  # meta: checked
         self.engine.set_next_response(reply("Nothing changed yet; what should I add?"))
         self.manager.send_user_message("hello")
         self.engine.set_next_response(reply("Sure."))
         self.manager.send_user_message("thanks")
         seen = self.engine.call_history[-1]
         texts = [str(m.get("content") or "") for m in seen]
-        self.assertFalse(any("[System check" in t for t in texts))
-        self.assertNotIn("Your plan has been updated.", texts)
+        # only this turn's own facts, last: no check or fact line from the turn before
+        self.assertTrue(texts[-1].startswith("[System check, not from the user] This turn: "), texts[-1])
+        self.assertFalse(any("[System check" in t for t in texts[:-1]))
+        self.assertNotIn("Let me check the plan (tool results first).", texts)
         self.assertIn("Nothing changed yet; what should I add?", texts)
 
 

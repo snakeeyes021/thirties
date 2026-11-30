@@ -8,6 +8,9 @@ import unittest
 from tests.fixtures import DAY, at
 from tests.test_conversation import ConversationTestCase, reply
 from thirties_core.astronomy import set_debug_time
+from thirties_core.turn_facts import OPENER
+
+FACTS = "[System check, not from the user] " + OPENER  # the turn's facts (turn_facts.py)
 
 
 class TestNoLeaveAsked(ConversationTestCase):
@@ -22,7 +25,8 @@ class TestNoLeaveAsked(ConversationTestCase):
 
     def rewrite_asked(self):
         """Any check sent the reply back to the model this turn."""
-        return any(str(c[-1]["content"]).startswith("[System check") for c in self.engine.call_history)
+        last = [str(c[-1]["content"]) for c in self.engine.call_history]
+        return any(t.startswith("[System check") and not t.startswith(FACTS) for t in last)  # facts send nothing back
 
     def test_would_you_like_me_to_reaches_the_user(self):
         self.engine.set_next_response(reply('CALL update_event {"event": "Wax the canoe hull", "start": "6:00 PM"}'))

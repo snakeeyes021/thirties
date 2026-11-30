@@ -129,14 +129,10 @@ class TestPythonEditsReadAsCleanProse(HoldingCase):
     """Each edit Python makes to a reply leaves whole sentences: no fragment, stranded colon, lower-case start, or a
     list without the sentence that introduced it."""
 
-    def plain(self, title):
-        from thirties_core.plain_admit import still_line
-        return still_line(self.manager.tools, title, "update_event")
-
     def test_table(self):
         from thirties_core import reply_checks
         from thirties_core.holding_lines import without
-        from thirties_core.plain_admit import say_failed, say_in_place
+        from thirties_core.plain_admit import say_in_place
         titles = [s.title for s in self.manager.day_plan.spans]
         moved = re.compile(r"\b(?:moved|shifted|slid)\b", re.IGNORECASE)
         bowls_still = "Glaze the bowls is still in the 8:30 PM block"
@@ -146,7 +142,6 @@ class TestPythonEditsReadAsCleanProse(HoldingCase):
 
         def lower_fact(sentence):
             return ["glaze the bowls is still in the 8:30 PM block"] if "bowls" in sentence.lower() else []
-        plain = self.plain("Glaze the bowls")
         cases = [
             ("a promise cut",
              lambda t: reply_checks.drop_sentences(t, ["I'll stop sending the next lines from now on."]),
@@ -187,17 +182,6 @@ class TestPythonEditsReadAsCleanProse(HoldingCase):
              lambda t: say_in_place(t, lower_fact, moved, titles)[0],
              "Moved the bowls later.",
              f"{bowls_still}; I couldn't move it."),
-            ("a failed move named in its claim",
-             lambda t: say_failed(self.manager.tools, t, [("Glaze the bowls", "update_event")], moved, titles),
-             "Moved the bowls to the 7:00 PM block.", plain),
-            ("a lead-in naming nothing is the claim: it goes with its list",
-             lambda t: say_failed(self.manager.tools, t, [("Glaze the bowls", "update_event")], moved, titles),
-             "Shifted the evening around:\nPatch the canoe\nFeed the goats",
-             plain),
-            ("a failed move the list's opening sentence doesn't name: said ahead of that sentence, never under it",
-             lambda t: say_failed(self.manager.tools, t, [("Glaze the bowls", "update_event")], moved, titles),
-             "Moved the canoe patch earlier, and the goats too:\nPatch the canoe\nFeed the goats",
-             f"{plain} Moved the canoe patch earlier, and the goats too:\nPatch the canoe\nFeed the goats"),
             ("a holding line beside the answer",
              without,
              "Let me check. The goats were fed in the 10:30 AM block.",

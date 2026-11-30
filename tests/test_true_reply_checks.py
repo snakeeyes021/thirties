@@ -5,9 +5,9 @@ asserts that a true sentence passes with no retry and the reply unchanged, while
 
 - Times (FrontierBrain._wrong_times): a block phrase names a block, not an item's time; a time an outcome records,
   as given or by its block, is the item's real time; one handled with no time known has none to be wrong about.
-- Moves (_unmade_moves, time_claims.unmade_time_claims): an "is still at ...; I couldn't move it" line is only for an
-  item still planned whose move the reply claims; a skipped, removed or done item never gets one; edits leave clean
-  prose.
+- Moves: a reply about a move stands as the model wrote it (it reads the turn's facts: turn_facts.py); a time said
+  set over a refused change (time_claims.unmade_time_claims) is only caught for an item still planned; a skipped,
+  removed or done item never gets a line; edits leave clean prose.
 - Dones (_claims_outcome): only a draft saying this turn marked something done, with nothing logged for it and the
   item not already marked, is false.
 """
@@ -191,19 +191,6 @@ class TestAMoveSaidOfAnItemThatWasHandled(CoOpDay):
             {"role": "tool", "tool_call_id": "c1", "name": "update_event", "arguments": {"event": "own-grease"},
              "content": "NOT_DONE: that item is already marked."}]
         self.assertEqual(unmade_time_claims(brain, 1, "Grease the hubs ended up set for 6:20 PM, as requested."), [])
-
-    def test_a_real_unmade_move_still_gets_its_line(self):
-        out, asked = self.turn("tune at 2:10", reply("Moved Tune the loaner bikes over to 2:10 PM sharp for you."))
-        self.assertGreater(asked, 1)
-        self.assertIn("Tune the loaner bikes is still", out)
-        self.assertIn("couldn't move it", out)
-
-    def test_a_move_that_didnt_go_through_for_an_item_still_planned_gets_its_line(self):
-        said = "Tube patching took the 3:10 PM slot; Grease the hubs I pushed to 7:05 PM."
-        move = reply('CALL update_event {"event": "Patch the spare tubes", "start": "3:10 PM"}')
-        out, asked = self.turn("Slide the tube job to 3:10 for me, then give the hub job a later start afterwards.", move, reply(said))
-        self.assertIn("Grease the hubs is still", out)
-        self.assertNotIn("Patch the spare tubes is still", out)
 
 
 class TestAnEditLeavesCleanProse(CoOpDay):

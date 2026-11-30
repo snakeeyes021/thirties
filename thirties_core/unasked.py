@@ -11,7 +11,8 @@ Now:
 
 - the guard's refusal tells the model to leave the move out of its reply (``LEAVE_OUT``);
 - the plain "I couldn't ..." line is said only for a change the user asked for: in this message, or in their
-  previous one and still not made (``unasked_titles`` lists the others, which the checks skip);
+  previous one and still not made (``unasked_titles`` lists the others, which the checks skip, and the turn's
+  facts leave out of what was refused: turn_facts.py);
 - a reply that claims such a move anyway has the claim dropped, with no line in its place (``mark``: the fact
   carries ``NOT_ASKED``, which plain_admit.from_fact says as nothing).
 """
@@ -65,7 +66,7 @@ def unasked_titles(tools: Any, results: Iterable[tuple]) -> set:
 
 def turn_results(brain: Any, turn_start: int) -> List[tuple]:
     """(the item's title, the result) for each tool result this turn, read as the brain reads them."""
-    from thirties_core.own_up import _calls, _title
+    from thirties_core.turn_facts import call_title as _title, turn_calls as _calls
     return [(_title(brain.tools, args), str(m.get("content") or "")) for m, args in _calls(brain.messages, turn_start)]
 
 

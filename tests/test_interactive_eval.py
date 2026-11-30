@@ -70,16 +70,7 @@ class TestInteractiveEval(unittest.TestCase):
         self.assertIn("Solid turn, mock response handled cleanly.", content)
 
     def test_anomaly_detection_heuristics(self) -> None:
-        # 1. Hallucinated action
-        anomalies = detect_anomalies(
-            user_text="Clear my schedule.",
-            assistant_reply="I have cleared all your scheduled blocks for today.",
-            executed_tools=[],
-            delta_summary={"total_changes": 0},
-        )
-        self.assertTrue(any("HALLUCINATED ACTION" in a for a in anomalies))
-
-        # 2. Defensive deflection
+        # 1. Defensive deflection
         anomalies = detect_anomalies(
             user_text="Why did you do that?",
             assistant_reply="I am not designed to explain the reasoning behind my decisions.",
@@ -88,7 +79,7 @@ class TestInteractiveEval(unittest.TestCase):
         )
         self.assertTrue(any("DEFENSIVE DEFLECTION" in a for a in anomalies))
 
-        # 3. Unsolicited mutation on question
+        # 2. Unsolicited mutation on question
         anomalies = detect_anomalies(
             user_text="Why did you set work from 3 to 8?",
             assistant_reply="I have scheduled work from 3 to 8.",

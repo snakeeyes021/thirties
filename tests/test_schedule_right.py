@@ -256,8 +256,8 @@ class TestNothingDroppedUnasked(RoutineCase):
 
 
 class TestAClaimedMoveIsChecked(ConversationTestCase):
-    """The reply said an item had been moved; nothing moved. The check for claimed changes only
-    looked at whether anything changed in the turn, and only at "I moved ..." wording."""
+    """A reply about a move stands as the model wrote it: no word pattern decides whether it happened (the model
+    reads the turn's facts: turn_facts.py). A real move costs no second call, and an offer is no claim."""
 
     def setUp(self):
         super().setUp()
@@ -267,34 +267,6 @@ class TestAClaimedMoveIsChecked(ConversationTestCase):
 
     def laundry(self):
         return next(s.start_dt for s in self.manager.day_plan.spans if s.title == "Fold the laundry")
-
-    def test_a_move_claimed_beside_another_change_is_sent_back(self):
-        self.engine.set_next_response(reply('Stretch is marked done. Shifted the laundry to right now.\n'
-                                            'CALL log_outcome {"event": "Stretch", "status": "done"}'))
-        self.engine.set_next_response(reply('CALL update_event {"event": "Fold the laundry", "start": "9:00 AM"}'))
-        self.engine.set_next_response(reply("Stretch is done, and the laundry is at 9:00 now."))
-        out = self.manager.send_user_message("stretched. do the laundry now instead")
-        self.assertIn("Fold the laundry is still at 5:00 PM", self.engine.call_history[1][-1]["content"])
-        self.assertEqual(self.laundry(), at("09:00"))
-        self.assertEqual(out, "Stretch is done, and the laundry is at 9:00 now.")
-
-    def test_a_claim_that_stays_false_gets_a_plain_line(self):
-        self.engine.set_next_response(reply('Shifted the laundry to right now.\n'
-                                            'CALL log_outcome {"event": "Stretch", "status": "done"}'))
-        self.engine.set_next_response(reply("Shifted the laundry to right now."))
-        self.engine.set_next_response(reply("Shifted the laundry to right now."))
-        out = self.manager.send_user_message("stretched; laundry now")
-        self.assertEqual(self.laundry(), at("17:00"))
-        self.assertEqual(out, "Fold the laundry is still at 5:00 PM; I couldn't move it.")  # in place of the claim
-
-    def test_moved_it_with_nothing_moved(self):
-        self.engine.set_next_response(reply('Done, and shifted it to right now.\n'
-                                            'CALL log_outcome {"event": "Stretch", "status": "done"}'))
-        self.engine.set_next_response(reply("Shifted it to right now."))
-        self.engine.set_next_response(reply("Shifted it to right now."))
-        out = self.manager.send_user_message("stretched, and move the laundry to now")
-        self.assertIn("nothing on the plan moved", self.engine.call_history[1][-1]["content"])
-        self.assertEqual(out, "I couldn't move that just now, so nothing has moved yet.")
 
     def test_a_real_move_passes(self):
         self.engine.set_next_response(reply('Moved the laundry to 10.\n'
@@ -307,15 +279,6 @@ class TestAClaimedMoveIsChecked(ConversationTestCase):
         self.engine.set_next_response(reply("The laundry is at 5. Want it shifted earlier?"))
         out = self.manager.send_user_message("what's later?")
         self.assertEqual(out, "The laundry is at 5. Want it shifted earlier?")
-
-    def test_with_the_turn_bookkeeping_on_too(self):
-        self.manager.scheduler.config.assistant.turn_bookkeeping = True
-        self.engine.set_next_response(reply('Shifted the laundry to right now.\n'
-                                            'CALL log_outcome {"event": "Stretch", "status": "done"}'))
-        self.engine.set_next_response(reply("Shifted the laundry to right now."))
-        self.engine.set_next_response(reply("Shifted the laundry to right now."))
-        out = self.manager.send_user_message("stretched; laundry now")
-        self.assertEqual(out, "Fold the laundry is still at 5:00 PM; I couldn't move it.")
 
 
 class TestStartedIsNotDone(RoutineCase):
@@ -589,7 +552,6 @@ class TestNoCorrectionOfAnUnseenDraft(ConversationTestCase):
         self.manager.execute_tool("add_event", {"title": "Fold the laundry", "start": "5:00 PM", "duration": "30 min"})
 
     def test_the_rewrite_is_told_the_draft_was_never_seen_and_written_fresh(self):
-        self.engine.set_next_response(reply("Shifted the laundry to 6."))
         self.engine.set_next_response(reply("I need to correct my last message: the laundry hadn't actually moved "
                                             "then. It's at 6:00 now.\n"
                                             'CALL update_event {"event": "Fold the laundry", "start": "6:00 PM"}'))
@@ -600,7 +562,6 @@ class TestNoCorrectionOfAnUnseenDraft(ConversationTestCase):
         self.assertEqual(out, "The laundry is at 6:00 now.")
 
     def test_an_opening_that_stays_is_cut(self):
-        self.engine.set_next_response(reply("Shifted the laundry to 6."))
         self.engine.set_next_response(reply("One correction: the laundry hadn't actually moved then. It's at 6:00 "
                                             'now.\nCALL update_event {"event": "Fold the laundry", "start": "6:00 PM"}'))
         self.engine.set_next_response(reply("I need to correct my last message: it's at 6:00 now."))

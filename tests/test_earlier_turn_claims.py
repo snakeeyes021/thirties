@@ -3,9 +3,8 @@
 Invented items only: a bike co-op's open-shop afternoon, at odd times. Each case scripts the model's draft and the
 plan, and asserts that a true sentence passes with no retry and the reply unchanged, while a false one is still caught.
 
-- Changes (FrontierBrain._claims_change): a clause about what a successful change call in an earlier turn made (a
-  plan, list or goal change, with its item or goal name) is no claim about this turn; a draft saying this turn changed
-  something with no call still gets the check.
+- Changes: no reply is read for whether it says the plan changed; a reply about an earlier turn's change stands
+  (turn_facts.py).
 - Dones (FrontierBrain._unmade_dones): an item a sentence names is the one whose whole title it says, never a longer
   item that shares its first word; an item done on the plan or recorded in an earlier turn is skipped; a draft saying
   this turn marked something done when nothing was logged still gets its line.
@@ -70,63 +69,6 @@ class OpenShop(ConversationTestCase):
         return out, len(self.engine.call_history)
 
 
-class TestAClauseAboutAnEarlierChange(OpenShop):
-
-    def test_each_kind_of_change_made_before_is_no_claim_now(self):
-        for tool, arguments, said in (
-                ("remove_event", {"event": LUBE}, "I removed Lube the demo chains from the plan back then."),
-                ("update_event", {"event": "shop-sand", "start": "3:50 PM"},
-                 "I moved Sand the seat posts later in the last message."),
-                ("pencil_in", {"items": [TIRES]}, "I put Inflate the display tires under the if-there's-time part."),
-                ("edit_list_item", {"item": "Weigh the donated frames", "rename_to": "Tag the donated frames"},
-                 "I updated Tag the donated frames so it reads the way you said."),
-                ("check_goal", {"goal": "Learn to true a wheel", "state": "dropped"},
-                 "I removed Learn to true a wheel from your goals.")):
-            with self.subTest(tool=tool):
-                brain = self.brain(self.earlier(tool, arguments))
-                self.assertFalse(brain._claims_change(said, brain._turn_start), said)
-
-    def test_a_name_with_a_break_inside_it_still_matches(self):
-        brain = self.brain(self.earlier("remove_event", {"event": "Wash, dry and shelve the spare tubes"}))
-        said = "I cleared Wash, dry and shelve the spare tubes off today in that other message."
-        self.assertFalse(brain._claims_change(said, brain._turn_start))
-
-    def test_the_same_sentence_with_no_earlier_call_is_a_claim(self):
-        brain = self.brain()
-        self.assertTrue(brain._claims_change("I removed Lube the demo chains from the plan back then.", 0))
-
-    def test_a_claim_about_another_item_is_still_a_claim(self):
-        brain = self.brain(self.earlier("remove_event", {"event": LUBE}))
-        self.assertTrue(brain._claims_change("I blocked out 3:40 PM for Sand the seat posts.", brain._turn_start))
-
-    def test_a_later_clause_about_this_turn_is_still_a_claim(self):
-        brain = self.brain(self.earlier("remove_event", {"event": LUBE}))
-        said = "Earlier I cleared Lube the demo chains off your list; separately, I've placed Sand the seat posts at 3:40 PM."
-        self.assertTrue(brain._claims_change(said, brain._turn_start))
-
-    def test_a_call_that_was_refused_changed_nothing(self):
-        brain = self.brain(self.earlier("remove_event", {"event": LUBE}, "NOT_DONE: nothing by that name."))
-        self.assertTrue(brain._claims_change("I removed Lube the demo chains from the plan back then.",
-                                             brain._turn_start))
-
-    def test_a_lookup_changed_nothing(self):
-        brain = self.brain(self.earlier("list_schedule", {"event": LUBE}, "1:10 PM Lube the demo chains"))
-        self.assertTrue(brain._claims_change("I removed Lube the demo chains from the plan back then.",
-                                             brain._turn_start))
-
-    def test_only_the_calls_of_earlier_turns_count(self):
-        messages = self.earlier("remove_event", {"event": LUBE})
-        brain = self.brain(messages)
-        brain._turn_start = 0  # the same messages as this turn's own
-        self.assertTrue(brain._claims_change("I removed Lube the demo chains from the plan.", brain._turn_start))
-
-    def test_all_fixed_over_an_earlier_changed_item_is_no_claim(self):
-        brain = self.brain(self.earlier("remove_event", {"event": LUBE}))
-        self.assertFalse(brain._claims_change("All fixed on Lube the demo chains, as of the last message.",
-                                              brain._turn_start))
-        self.assertTrue(brain._claims_change("All fixed!", brain._turn_start))
-
-
 class TestThroughTheTurn(OpenShop):
 
     def test_a_true_reply_about_the_turn_before_costs_no_retry(self):
@@ -137,22 +79,6 @@ class TestThroughTheTurn(OpenShop):
         out, asked = self.turn("what changed so far?", reply(said), reply(said), reply(said))
         self.assertEqual(out, said)
         self.assertEqual(asked, 1)
-
-    def test_a_draft_claiming_another_change_with_no_call_is_still_sent_back(self):
-        self.turn("take Lube the demo chains off today", reply('CALL remove_event {"event": "shop-lube"}'),
-                  reply("It's off."))
-        true = "Sand the seat posts stays at 2:20 PM for now. Want it moved?"
-        out, asked = self.turn("anything shifting?", reply("I blocked out 3:40 PM for Sand the seat posts."), reply(true))
-        self.assertEqual(out, true)
-        self.assertEqual(asked, 2)
-
-    def test_a_draft_claiming_a_change_with_no_call_at_all_is_still_sent_back(self):
-        true = "The afternoon stands as it was. Should I slide anything?"
-        out, asked = self.turn("how's the afternoon?", reply("I blocked out 3:40 PM for Sand the seat posts."),
-                               reply(true))
-        self.assertEqual(out, true)
-        self.assertEqual(asked, 2)
-
 
 class TestAShortItemIsNotALongOne(OpenShop):
 

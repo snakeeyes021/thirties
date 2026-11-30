@@ -1,10 +1,9 @@
 """A reply that says an item's time was set, when it wasn't.
 
-The moves check (FrontierBrain._unmade_moves) reads "moved", "shifted", "pushed". A time the user gave was also
-claimed as "locked in", "all set", "set for 1:10", "updated" or "fixed" over a change the tools refused, and the
-reply passed: the user asked three and four times over. Now a sentence that claims a time for an item, where a change
-to that item was refused this turn and nothing about its time changed since, is sent back like an unmade move, item
-by item (claim_parts.py).
+A time the user gave was claimed as "locked in", "all set", "set for 1:10", "updated" or "fixed" over a change the
+tools refused, and the reply passed: the user asked three and four times over. Now a sentence that claims a time for
+an item, where a change to that item was refused this turn and nothing about its time changed since, is sent back
+once, item by item (claim_parts.py).
 
 A claim about an item no change this turn touched is a statement of where it is, which the times check reads
 (FrontierBrain._wrong_times); a question, an offer, or a sentence that says it didn't happen is no claim.

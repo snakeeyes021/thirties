@@ -1,17 +1,16 @@
 """What a reply check may read as a claim, so a check fires only on a sentence that is false at the end of the turn.
 
-Five readings that called true sentences false, each taken out:
+Readings that called true sentences false, each taken out:
 
-- **A clause about what an earlier turn changed says nothing of this turn.** A call that went through before this
-  turn (a plan, list or goal change, with its item or goal name) made that change then; a draft describing it in the
-  past tense claims no change now (``earlier_call_names``, ``claim_is_earlier``).
+- **An item recorded in an earlier turn was recorded then.** A recording call that went through before this turn
+  (a done, a goal checked) made that change then (``earlier_call_names``): the done checks skip its item.
 - **An item a sentence names is the one whose whole title it says.** A short item's title inside a longer item's
   whole title is part of that name (``without_inner_titles``).
 
 - **A block phrase names a block, never an item's time.** "You're in the 2:00 PM block, with Patch the spare tubes
   next" says where the user is; the time in it was read as a claim about the item beside it (``without_block_times``).
-- **An item that has been handled isn't one that failed to move.** A skipped, done or left-unknown item never gets
-  an "is still at ...; I couldn't move it" line, however long ago it was handled (``movable``).
+- **An item that has been handled isn't one whose change failed.** A skipped, done or left-unknown item never gets
+  an "is still at ..." line from the time check, however long ago it was handled (``movable``).
 - **Times an outcome recorded are the item's real times.** One marked done with no times known, one skipped, one
   left unknown has no place on the plan a time could be wrong about (``time_is_open``); one with recorded times
   is judged by those and by the forms the schedule shows them in (``shown_forms``).
@@ -146,33 +145,3 @@ def earlier_call_names(brain: Any, turn_start: Optional[int], tools: Optional[An
                     if len(name) > 2 and name not in names:
                         names.append(name)
     return sorted(names, key=len, reverse=True)
-
-
-def _name_re(name: str) -> "re.Pattern":
-    return re.compile(rf"(?<![\w'’]){re.escape(name)}(?![\w'’])", re.IGNORECASE)
-
-
-def done_before(brain: Any, text: str, turn_start: Optional[int], tools: Optional[Any] = None) -> bool:
-    """Whether the text names what a successful call in an earlier turn was about: what it says was done then, so it
-    is no claim about this turn."""
-    return any(_name_re(name).search(text or "") for name in earlier_call_names(brain, turn_start, tools))
-
-
-_CLAUSE_SPLIT = re.compile(r"[,;]|\band\b|\bthen\b|\bbut\b", re.IGNORECASE)
-
-
-def claim_is_earlier(brain: Any, sentence: str, m: "re.Match", turn_start: Optional[int]) -> bool:
-    """Whether the clause a claim match is in (the words around it up to the nearest break: a comma, "and", "then",
-    "but") names what a successful call in an earlier turn was about. A break inside such a name ("Wash and dry the
-    towels") is part of the name."""
-    names = earlier_call_names(brain, turn_start)
-    if not names:
-        return False
-    masked = sentence
-    for name in names:
-        for found in _name_re(name).finditer(sentence):
-            masked = masked[:found.start()] + "_" * (found.end() - found.start()) + masked[found.end():]
-    start = max((b.end() for b in _CLAUSE_SPLIT.finditer(masked, 0, m.start())), default=0)
-    after = _CLAUSE_SPLIT.search(masked, m.end())
-    clause = sentence[start:after.start() if after else len(sentence)]
-    return any(_name_re(name).search(clause) for name in names)

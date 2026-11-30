@@ -9,6 +9,9 @@ from thirties_core.astronomy import set_debug_time
 from thirties_core.conversation import ConversationManager
 from thirties_core.engineer_notes import EngineerNotes, split
 from thirties_core.inference import MockInferenceEngine
+from thirties_core.turn_facts import OPENER
+
+FACTS = "[System check, not from the user] " + OPENER  # the turn's facts (turn_facts.py)
 
 
 class SplitTest(unittest.TestCase):
@@ -59,7 +62,8 @@ class KeptNotesTest(unittest.TestCase):
         self.engine.responses = [reply("Lunch is at 1 now.")]
         self.m.send_user_message("Move lunch to 1.\n\nNote to the engineers: it moved dinner too last time.")
         seen = self.engine.call_history[0]
-        told = [m["content"] for m in seen if m.get("role") == "user"]
+        told = [m["content"] for m in seen if m.get("role") == "user"
+                and not m["content"].startswith(FACTS)]  # the turn's facts come last
         self.assertTrue(any("kept for them" in t and "Take no action" in t for t in told), told)
         self.assertIn("Move lunch to 1.", told[-1])  # the user's own words, as they said them
         self.assertEqual(len(EngineerNotes(self.sched.state_db).notes()), 1)

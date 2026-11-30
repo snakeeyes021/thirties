@@ -29,13 +29,6 @@ logger = logging.getLogger(__name__)
 
 MAX_ROUNDS = 3
 
-ACTION_CLAIM_PATTERN = re.compile(
-    r"\b(?:i\s+have|i\'ve|i\s+did|i)\s+(?:(?:\w+ly|now|already|just)\s+)?(?:cleared|scheduled|allocated|updated|set|assigned|removed|reverted|corrected|locked|finalized|put|placed|moved|added|shifted|extended|blocked)\b"
-    r"|\b(?:plan|schedule|work\s+shift|blocks?)\s+(?:has\s+been\s+)?(?:updated|cleared|scheduled|finalized|locked|set)\b"
-    r"|\bday\s+plan\s+finalized\b",
-    re.IGNORECASE,
-)
-
 
 def render_tool_specs() -> str:
     lines = []
@@ -530,31 +523,49 @@ Taking things off today: when the user takes things off today (remove_event, cle
         from thirties_core.true_claims import earlier_call_names
         return earlier_call_names(self, turn_start, RECORDING_TOOLS)
 
-    def _claims_change(self, text: str, turn_start: Optional[int] = None) -> bool:
-        """A sentence saying the plan changed; a question ("should I put it at 5?") claims nothing. "All fixed" and
-        "everything is back in place" claim a change too (own_up.claims_all_fixed). A clause about what a successful
-        call in an earlier turn changed ("I took the grease run off your list" after that turn did) says nothing of
-        this turn (true_claims.done_before)."""
-        from thirties_core.own_up import claims_all_fixed
-        from thirties_core.true_claims import claim_is_earlier, done_before
-        for s in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
-            if s.rstrip().endswith("?"):
-                continue
-            if any(not claim_is_earlier(self, s, m, turn_start) for m in ACTION_CLAIM_PATTERN.finditer(s)):
-                return True
-            if claims_all_fixed(s) and not done_before(self, s, turn_start):
-                return True
-        return False
-
     RECENT_TURNS = 8
 
     def _for_model(self) -> List[Dict[str, Any]]:
         """What the model sees: the whole conversation, but tool results only for the last few user turns
-        (older ones are spent; the schedule in the prompt is current)."""
+        (older ones are spent; the schedule in the prompt is current). During a turn, the turn's facts come last
+        (_with_turn_facts)."""
         user_idx = [i for i, m in enumerate(self.messages) if m.get("role") == "user"]
         cutoff = user_idx[-self.RECENT_TURNS] if len(user_idx) > self.RECENT_TURNS else 0
-        return [self._with_unseen_note(m) for i, m in enumerate(self.messages) if (i >= cutoff or m.get("role") != "tool")
-                and not m.get("display_only") and not m.get("spent")]
+        return self._with_turn_facts(
+            [self._with_unseen_note(m) for i, m in enumerate(self.messages) if (i >= cutoff or m.get("role") != "tool")
+             and not m.get("display_only") and not m.get("spent")])
+
+    # --- what changed, as facts the model reads before every draft (turn_facts.py) ---
+
+    def _start_turn_facts(self, turn_start: int) -> None:
+        """Where this turn begins, in the messages and in the plan log: what the turn's facts are read from."""
+        from thirties_core.turn_facts import log_mark
+        self._facts_turn = (turn_start, log_mark(self.tools))
+
+    def _end_turn_facts(self) -> None:
+        self._facts_turn = None
+
+    def _with_turn_facts(self, view: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The view with the turn's fact line as a check after its last message, or added to the check already
+        there. It lives only in what is sent to the model: never in the messages kept, shown or fed back later."""
+        turn = getattr(self, "_facts_turn", None)
+        if not turn or not view:
+            return view
+        from thirties_core.turn_facts import fact_line
+        try:
+            line = fact_line(self.tools, self.messages, turn[0], turn[1])
+        except Exception as e:  # the facts never cost the user their reply
+            logger.debug("Couldn't build the turn's facts: %s", e)
+            return view
+        if not line:
+            return view
+        logger.info("[FrontierBrain] Turn facts: %s", line)
+        last = view[-1]
+        if self._is_check(last):
+            return view[:-1] + [{**last, "content": str(last.get("content") or "").rstrip() + "\n\n" + line}]
+        return view + [{"role": "user", "content": self.CHECK_PREFIX + line}]
+
+    # --- end what changed ---
 
     # every send-back is about a draft the user never saw: the rewrite is the first thing they read
     UNSEEN_NOTE = ("The user hasn't seen your draft, only what you write now: write the reply fresh, never as a "
@@ -587,9 +598,12 @@ Taking things off today: when the user takes things off today (remove_event, cle
 
     def respond(self, user_text: str) -> str:
         """Run one user turn: call the model, execute its tool calls, verify, reply."""
-        if not self._bookkeeping_on():
-            return self._respond_baseline(user_text)
-        return self._respond_checked(user_text)
+        try:
+            if not self._bookkeeping_on():
+                return self._respond_baseline(user_text)
+            return self._respond_checked(user_text)
+        finally:
+            self._end_turn_facts()  # the turn's facts are for its own drafts only
 
     def _respond_checked(self, user_text: str) -> str:
         """One turn with the turn bookkeeping on."""
@@ -602,6 +616,7 @@ Taking things off today: when the user takes things off today (remove_event, cle
         self.messages.append({"role": "user", "content": user_text})
         turn_start = len(self.messages)
         self._turn_start = turn_start  # where this turn's messages begin (the outcome claim check)
+        self._start_turn_facts(turn_start)
 
         self._reflected = False
         reply = self._rounds(MAX_ROUNDS, changes_before, outcomes_before)
@@ -623,16 +638,12 @@ Taking things off today: when the user takes things off today (remove_event, cle
             reply = "\n\n".join(kept)
         reply = "\n".join(line for line in reply.splitlines()  # tool syntax never reaches the user, however it came
                           if not re.match(r"^\s*`*\s*CALL\s+[A-Za-z_]\w*", line)).strip()
-        if self._claims_change(reply, turn_start) and self.tools.successful_changes == changes_before:
-            logger.warning("[FrontierBrain] Unverified change claim, asking for a fresh reply: %r", reply)
-            reply = self._say_true(changes_before)
         if not reply.strip():
             reply = ("Done." if self.tools.successful_changes > changes_before else
                      "Sorry, I lost my train of thought there. Could you say that again?")
         from thirties_core.morning_day import strip_day_list  # the model's own day listing goes (morning_day.py)
         reply = strip_day_list(self, turn_start, reply)
         reply = self._moves_made(turn_start, reply, lambda: self._rounds(2, changes_before, outcomes_before))
-        reply = self._own_up(turn_start, reply, changes_before, outcomes_before)
         reply = self._no_unseen_correction(turn_start, reply, lambda: self._rounds(2, changes_before, outcomes_before))
         reply = self._fed_text_out(reply, changes_before)  # and nothing a rewrite brought back (internal_text.py)
         reply = self._not_holding(turn_start, reply, lambda: self._rounds(2, changes_before, outcomes_before))
@@ -684,9 +695,7 @@ Taking things off today: when the user takes things off today (remove_event, cle
             return clean
         if self.tools.successful_changes > changes_before:
             return "Done."
-        from thirties_core.internal_text import talks_internals  # a refusal in the app's terms: say it plainly
-        return (self.UNCHANGED_LINE if talks_internals(reply) else
-                "Sorry, I lost my train of thought there. Could you say that again?")
+        return "Sorry, I lost my train of thought there. Could you say that again?"
 
     # --- end what the model was fed ---
 
@@ -700,7 +709,8 @@ Taking things off today: when the user takes things off today (remove_event, cle
 
     def _rounds(self, limit: int, changes_before: int, outcomes_before: int) -> str:
         """Model rounds until it has replied: each round's calls run, read-only lookups and refusals get a
-        follow-up, and a reply that claims what didn't happen is sent back once. Every round of a turn, retries
+        follow-up, and a reply that says something was marked done with nothing logged is sent back once. Every
+        round reads the turn's facts (_with_turn_facts). Every round of a turn, retries
         included, goes through here, so no call escapes these checks. A last round that made calls with only a line
         saying it's looking beside them gets one round more to answer. Returns the reply."""
         reply = ""
@@ -721,7 +731,6 @@ Taking things off today: when the user takes things off today (remove_event, cle
                 results.append(output)
                 self.messages.append({"role": "tool", "tool_call_id": call.get("id", "call"), "name": name,
                                       "content": output, "arguments": args})
-            changed = self.tools.successful_changes - changes_before
             if not calls:
                 if (self._claims_outcome(content, getattr(self, "_turn_start", None))
                         and self.tools.outcomes_logged == outcomes_before and not self._reflected):  # 10-30 sim: the model said a session was logged as done, with nothing logged
@@ -729,13 +738,6 @@ Taking things off today: when the user takes things off today (remove_event, cle
                     logger.warning("[FrontierBrain] Model claimed an outcome without log_outcome; asking it to correct.")
                     self._check("Your reply says something was marked done (or skipped), but no log_outcome went "
                                 "through this turn, so nothing was recorded. Call log_outcome now, or correct your reply.")
-                    continue
-                if (self._claims_change(content, getattr(self, "_turn_start", None)) and changed == 0
-                        and not self._reflected):
-                    self._reflected = True
-                    logger.warning("[FrontierBrain] Model claimed a change without tool calls; asking it to correct.")
-                    self._check("Your reply says the schedule changed, but you made no CALLs, so nothing changed. "
-                                "Make the CALLs now, or correct your reply.")
                     continue
                 break
             needs_follow_up = (any(c.get("name") in READ_ONLY_TOOLS for c in calls)
@@ -781,44 +783,6 @@ Taking things off today: when the user takes things off today (remove_event, cle
             span = None
         return (span.title if span is not None else str(ref)).strip().lower()
 
-    def _failed_changes(self, turn_start: int) -> List[str]:
-        """Changes that failed this turn, per item: a failure stays unless a later call on the same item worked
-        (moving a break with a fresh add of it is getting around the refusal). Something else working later doesn't
-        cancel it ("move A refused, add B" isn't "All set")."""
-        failed_by_item: Dict[str, str] = {}
-        joplin: List[str] = []
-        for m in self.messages[turn_start:]:
-            if m.get("role") != "tool" or m.get("name") in READ_ONLY_TOOLS:
-                continue
-            out, key = str(m.get("content") or ""), self._item_of(m) or f"<{m.get('name')}>"
-            if out.startswith(NOT_DONE):
-                failed_by_item[key] = out[len(NOT_DONE):].lstrip(": ").strip()
-            else:
-                failed_by_item.pop(key, None)
-                note = re.search(r"\((couldn'?t [^:]*Joplin.*)\)\.?$", out)  # done here, but not in Joplin
-                if note:
-                    joplin.append(re.sub(r"\s+", " ", note.group(1)))
-        return list(failed_by_item.values()) + joplin
-
-    def _own_up(self, turn_start: int, reply: str, changes_before: int = 0, outcomes_before: int = 0) -> str:
-        """A reply that says a change happened, when the change failed, gets one more try with the failures
-        named ("It is marked done now" over a failed write, "All set" over three refusals: 10-22, 10-24). If it
-        still claims it, the claim says what's still as it was, in place (plain_admit.py); nothing is added under it,
-        and the model's tool wording never reaches the user."""
-        failed = self._failed_changes(turn_start)
-        if not failed or self._ADMITS_RE.search(reply) or not self._CLAIMS_RE.search(reply):
-            return reply
-        if self._own_up_line(turn_start, reply) is None:  # it already says so, or nothing failed for real
-            return reply
-        logger.warning("[FrontierBrain] Reply claims a change that failed: %r (%s)", reply[:200], failed)
-        self._check("These didn't go through: " + " | ".join(failed) + ". Your reply says otherwise. "
-                    + self._plain_check(turn_start, reply))
-        fixed = self._rounds(2, changes_before, outcomes_before).strip()  # its calls are checked like any others
-        if fixed and (self._ADMITS_RE.search(fixed) or not self._failed_changes(turn_start)
-                      or self._own_up_line(turn_start, fixed) is None):
-            return fixed
-        return self._said_plainly(turn_start, reply)
-
     # --- the turn as it was before the bookkeeping (the switch's "off") ---
 
     def _respond_baseline(self, user_text: str) -> str:
@@ -833,6 +797,7 @@ Taking things off today: when the user takes things off today (remove_event, cle
         self.messages.append({"role": "user", "content": user_text})
         turn_start = len(self.messages)
         self._turn_start = turn_start  # where this turn's messages begin (the outcome claim check)
+        self._start_turn_facts(turn_start)
 
         reply = ""
         last_results: List[str] = []
@@ -856,7 +821,6 @@ Taking things off today: when the user takes things off today (remove_event, cle
             if results:
                 last_results = results
 
-            changed = self.tools.successful_changes - changes_before
             if not calls:
                 if (self._claims_outcome(content, turn_start) and self.tools.outcomes_logged == outcomes_before
                         and not reflected):  # 10-30 sim: the model said a session was logged as done, with nothing logged
@@ -866,14 +830,6 @@ Taking things off today: when the user takes things off today (remove_event, cle
                         "[System check, not from the user] Your reply says something was marked done (or skipped), "
                         "but no log_outcome went through this turn, so nothing was recorded. Call log_outcome now, "
                         "or correct your reply."
-                    )})
-                    continue
-                if self._claims_change(content, turn_start) and changed == 0 and not reflected:
-                    reflected = True
-                    logger.warning("[FrontierBrain] Model claimed a change without tool calls; asking it to correct.")
-                    self.messages.append({"role": "user", "content": (
-                        "[System check, not from the user] Your reply says the schedule changed, but you made no "
-                        "CALLs, so nothing changed. Make the CALLs now, or correct your reply."
                     )})
                     continue
                 break
@@ -913,16 +869,12 @@ Taking things off today: when the user takes things off today (remove_event, cle
             reply = "\n\n".join(kept)
         reply = "\n".join(line for line in reply.splitlines()  # tool syntax never reaches the user, however it came
                           if not re.match(r"^\s*`*\s*CALL\s+[A-Za-z_]\w*", line)).strip()
-        if self._claims_change(reply, turn_start) and self.tools.successful_changes == changes_before:
-            logger.warning("[FrontierBrain] Unverified change claim, asking for a fresh reply: %r", reply)
-            reply = self._say_true(changes_before)
         if not reply.strip():
             reply = ("Done." if self.tools.successful_changes > changes_before else
                      "Sorry, I lost my train of thought there. Could you say that again?")
         from thirties_core.morning_day import strip_day_list  # the model's own day listing goes (morning_day.py)
         reply = strip_day_list(self, turn_start, reply)
         reply = self._moves_made(turn_start, reply, self._one_more_round)
-        reply = self._own_up_baseline(turn_start, reply)
         reply = self._no_unseen_correction(turn_start, reply, self._one_more_round)
         reply = self._fed_text_out(reply, changes_before)  # and nothing a rewrite brought back (internal_text.py)
         reply = self._not_holding(turn_start, reply, self._one_more_round)  # holding_lines.py
@@ -934,93 +886,8 @@ Taking things off today: when the user takes things off today (remove_event, cle
         logger.info("[FrontierBrain] Final reply: %r", reply)
         return reply
 
+    # --- what the reply checks read: a sentence that only offers or asks, the plan's times and the items named ---
 
-    def _failed_changes_baseline(self, turn_start: int) -> List[str]:
-        """Changes that failed this turn with nothing after them that worked: a refusal the model got around
-        another way (moving a break with a fresh add) isn't a failure the user needs to hear about."""
-        failed: List[str] = []
-        for m in self.messages[turn_start:]:
-            if m.get("role") != "tool" or m.get("name") in READ_ONLY_TOOLS:
-                continue
-            out = str(m.get("content") or "")
-            if out.startswith(NOT_DONE):
-                failed.append(out[len(NOT_DONE):].lstrip(": ").strip())
-            else:
-                failed = []
-                joplin = re.search(r"\((couldn'?t [^:]*Joplin.*)\)\.?$", out)  # done here, but not in Joplin
-                if joplin:
-                    failed.append(re.sub(r"\s+", " ", joplin.group(1)))
-        return failed
-
-
-    def _own_up_baseline(self, turn_start: int, reply: str) -> str:
-        """A reply that says a change happened, when the change failed, gets one more try with the failures
-        named ("It is marked done now" over a failed write, "All set" over three refusals: 10-22, 10-24). If it
-        still claims it, the claim says what's still as it was, in place (plain_admit.py); nothing is added under it,
-        and the model's tool wording never reaches the user."""
-        failed = self._failed_changes_baseline(turn_start)
-        if not failed or self._ADMITS_RE.search(reply) or not self._CLAIMS_RE.search(reply):
-            return reply
-        if self._own_up_line(turn_start, reply) is None:  # it already says so, or nothing failed for real
-            return reply
-        logger.warning("[FrontierBrain] Reply claims a change that failed: %r (%s)", reply[:200], failed)
-        self.messages.append({"role": "user", "content": (
-            "[System check, not from the user] These didn't go through: " + " | ".join(failed) + ". Your reply "
-            "says otherwise. " + self._plain_check(turn_start, reply))})
-        response = self.inference_engine.chat(messages=self._for_model(), tools=TOOL_SPECS)
-        self.messages.append(response)
-        for call in response.get("tool_calls", []) or []:
-            with model_call():  # the model's own call (change_scope.py)
-                output = self.tools.execute(call.get("name"), call.get("arguments", {}))
-            self.messages.append({"role": "tool", "tool_call_id": call.get("id", "call"),
-                                  "name": call.get("name"), "content": output})
-        fixed = str(response.get("content") or "").strip()
-        if fixed and (self._ADMITS_RE.search(fixed) or not self._failed_changes_baseline(turn_start)
-                      or self._own_up_line(turn_start, fixed) is None):
-            return fixed
-        return self._said_plainly(turn_start, reply)
-
-    # --- what didn't happen, said plainly, only when the reply doesn't say it (own_up.py) ---
-
-    def _own_up_line(self, turn_start: int, reply: str) -> Optional[str]:
-        from thirties_core.own_up import own_up_line
-        try:
-            return own_up_line(self.tools, self.messages, turn_start, READ_ONLY_TOOLS, NOT_DONE, reply)
-        except Exception as e:  # the check never costs the user their reply
-            logger.debug("Couldn't read what didn't happen: %s", e)
-            return None
-
-    # --- said in the reply itself, never as a note under it (plain_admit.py) ---
-
-    def _plain_check(self, turn_start: int, reply: str) -> str:
-        """The rewrite's instruction: the plain sentences to say, written fresh."""
-        from thirties_core.own_up import still_lines
-        from thirties_core.plain_admit import check_text
-        try:
-            lines = still_lines(self.tools, self.messages, turn_start, READ_ONLY_TOOLS, NOT_DONE, reply)
-        except Exception as e:  # the check never costs the user their reply
-            logger.debug("Couldn't word what didn't happen: %s", e)
-            lines = []
-        return check_text(lines) if lines else ("Rewrite it so it's true: say plainly what's still as it was. Write "
-                                                "it fresh: the user never saw this draft.")
-
-    def _said_plainly(self, turn_start: int, reply: str) -> str:
-        """A rewrite that still claims it: the false sentence says what's still as it was, in place."""
-        from thirties_core.own_up import BLANKET_RE, said_plainly
-        claim = re.compile(f"(?:{self._CLAIMS_RE.pattern})|(?:{BLANKET_RE.pattern})", re.IGNORECASE)
-        try:
-            return said_plainly(self.tools, self.messages, turn_start, READ_ONLY_TOOLS, NOT_DONE, reply, claim)
-        except Exception as e:  # the check never costs the user their reply
-            logger.debug("Couldn't say what didn't happen: %s", e)
-            return reply
-
-    # --- end what didn't happen ---
-
-
-    # --- a move the reply says happened, when nothing moved (11-03) ---
-
-    _MOVED_RE = re.compile(r"\b(moved|shifted|pushed|bumped|slid|rescheduled|swapped|brought\s+(?:\w+\s+){0,3}?"
-                           r"(?:up|forward|earlier))\b", re.IGNORECASE)
     _NOT_YET_RE = re.compile(r"\b(could|can|should|would|shall|might|may|to)\s+be\s+$|\b(if|want|wants|like|shall i|"
                              r"should i|could|can)\b[^.!?\n]*$", re.IGNORECASE)
 
@@ -1054,90 +921,6 @@ Taking things off today: when the user takes things off today (remove_event, cle
             except Exception as e:  # the check never costs the user their reply
                 logger.debug("Couldn't read the routines for the claim check: %s", e)
         return named
-
-    # the tools that move things (or put them somewhere new): one that went through is a move made this turn
-    MOVING_TOOLS = {"update_event", "swap_events", "push_back", "redraw", "undo_redraw", "put_routine", "add_event",
-                    "add_to_today", "apply_day_proposal", "clear_time", "remove_event"}
-
-    def _unmade_moves(self, turn_start: int, reply: str) -> List[str]:
-        """What the reply says was moved this turn but wasn't: "Feed the fish is still at 9:00 AM" per named item, or
-        "nothing" when it names none and no call that moves things went through. A sentence that asks, offers or
-        admits is no claim."""
-        before = getattr(self, "_times_before", None)
-        if before is None:
-            return []
-        anything = any(m.get("role") == "tool" and m.get("name") in self.MOVING_TOOLS
-                       and not str(m.get("content") or "").startswith(NOT_DONE) for m in self.messages[turn_start:])
-        # --- an item where a call this turn asked for it is moved, never "still at" (landed_moves.py) ---
-        from thirties_core.landed_moves import landed_ids
-        from thirties_core.true_claims import earlier_call_names, movable
-        landed = landed_ids(self.tools, self.messages, turn_start)
-        anything = anything or bool(landed)
-        # --- end where a call asked ---
-        out: List[str] = []
-        for sentence in re.split(r"(?<=[.!?])\s+|\n+", reply or ""):
-            m = self._MOVED_RE.search(sentence)
-            if m is None or sentence.rstrip().endswith("?") or self._ADMITS_RE.search(sentence):
-                continue
-            lead = sentence[:m.start()]
-            if self._NEGATED_RE.search(lead[-40:]) or self._NOT_YET_RE.search(lead):
-                continue
-            named = self._named(sentence)
-            # --- an item that was skipped, ticked or left unknown (this turn or before) was handled, never one that
-            # failed to move (true_claims.py) ---
-            settled = getattr(self, "_status_before", None) or {}
-            unsettled = [s for s in named if movable(s) and settled.get(s.id, s.status) == s.status]
-            if named and not unsettled:
-                continue
-            named = unsettled
-            # --- end handled ---
-            # --- an item an earlier turn's call moved, and no call this turn touched, is a sentence about then: "earlier
-            # I put the till count at 5:10" says nothing of this turn (true_claims.py) ---
-            moved_then = set(earlier_call_names(self, turn_start, self.MOVING_TOOLS))
-            if moved_then:
-                touched = self._touched_ids(turn_start)
-                now = [s for s in named if s.id in touched or not ({self.tools._title(s).strip().lower(),
-                                                                     s.title.strip().lower()} & moved_then)]
-                if named and not now:
-                    continue
-                named = now
-            # --- end an earlier turn's move ---
-            if not named:
-                if not anything:
-                    out.append("nothing")
-                continue
-            # --- only the parts of the sentence that say the move are checked, item by item (claim_parts.py) ---
-            for s in self._claimed_unchanged(sentence, self._MOVED_RE,
-                                             lambda s: s.id in before and before[s.id] == (s.start_dt, s.end_dt)
-                                             and settled.get(s.id, s.status) == s.status and s.id not in landed,
-                                             only=lambda s, keep=tuple(named): movable(s) and s in keep):
-                out.append(f"{self.tools._title(s)} is still at {format_clock(s.start_dt)}")
-            # --- end part by part ---
-        return list(dict.fromkeys(out))
-
-    def _touched_ids(self, turn_start: int) -> set:
-        """The items this turn's moving calls named (by id or title), whatever their results said. A lookup
-        (item_history, show_schedule) touches nothing."""
-        plan = getattr(self.tools, "day_plan", None)
-        out: set = set()
-        for m in self.messages[turn_start:]:
-            calls = (m.get("tool_calls") or []) if m.get("role") == "assistant" else []
-            for call in calls:
-                if call.get("name") not in self.MOVING_TOOLS:
-                    continue
-                args = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
-                for key in ("event", "id", "title", "item", "task", "first", "second"):
-                    ref = args.get(key)
-                    for one in (ref if isinstance(ref, list) else [ref]):
-                        if not one or not isinstance(one, (str, int)) or plan is None:
-                            continue
-                        try:
-                            span = plan.get_span(str(one))
-                        except Exception:
-                            span = None
-                        if span is not None:
-                            out.add(span.id)
-        return out
 
     def _claimed_unchanged(self, sentence: str, claim_re, unchanged, only=lambda s: True,
                            whole: bool = False) -> List[Any]:
@@ -1403,11 +1186,12 @@ Taking things off today: when the user takes things off today (remove_event, cle
 
     def _moves_made(self, turn_start: int, reply: str, retry) -> str:
         """After the brain's turn, before anything is sent: what the reply says happened is checked against what
-        the tools did, claim by claim. Moves (the items it names moved; naming none, a move went through), dones (the
-        items it names were marked), times it gives for an item (the plan's), and removals (the items are off). A
-        reply that disagrees is sent back once with the facts; if it still disagrees, each false sentence is replaced
-        with the plan's facts, in place (plain_admit.py): nothing is added under it. The words alone never pass for a change (a turn that logged a done and claimed a move it never
-        made; "the dishwasher's going" replied to as done; "set for 3:30" over a plan at 4:00)."""
+        the tools did, claim by claim. A time said set over a refused change (time_claims.py), dones (the items it
+        names were marked), times it gives for an item (the plan's), and removals (the items are off). A reply that
+        disagrees is sent back once with the facts; if it still disagrees, each false sentence is replaced with the
+        plan's facts, in place (plain_admit.py): nothing is added under it ("the dishwasher's going" replied to as
+        done; "set for 3:30" over a plan at 4:00). Whether a change happened at all is the model's to say from the
+        turn's facts (turn_facts.py)."""
         # --- how it talks, too (reply_checks.py): the time now is fixed outright; the rest goes into the rewrite ---
         from thirties_core import reply_checks
         try:
@@ -1429,8 +1213,7 @@ Taking things off today: when the user takes things off today (remove_event, cle
                        unmade + undone + wrong + kept + talk + promised)
         said = []
         if unmade:
-            said.append("something was moved, but " + ("nothing on the plan moved this turn" if unmade == ["nothing"]
-                                                         else "; ".join(u for u in unmade if u != "nothing")))
+            said.append("a time is set, but " + "; ".join(unmade))
         if undone:
             said.append("something is done, but " + "; ".join(undone)
                         + " (started isn't finished: what they're doing now is doing_now)")
@@ -1463,11 +1246,10 @@ Taking things off today: when the user takes things off today (remove_event, cle
         from thirties_core.time_claims import TIME_CLAIM_RE
 
         def facts_of(sentence: str) -> List[str]:
-            return (unasked(self, turn_start, self._unmade_moves(turn_start, sentence)
-                            + unmade_time_claims(self, turn_start, sentence))
+            return (unasked(self, turn_start, unmade_time_claims(self, turn_start, sentence))
                     + self._unmade_dones(sentence) + self._wrong_times(sentence, turn_start)
                     + self._not_removed(sentence))
-        claim = re.compile("|".join(f"(?:{r.pattern})" for r in (self._MOVED_RE, TIME_CLAIM_RE, self._REMOVED_RE,
+        claim = re.compile("|".join(f"(?:{r.pattern})" for r in (TIME_CLAIM_RE, self._REMOVED_RE,
                                                                   self._OUTCOME_CLAIM_RE, self._CLAIMS_RE)),
                            re.IGNORECASE)
         plan = getattr(self.tools, "day_plan", None)
@@ -1476,13 +1258,12 @@ Taking things off today: when the user takes things off today (remove_event, cle
         # --- end in place ---
 
     def _reply_problems(self, turn_start: int, text: str, now) -> tuple:
-        """What a reply says that disagrees with the turn (_moves_made): (unmade moves, undone dones, wrong times,
-        items not taken off, how it talks, unkept promises)."""
+        """What a reply says that disagrees with the turn (_moves_made): (times said set over a refusal, undone dones,
+        wrong times, items not taken off, how it talks, unkept promises)."""
         from thirties_core import reply_checks
         from thirties_core.time_claims import unmade_time_claims
         from thirties_core.unasked import mark as unasked
-        return (unasked(self, turn_start, self._unmade_moves(turn_start, text)
-                        + unmade_time_claims(self, turn_start, text)),
+        return (unasked(self, turn_start, unmade_time_claims(self, turn_start, text)),
                 self._unmade_dones(text), self._wrong_times(text, turn_start),
                 self._not_removed(text), reply_checks.problems(self, turn_start, text, now),
                 reply_checks.unkept_promises(self, turn_start, text))
@@ -1568,11 +1349,10 @@ Taking things off today: when the user takes things off today (remove_event, cle
         out = clean_prose.cut_broken(reply, broken)
         if out.strip() and not clean_prose.introduced(out, written):
             return out
-        return "Done." if self.tools.successful_changes > changes_before else self.UNCHANGED_LINE
+        return ("Done." if self.tools.successful_changes > changes_before else
+                "Sorry, I lost my train of thought there. Could you say that again?")
 
     # --- end never only "checking…", clean prose ---
-
-    UNCHANGED_LINE = "I wasn't able to change your schedule just now. Could you tell me again what you'd like moved or added?"
 
     def _sky(self, now) -> str:
         """The moon and tomorrow's sun, computed (sky.py): a fact to say, never a guess."""
@@ -1582,18 +1362,6 @@ Taking things off today: when the user takes things off today (remove_event, cle
             return sky_line(now, getattr(gen, "latitude", None), getattr(gen, "longitude", None))
         except Exception:
             return ""
-
-    def _say_true(self, changes_before: int) -> str:
-        """A reply claiming a change that never happened gets one fresh try in the model's own words (fresh text
-        over fixed lines); the fixed line only if that fails too."""
-        self._check("Your reply says the plan changed, but nothing changed this turn. Make the change now, or write "
-                    "your reply again so it's true: what you'd do next, or the one fact you still lack.")
-        fresh = (self._rounds(2, changes_before, self.tools.outcomes_logged) if self._bookkeeping_on()
-                 else self._one_more_round()).strip()
-        if fresh and (self.tools.successful_changes > changes_before
-                      or not self._claims_change(fresh, getattr(self, "_turn_start", None))):
-            return fresh
-        return self.UNCHANGED_LINE
 
     def _one_more_round(self) -> str:
         """The model's retry (the baseline turn's), its calls run: another round when one only made calls, looked

@@ -25,7 +25,6 @@ if str(REPO_ROOT) not in sys.path:
 from thirties_core.astronomy import set_debug_time
 from thirties_core.calendar_engine import MockCalendarEngine
 from thirties_core.config import ThirtiesConfig
-from thirties_core.brains.frontier import ACTION_CLAIM_PATTERN
 from thirties_core.conversation import ConversationManager
 from thirties_core.inference import LiteRTInferenceEngine, MockInferenceEngine
 from thirties_core.clock import format_clock
@@ -206,13 +205,7 @@ def detect_anomalies(
     u_lower = user_text.lower()
     r_lower = assistant_reply.lower()
 
-    # 1. Hallucinated execution claim
-    total_changes = delta_summary.get("total_changes", 0)
-    claims_mutation = bool(ACTION_CLAIM_PATTERN.search(assistant_reply))
-    if claims_mutation and total_changes == 0 and not executed_tools:
-        anomalies.append("HALLUCINATED ACTION: Assistant claimed schedule mutation, but no tools were executed (Delta=0).")
-
-    # 2. Unsolicited mutation on inquiry/complaint
+    # 1. Unsolicited mutation on inquiry/complaint
     is_diagnostic_inquiry = any(q in u_lower for q in [
         "why did you", "why are you", "what are you doing", "what happened",
         "are you not understanding", "is that right", "why?", "now you've set",
@@ -222,7 +215,7 @@ def detect_anomalies(
         tools_run = [t.get("name") for t in executed_tools]
         anomalies.append(f"UNSOLICITED MUTATION: User asked diagnostic question/complaint, but assistant mutated schedule ({', '.join(tools_run)}).")
 
-    # 3. Defensive deflection
+    # 2. Defensive deflection
     defensive_phrases = [
         "not designed to explain", "cannot explain", "merely follow",
         "only execute", "will not provide explanation", "perceived mistake",
@@ -231,7 +224,7 @@ def detect_anomalies(
     if any(p in r_lower for p in defensive_phrases):
         anomalies.append("DEFENSIVE DEFLECTION: Assistant refused to provide reasoning or acknowledge mistakes.")
 
-    # 4. Passive-aggressive third-person attribution
+    # 3. Passive-aggressive third-person attribution
     if re.search(r"\byou have\s+(?:completed|corrected|scheduled|allocated|set|adjusted)\b", r_lower):
         if not re.search(r"\byou asked\b|\byou requested\b", r_lower):
             anomalies.append("PASSIVE PHRASING: Assistant phrased its own scheduling actions as having been completed by the user ('You have...').")

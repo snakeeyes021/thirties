@@ -113,21 +113,6 @@ class TestTurnLoop(ConversationTestCase):
         self.assertEqual(out, "The dentist is at 3, so the gym can't go then. How about 4?")
         self.assertIn("didn't write a reply", self.engine.call_history[-1][-1]["content"])
 
-    def test_claim_without_calls_triggers_one_correction(self) -> None:
-        self.engine.set_next_response(reply("I've scheduled your walk."))
-        self.engine.set_next_response(reply('CALL add_event {"title": "Walk", "start": "5:00 PM", "duration": "30 min"}'))
-        self.engine.set_next_response(reply("Walk is on for 5 PM."))
-        out = self.manager.send_user_message("walk at 5")
-        self.assertEqual(occupant(self.manager.day_plan, "17:00"), "Walk")
-        self.assertIn("[System check", self.engine.call_history[1][-1]["content"])
-        self.assertEqual(out, "Walk is on for 5 PM.")
-
-    def test_persistent_false_claim_is_not_shown_to_user(self) -> None:
-        for _ in range(3):  # the claim, its correction round, and the fresh reply asked for: all false
-            self.engine.set_next_response(reply("I've scheduled your walk."))
-        out = self.manager.send_user_message("walk at 5")
-        self.assertIn("wasn't able to change", out)
-
     def test_changes_to_other_days_are_not_mistaken_for_no_change(self) -> None:
         self.engine.set_next_response(reply("I've added the bookshelf move tomorrow at 9.\n"
                                             'CALL add_event {"title": "Move bookshelf", "start": "9:00 AM", "duration": "1 hour", "day": "tomorrow", "because": "bookshelf tomorrow at 9"}'))
@@ -198,18 +183,6 @@ class TestTurnLoop(ConversationTestCase):
         self.engine.set_next_response(reply(text))
         self.assertEqual(self.manager.send_user_message("anything urgent today?"),  # 10-21: the list vanished
                          text.replace("\n- ", "\n"))  # kept, as plain lines (11-05: never "- " bullets)
-
-    def test_a_reply_claiming_a_failed_change_is_corrected(self) -> None:
-        self.engine.responses = [reply('CALL log_outcome {"event": "Work", "status": "skipped"}'),
-                                 reply("All set, noted!"),
-                                 reply("I couldn't record that: Work isn't tracked that way.")]
-        out = self.manager.send_user_message("skipped work today")  # 10-24: three refusals, then "All set"
-        self.assertEqual(out, "I couldn't record that: Work isn't tracked that way.")
-        self.engine.responses = [reply('CALL log_outcome {"event": "Work", "status": "skipped"}'),
-                                 reply("All set, noted!"), reply("All set!")]
-        out = self.manager.send_user_message("done with nope")
-        self.assertEqual(out, "Work isn't marked done yet; I couldn't mark it.")  # said in place of the claim
-        self.assertNotIn("NOT_DONE", out)
 
     def test_a_refusal_the_model_got_around_isnt_reported(self) -> None:
         self.engine.responses = [

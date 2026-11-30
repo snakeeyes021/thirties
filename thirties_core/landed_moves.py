@@ -8,8 +8,7 @@ to the time it already had.
 
 A line about a move that didn't happen has to be true at the end of the turn, so it is read from the final plan:
 an item whose start (and end, when the call gave one) is what a call this turn asked for has landed, and nothing
-is said about it as a move that failed (own_up.failed_items, FrontierBrain._unmade_moves,
-time_claims.unmade_time_claims).
+is said about it as a move that failed (time_claims.unmade_time_claims).
 """
 
 from __future__ import annotations
@@ -63,7 +62,7 @@ def _asked_for(tools: Any, span: Any, args: Dict[str, Any]) -> bool:
 
 def landed_ids(tools: Any, messages: Sequence[Dict[str, Any]], turn_start: int) -> Set[str]:
     """The ids of the items a move this turn put where it asked (or asked to put where they already were)."""
-    from thirties_core.own_up import _calls
+    from thirties_core.turn_facts import turn_calls as _calls
     out: Set[str] = set()
     plan = getattr(tools, "day_plan", None)
     if plan is None:

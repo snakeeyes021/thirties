@@ -273,13 +273,6 @@ class TestTheReplyTalksRight(ConversationTestCase):
         self.manager.send_user_message("how much moon tonight")
         self.assertIn("as computed", self.check_sent())
 
-    def test_a_claimed_change_gets_a_fresh_reply_not_a_fixed_line(self):
-        self.engine.set_next_response(reply("I've scheduled the fence for 6."))
-        self.engine.set_next_response(reply("I've scheduled the fence for 6."))
-        self.engine.set_next_response(reply("The fence is still at 5; say if you want it at 6."))
-        out = self.manager.send_user_message("is 6 better for the fence")
-        self.assertEqual(out, "The fence is still at 5; say if you want it at 6.")
-
 
 class TestAPromiseNeedsItsCall(ConversationTestCase):
     """The reply promised to stop sending something ("got it, no more lists"), with no call behind it, and the

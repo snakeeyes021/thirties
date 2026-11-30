@@ -6,8 +6,8 @@ Invented items only: a bike co-op's workshop day, at odd times.
 - A time the model passes from the user's words stands, even one worked out from another item ("a bit after the
   tuning ended"): Python only checks it isn't in the future and that the start is before the end, and estimates
   only when the model passes no time (said_or_estimated.py). The answer says which times were the user's.
-- A move that puts an item where it was asked, or leaves it there, is a success. A line about a move that failed
-  is read from the plan at the end of the turn (landed_moves.py).
+- A move that puts an item where it was asked, or leaves it there, is a success. A line about a time that couldn't
+  be set is read from the plan at the end of the turn (landed_moves.py).
 """
 
 import unittest
@@ -138,15 +138,6 @@ class TestAMoveThatLandedIsNeverCouldnt(ConversationTestCase):
         out = self.manager.send_user_message("spare tubes at 2:30")
         self.assertEqual(self.start_of("Patch the spare tubes"), at("14:30"))
         self.assertNotIn("couldn't", out.lower(), out)
-
-    def test_a_move_that_really_didnt_happen_is_still_said(self):
-        said = "Spare tubes shifted much earlier."
-        self.engine.responses = [reply('CALL update_event {"event": "Patch the spare tubes", "shift": "-20 hours"}'),
-                                 reply(said), reply(said), reply(said)]
-        out = self.manager.send_user_message("spare tubes twenty hours earlier")
-        self.assertEqual(self.start_of("Patch the spare tubes"), at("14:30"))
-        self.assertIn("Patch the spare tubes is still", out)
-        self.assertIn("couldn't move it", out)
 
 
 if __name__ == "__main__":

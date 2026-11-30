@@ -83,16 +83,17 @@ class TestTheCouldntLineIsForAskedChanges(unittest.TestCase):
                  "content": "NOT_DONE: The user's message doesn't name Wax the canoe hull, so it stays where it is."
                             + refusal_note("Wax the canoe hull")}]
 
-    def test_an_unasked_move_isnt_a_failure_to_own_up_to(self):
-        from thirties_core.own_up import failed_items
-        items, _ = failed_items(self.tools(), self.messages(), 0, (), "NOT_DONE")
-        self.assertEqual(items, [])
+    def test_an_unasked_move_isnt_said_as_refused_in_the_turns_facts(self):
+        from thirties_core.turn_facts import fact_line
+        self.assertEqual(fact_line(self.tools(), self.messages(), 0, -1), "This turn: no change went through.")
 
     def test_one_asked_for_in_the_previous_message_still_is(self):
-        from thirties_core.own_up import failed_items
-        items, _ = failed_items(self.tools("can the canoe hull go later tonight?"), self.messages(), 0, (),
-                                "NOT_DONE")
-        self.assertEqual(items, [("Wax the canoe hull", "update_event")])
+        from thirties_core.turn_facts import fact_line
+        line = fact_line(self.tools("can the canoe hull go later tonight?"), self.messages(), 0, -1)
+        from thirties_core.turn_facts import NONE_CHANGED, OPENER
+        self.assertTrue(line.startswith(OPENER + NONE_CHANGED + "; refused: "), line)
+        self.assertIn("Wax the canoe hull", line)
+        self.assertTrue(line.endswith("so it stays where it is."), line)
 
     def test_a_fact_about_it_says_nothing(self):
         from thirties_core.plain_admit import check_text, from_fact

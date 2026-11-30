@@ -31,19 +31,19 @@ def _manager(engine):
 SCENARIOS = {
     # a refusal, then a success on something else, then a reply claiming both
     "failure_then_other_success": (
-        "move the chore to 6 and add ferns at 7",
+        "chore at 6 please, plus ferns at 11:30",
         ['CALL update_event {"event": "Nonexistent chore", "start": "6:00 PM"}\n'
-         'CALL add_event {"title": "Water the ferns", "start": "7:00 PM", "duration": "30 min", "because": "add ferns at 7"}',
+         'CALL add_event {"title": "Water the ferns", "start": "11:30 PM", "duration": "15 min", "because": "plus ferns at 11:30"}',
          "All set: moved and added.", "All set: moved and added."]),
     # no reply at all, then a refusal in the retry, then a reply
     "empty_then_refusal": (
         "move the chore to 6",
         ["", 'CALL update_event {"event": "Nonexistent chore", "start": "6:00 PM"}',
          "I couldn't find that chore. Which one did you mean?", "Still looking."]),
-    # a claim with no call, its correction, then the next turn
+    # a claim with no call stands as the model wrote it (it had the turn's facts), then the next turn
     "claim_then_next_turn": (
         "hello",
-        ["Your plan has been updated.", "Nothing changed yet; what should I add?", "Sure."]),
+        ["All updated on your plan.", "Sure."]),
     # a reply glued onto a call
     "glued_call": (
         "what's on?",

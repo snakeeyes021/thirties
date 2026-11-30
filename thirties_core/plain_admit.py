@@ -1,34 +1,25 @@
-"""What a change that didn't happen leaves as it was, said in the reply itself, like a person would say it.
+"""What a reply check found untrue, said in the reply itself, like a person would say it.
 
-When a change was refused or didn't happen and the reply said otherwise, a note used to be added under the reply
-("(Bake bread is still on the plan.)", "(That move didn't happen: ...)", "(One of those changes didn't happen.)"):
-a second voice, below the first one that had just claimed the opposite. Now the reply says it in its own words:
+When a check found a sentence untrue (a time said set over a refused change, a done nothing recorded, a time the
+plan doesn't have, an item said taken off that is still on), a note used to be added under the reply: a second
+voice, below the first one that had just said the opposite. Now the reply says it in its own words:
 
-- it is sent back once, with the plain sentence it should say ("Bake bread is still at 5:00 PM; I couldn't move
-  it."), and told to write it fresh: the user never saw the draft, so there's nothing to correct;
+- it is sent back once, with the plain sentence it should say ("No done is on record for the kiln log."), and
+  told to write it fresh: the user never saw the draft, so there's nothing to correct;
 - if the rewrite still doesn't say it, the false sentence itself is replaced with that plain sentence, in place;
   nothing is added under the reply, and the rest of it stays as written.
 
-Only the items that didn't change are named: in a reply about two changes, one refused, the other stands.
+A check touches just what it names: in a sentence about two things, one of them untrue, the other part stands.
+No check decides whether anything changed; the model reads the turn's facts (turn_facts.py).
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
-_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 # the parenthetical a check adds to its fact for the model ("(that change was refused)")
 _ASIDE_RE = re.compile(r"\s*\([^)]*\)\s*$")
-
-# the tools whose refusal leaves an item where it was, and how that's said
-_MOVING = {"update_event", "swap_events", "push_back", "doing_now", "still_doing", "redraw", "put_routine",
-           "apply_day_proposal"}
-_OFF = {"remove_event", "clear_time"}
-_ADD = {"add_event", "add_to_today"}
-_MARK = {"log_outcome", "mark_done"}
-# not an item: the change was made, but the lists in Joplin lag behind
-LISTS = "<lists>"
 
 
 def _span(tools: Any, title: str) -> Any:
@@ -56,27 +47,6 @@ def where(span: Any) -> str:
     return f"in the {format_clock(shown_start(span))} block"
 
 
-def still_line(tools: Any, title: str, tool: str) -> str:
-    """The plain sentence for one change that didn't happen ("Bake bread is still at 5:00 PM; I couldn't move it.")."""
-    if tool == LISTS:
-        return "Your lists haven't caught up with that yet."
-    if not title:
-        return "I couldn't make one of those changes."
-    span = _span(tools, title)
-    if tool in _ADD and span is None:
-        return f"{title} isn't on the plan; I couldn't add it." if tool == "add_event" else \
-            f"{title} isn't on today's list; I couldn't add it."
-    if tool in _MARK:
-        return f"{title} isn't marked done yet; I couldn't mark it."
-    if span is None:
-        return f"I couldn't change {title}."
-    if tool in _OFF:
-        return f"{title} is still on the plan {where(span)}; I couldn't take it off."
-    if tool in _MOVING:
-        return f"{title} is still {where(span)}; I couldn't move it."
-    return f"{title} is still {where(span)}; I couldn't change it."
-
-
 def from_fact(fact: str) -> str:
     """A check's fact about an item ("Bake bread is still at 5:00 PM", "Soup isn't recorded as done") as the plain
     sentence the reply should say. A fact about a move the user didn't ask for says nothing (unasked.py)."""
@@ -84,8 +54,8 @@ def from_fact(fact: str) -> str:
     if str(fact or "").rstrip().endswith(NOT_ASKED):
         return ""
     fact = _ASIDE_RE.sub("", fact or "").strip().rstrip(".")
-    if not fact or fact == "nothing":
-        return "I couldn't move that just now, so nothing has moved yet."
+    if not fact:
+        return ""
     if fact.endswith(" isn't recorded as done"):
         return fact[: -len(" isn't recorded as done")] + " isn't marked done yet."
     if " is still on the plan" in fact or " is still on today's list" in fact:
@@ -146,48 +116,6 @@ def say_in_place(reply: str, facts_of: Callable[[str], List[str]], claim_re: "re
     return replace_sentences(reply, new_for)
 
 
-def say_failed(tools: Any, reply: str, items: Sequence[Tuple[str, str]], claim_re: "re.Pattern",
-               others: Iterable[str] = ()) -> str:
-    """For each item (title, tool) whose change failed, the plain sentence takes the claim's place: the sentence
-    naming it (keeping its true part), or failing that a claim naming nothing (a blanket "done" over several), or
-    failing that it follows the first claim on its line."""
-    from thirties_core.clean_prose import cap
-    from thirties_core.item_facts import mentions
-    others = list(others)
-    claims = [s for line in (reply or "").split("\n") for s in _SENTENCE_RE.split(line)
-              if s.strip() and claim_re.search(s) and not s.rstrip().endswith("?")]
-    if not claims:
-        return reply
-    named = {s: [(t, tool) for t, tool in items if t and mentions(s, t, others)] for s in claims}
-    unnamed = [(t, tool) for t, tool in items if not any((t, tool) in v for v in named.values())]
-    blanket = next((s for s in claims if not any(mentions(s, o, others) for o in others)), None)
-    new: Dict[str, str] = {}
-    for sentence, mine in named.items():
-        if not mine:
-            continue
-        lines = list(dict.fromkeys(cap(still_line(tools, t, tool)) for t, tool in mine))
-        keep = _true_part(sentence, [t for t, _ in mine], others, claim_re)
-        new[sentence] = " ".join(([keep] if keep else []) + lines)
-    if unnamed:
-        lines = list(dict.fromkeys(cap(still_line(tools, t, tool)) for t, tool in unnamed))
-        if blanket is not None:
-            new[blanket] = " ".join(lines)
-        else:
-            first = claims[0]
-            # after the claim, or before it when it introduces a list: never between a lead-in and its list
-            new[first] = (" ".join(lines) + " " + new.get(first, first) if first.rstrip().endswith(":")
-                          else new.get(first, first) + " " + " ".join(lines))
-    done: set = set()
-
-    def new_for(sentence: str) -> Optional[str]:
-        if sentence in new and sentence not in done:
-            done.add(sentence)
-            return new[sentence]
-        return "" if sentence in new else None
-    out, _ = replace_sentences(reply, new_for)
-    return out
-
-
 def check_text(lines: Sequence[str]) -> str:
     """The rewrite's instruction: the plain sentences to say, and that the draft was never seen."""
     lines = [line for line in lines if line]
@@ -199,4 +127,4 @@ def check_text(lines: Sequence[str]) -> str:
             "this draft, so don't correct anything or mention an earlier message.")
 
 
-__all__ = ["still_line", "from_fact", "replace_sentences", "say_in_place", "say_failed", "check_text", "where"]
+__all__ = ["from_fact", "replace_sentences", "say_in_place", "check_text", "where"]
