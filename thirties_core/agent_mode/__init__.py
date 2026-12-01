@@ -7,6 +7,9 @@ the lists and the day plan through plain tools (tools.py), reached over a small 
 journaled, and the undo command (UNDO_COMMAND) takes the last one back. Before each turn the quota guard (guard.py) may hand the
 turn to the usual assistant instead.
 
+The model behind it is swappable (``[assistant] agent_brain``): the default is a second brain, another model's CLI
+run the same way (CliBrain, with no Gemini quota guard); "agy" is the Gemini run described above.
+
 Off by default. On with ``[assistant] agent_mode = true``, the Assistant choice "One-shot agent mode" (main menu or
 Preferences → Assistant, a device setting; assistant_choice.py), or THIRTIES_AGENT_MODE=1. Turning it off returns to the usual assistant; what Gemini left stays as it is.
 """

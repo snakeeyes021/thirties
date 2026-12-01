@@ -71,6 +71,8 @@ class AgentModeCase(unittest.TestCase):
         self.addCleanup(ledger.stop)
         self.sched = make_scheduler([event("ev1", "14:35", "15:25", "Kiln vendor call")])
         self.sched.config.joplin.write_back, self.sched.config.joplin.api_token = True, "tok"
+        # these tests are about the agy brain (AgentSession); the second brain has its own (test_agent_brain.py)
+        self.sched.config.assistant.agent_brain = "agy"
         self.api = FakeJoplinAPI({
             "n_kiln": {"id": "n_kiln", "title": "Kiln Studio", "body": KILN},
             "n_coop": {"id": "n_coop", "title": "Bike Co-op", "body": COOP},
@@ -93,7 +95,7 @@ class AgentModeCase(unittest.TestCase):
         from thirties_core.joplin_writeback import JoplinWriter
         return AgentTools(self.sched, self.joplin, lambda: JoplinWriter(self.sched.config, self.sched.state_db,
                                                                         self.api),
-                          Journal(route.journal_path(agent_dir())), day=lambda: DAY)
+                          Journal(route.journal_path(agent_dir())), day=lambda: DAY, notes_dir=agent_dir())
 
     def call(self, tools: AgentTools, name: str, **args) -> dict:
         return json.loads(tools.call(name, args))
@@ -267,7 +269,7 @@ class TestWorkspace(AgentModeCase):
         settings = prepare_workspace(ws)
         brief = (ws / "AGENTS.md").read_text()
         self.assertIn("half-hour blocks", brief)
-        self.assertIn("state.md", brief)
+        self.assertIn("notes tools", brief)  # its notes go through its notes tools (open_notes, save_notes)
         mcp = json.loads((ws / AGY_DIR / "mcp_config.json").read_text())["mcpServers"]["thirties"]
         self.assertEqual(mcp["args"][-1], str(ws / "tools.sock"))
         self.assertTrue((ws / "bin" / "tools_server.py").is_file())
@@ -320,7 +322,7 @@ class TestWorkspace(AgentModeCase):
 
     def test_a_turn_with_no_reply_is_asked_once_more_in_the_same_conversation(self):
         outs = [subprocess.CompletedProcess([], 0, stdout=agy_stream("", "conv-c3"), stderr=""),
-                subprocess.CompletedProcess([], 0, stdout=agy_stream("The bench list has two lines.", "conv-c3"),
+                subprocess.CompletedProcess([], 0, stdout=agy_stream("The slab roller is free.", "conv-c3"),
                                             stderr="")]
         calls = []
 
@@ -329,8 +331,8 @@ class TestWorkspace(AgentModeCase):
             return outs.pop(0)
         session = AgentSession(runner=runner)
         with patch.object(AgentSession, "agy_binary", return_value="/opt/agy"):
-            out = session.run("what's on the bench list?", DAY)
-        self.assertEqual(out.reply, "The bench list has two lines.")
+            out = session.run("is the slab roller free?", DAY)
+        self.assertEqual(out.reply, "The slab roller is free.")
         self.assertEqual(calls[1][0][calls[1][0].index("--conversation") + 1], "conv-c3")
         self.assertIn("without a reply", json.loads(calls[1][1]["input"])["message"]["content"])
 
@@ -360,6 +362,52 @@ class TestWorkspace(AgentModeCase):
 
 # --- the tools ---
 
+class TestIgnoredNotesAndTheRegularTools(AgentModeCase):
+    """The regular assistant's tools run for the model never reach a note set to be ignored."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.api.notes["n_shed"] = {"id": "n_shed", "title": "Shed log", "body": "- [ ] Oiled the lathe bed\n"}
+        ListCatalog(self.sched.state_db).set_role("n_shed", "ignore", "Shed log")
+        self.m = self.manager()
+
+    def run_for_model(self, name, **args):
+        return route.run_regular(self.m, name, args)
+
+    def test_a_call_naming_it_is_refused_and_nothing_changes(self):
+        for name, args in (("edit_list_item", {"item": "Oiled the lathe bed", "list": "Shed log",
+                                               "rename_to": "Oiled the lathe ways"}),
+                           ("set_list_role", {"list": "Shed log", "role": "list"}),
+                           ("set_list_role", {"list": "n_shed", "role": "project"}),
+                           ("triage_list", {"list": "shed  LOG"})):
+            with self.subTest(name=name, args=args):
+                self.assertEqual(self.run_for_model(name, **args), route.OFF_LIMITS)
+        self.assertEqual(self.api.notes["n_shed"]["body"], "- [ ] Oiled the lathe bed\n")
+        self.assertEqual(ListCatalog(self.sched.state_db).role("n_shed"), "ignore")
+
+    def test_its_own_note_reader_leaves_it_out_only_while_the_model_calls(self):
+        assistant = self.m.tools.assistant
+        seen = []
+        real = assistant._joplin_notes
+
+        def reads(*a, **k):
+            seen.append([n["id"] for n in real()])
+            return real()
+        with patch.object(assistant, "_joplin_notes", side_effect=reads):
+            self.run_for_model("triage_list", list="Kiln Studio")
+        self.assertTrue(seen and all("n_shed" not in ids for ids in seen))
+        self.assertIsNone(getattr(assistant, "hidden_notes", None))  # back to normal afterwards
+        self.assertIn("n_shed", [n["id"] for n in assistant._joplin_notes()])  # the usual path is unchanged
+
+    def test_with_no_role_records_no_regular_tool_runs(self):
+        with patch.object(route, "ignored_notes", return_value=None):
+            self.assertEqual(self.run_for_model("triage_list", list="Kiln Studio"), route.NOT_NOW)
+
+    def test_the_person_can_still_change_its_role_through_the_usual_assistant(self):
+        out = self.m.execute_tool("set_list_role", {"list": "Shed log", "role": "list"})
+        self.assertEqual(ListCatalog(self.sched.state_db).role("n_shed"), "list", out)
+
+
 class TestIgnoredNotes(AgentModeCase):
     """Role ignore: never listed, read or changed in Agent mode (the usual path drops it too)."""
 
@@ -379,6 +427,90 @@ class TestIgnoredNotes(AgentModeCase):
         self.assertIn("error", self.call(t, "add_line", note="Shed log", text="Sharpen the gouges"))
         self.assertIn("error", self.call(t, "tick_line", note="n_shed", line=1))
         self.assertEqual(self.api.notes["n_shed"]["body"], "- [x] Oiled the lathe bed\n")  # untouched
+
+    def kept_rows(self) -> None:
+        """What the app keeps about both notes in its database: line ids, the write log, history, a meta value."""
+        import sqlite3
+        from contextlib import closing
+        from thirties_core.item_ids import SCHEMA
+        from thirties_core.joplin_writeback import WriteLog
+        db = self.sched.state_db
+        with closing(sqlite3.connect(db.db_path)) as conn, conn:
+            conn.executescript(SCHEMA)
+            conn.executemany("INSERT INTO item_ids (id, note_id, text, updated_at) VALUES (?, ?, ?, ?)",
+                             [("it_shed1", "n_shed", "Oiled the lathe bed", "2026-10-14T21:05:00+00:00"),
+                              ("it_coop1", "n_coop", "Return the spoke wrench", "2026-10-14T21:05:00+00:00")])
+            conn.executemany("INSERT INTO task_history (task_id, first_scheduled_date, last_scheduled_date, "
+                             "deferred_count) VALUES (?, ?, ?, ?)", [("it_shed1", "2026-10-12", "2026-10-14", 2),
+                                                                    ("it_coop1", "2026-10-12", "2026-10-14", 1)])
+        log = WriteLog(db)
+        log.record({"op": "tick", "note_id": "n_shed"}, "Shed log", True, before="- [ ] Oiled the lathe bed\n",
+                   after="- [x] Oiled the lathe bed\n")
+        log.record({"op": "tick", "note_id": "n_coop"}, "Bike Co-op", True, before="- [ ] Return the spoke wrench\n",
+                   after="- [x] Return the spoke wrench\n")
+        db.set_sync_meta("last_read_note", "n_shed")
+        db.set_sync_meta("last_written_note", "n_coop")
+
+    def test_a_plan_item_from_it_and_the_closed_tables_never_come_back(self):
+        self.kept_rows()
+        db = self.sched.state_db
+        db.upsert_span(EventSpan("sp_shed", "Oiled the lathe bed", at("20:52"), at("21:29"), SpanCategory.TASK,
+                                 task_id="it_shed1"))
+        db.upsert_span(EventSpan("sp_coop", "Return the spoke wrench", at("22:07"), at("22:33"), SpanCategory.TASK,
+                                 task_id="it_coop1"))
+        t = self.tools()
+        out = self.call(t, "query_state", sql="SELECT id, data FROM spans")
+        text = json.dumps(out)
+        self.assertNotIn("lathe", text)
+        self.assertIn("spoke wrench", text)
+        for table in ("joplin_outbox", "item_facts", "plan_changes", "local_settings"):
+            with self.subTest(table=table):
+                self.assertIn("error", self.call(t, "query_state", sql=f"SELECT * FROM {table}"))
+
+    def test_its_rows_never_come_back_from_the_apps_data(self):
+        self.kept_rows()
+        t = self.tools()
+        for sql, kept in (("SELECT * FROM item_ids", "Return the spoke wrench"),
+                          ("SELECT * FROM joplin_writes", "Return the spoke wrench"),
+                          ("SELECT i.text, w.note_title, w.added, w.op FROM item_ids i JOIN joplin_writes w "
+                           "ON w.note_id = i.note_id", "Bike Co-op"),
+                          ("SELECT i.text, r.title FROM item_ids i LEFT JOIN list_roles r USING (note_id)",
+                           "Return the spoke wrench"),
+                          ("SELECT * FROM list_roles", "Workshop Opening"),
+                          ("SELECT * FROM task_history", "it_coop1"),
+                          ("SELECT * FROM sync_meta", "n_coop"),
+                          ("WITH w AS (SELECT * FROM joplin_writes) SELECT count(1) AS total, group_concat(note_id) "
+                           "AS ids FROM w", "n_coop")):
+            with self.subTest(sql=sql):
+                text = t.call("query_state", {"sql": sql})
+                self.assertNotIn("error", json.loads(text))
+                self.assertIn(kept, text)  # the other notes' rows still come back
+                for gone in ("n_shed", "Shed log", "Oiled the lathe bed", "it_shed1"):
+                    self.assertNotIn(gone, text)
+        self.assertEqual(self.call(t, "query_state", sql="SELECT count(*) AS n FROM joplin_writes")["rows"], [[1]])
+
+    def test_the_tables_behind_the_copies_are_refused(self):
+        self.kept_rows()
+        t = self.tools()
+        for sql in ("SELECT * FROM main.item_ids",
+                    "SELECT text FROM main.item_ids WHERE note_id = 'n_shed'",
+                    "SELECT * FROM main.joplin_writes",
+                    "SELECT * FROM main.list_roles",
+                    # a WITH table with the copy's name that reads main: refused all the same
+                    "WITH item_ids AS (SELECT * FROM main.item_ids) SELECT * FROM item_ids",
+                    "SELECT (SELECT group_concat(text) FROM main.item_ids) AS t"):
+            with self.subTest(sql=sql):
+                text = t.call("query_state", {"sql": sql})
+                self.assertIn("isn't open", json.loads(text)["error"])
+                self.assertNotIn("Oiled the lathe bed", text)
+
+    def test_describe_state_lists_the_same_tables_and_columns(self):
+        from thirties_core.agent_mode.tools import describe_state
+        self.kept_rows()
+        self.assertEqual(self.call(self.tools(), "describe_state"), describe_state(self.sched.state_db.db_path))
+        tables = {x["table"]: x["columns"] for x in self.call(self.tools(), "describe_state")["tables"]}
+        self.assertIn("note_id TEXT", tables["item_ids"])
+        self.assertIn("removed TEXT", tables["joplin_writes"])
 
 
 class TestListTools(AgentModeCase):
@@ -556,6 +688,274 @@ class TestPlanTools(AgentModeCase):
         self.assertEqual(t.journal.entries(), [])
 
 
+# --- the notes tools (open_notes, save_notes): the only files Gemini can reach ---
+
+class TestNotesTools(AgentModeCase):
+
+    def test_state_and_a_days_history_round_trip(self):
+        t = self.tools()
+        ws = agent_dir()
+        self.assertEqual(self.call(t, "open_notes", file="state.md"),
+                         {"file": "state.md", "exists": False, "text": "", "note": "No such note yet."})
+        state = "# State\n- Fires the bisque kiln on Thursdays.\n- No calls before 9.\n"
+        out = self.call(t, "save_notes", file="state.md", text=state)
+        self.assertEqual(out, {"file": "state.md", "written": True, "characters": len(state)})
+        self.assertEqual(self.call(t, "open_notes", file="state.md")["text"], state)
+        self.assertEqual((ws / "state.md").read_text(), state)
+        self.call(t, "save_notes", file="state.md", text="# State\n- Kiln on Fridays now.\n")  # the whole file
+        self.assertEqual((ws / "state.md").read_text(), "# State\n- Kiln on Fridays now.\n")
+        day = f"history/{DAY.isoformat()}.md"
+        self.assertFalse(self.call(t, "open_notes", file=day)["exists"])
+        self.call(t, "save_notes", file=day, text="Glaze bench cleared; tube patch moved to tomorrow.\n")
+        self.assertEqual(self.call(t, "open_notes", file=day),
+                         {"file": day, "exists": True, "text": "Glaze bench cleared; tube patch moved to tomorrow.\n"})
+        self.assertEqual(sorted(p.name for p in (ws / "history").iterdir()), [f"{DAY.isoformat()}.md"])  # no temps
+        self.assertEqual((t.writes, t.journal.entries()), (0, []))  # Gemini's own words: not the person's data
+
+    def test_files_and_folder_are_private(self):
+        t = self.tools()
+        ws = agent_dir()
+        os.chmod(ws / "history", 0o755)
+        old = os.umask(0o022)
+        try:
+            self.call(t, "save_notes", file="state.md", text="Spoke wrench is back.\n")
+            self.call(t, "save_notes", file="history/2031-04-02.md", text="Quiet day.\n")
+        finally:
+            os.umask(old)
+        self.assertEqual(stat.S_IMODE((ws / "state.md").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((ws / "history").stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((ws / "history" / "2031-04-02.md").stat().st_mode), 0o600)
+
+    def test_a_missing_history_folder_is_made(self):
+        t = self.tools()
+        ws = agent_dir()
+        (ws / "history").rmdir()
+        self.call(t, "save_notes", file="history/2031-04-03.md", text="Opened the workshop.\n")
+        self.assertEqual((ws / "history" / "2031-04-03.md").read_text(), "Opened the workshop.\n")
+        self.assertEqual(stat.S_IMODE((ws / "history").stat().st_mode), 0o700)
+
+    def test_nothing_but_the_notes_can_be_read_or_written(self):
+        t = self.tools()
+        ws = agent_dir()
+        (ws / "journal.jsonl").write_text("{}\n")
+        outside = Path(temp_dir("thirties_agent_outside_")) / "secret.md"
+        outside.write_text("not Gemini's\n")
+        for name in ("kiln.md", "STATE.md", "state.md ", "./state.md", "../state.md", "history/../state.md",
+                     "history/../../state.md", str(ws / "state.md"), "/var/elsewhere.md", str(outside), "undo.jsonl",
+                     "bin/tools_server.py", f"{AGY_DIR}/mcp_config.json", "history/2031-02-30.md",
+                     "history/31-04-02.md", "history/2031-04-02.txt", "history/2031-04-02.md/x",
+                     "history/sub/2031-04-02.md", "history\\2031-04-02.md", "history/２０３１-04-02.md", "", 7, None):
+            with self.subTest(name=name):
+                self.assertIn("error", self.call(t, "open_notes", file=name))
+                self.assertIn("error", self.call(t, "save_notes", file=name, text="overwritten"))
+        self.assertEqual(outside.read_text(), "not Gemini's\n")
+        self.assertEqual((ws / "journal.jsonl").read_text(), "{}\n")
+        self.assertFalse((ws / "state.md").exists())
+        self.assertIn("error", self.call(t, "save_notes", file="state.md", text=["not", "text"]))
+        self.assertIn("error", self.call(t, "save_notes", file="state.md"))  # no text: bad arguments
+        self.assertFalse((ws / "state.md").exists())
+
+    def test_a_link_out_is_refused(self):
+        t = self.tools()
+        ws = agent_dir()
+        elsewhere = Path(temp_dir("thirties_agent_outside_"))
+        (elsewhere / "secret.md").write_text("not Gemini's\n")
+        (ws / "state.md").symlink_to(elsewhere / "secret.md")
+        self.assertIn("link", self.call(t, "open_notes", file="state.md")["error"])
+        self.assertIn("link", self.call(t, "save_notes", file="state.md", text="overwritten")["error"])
+        self.assertTrue((ws / "state.md").is_symlink())
+        (ws / "history").rmdir()
+        (ws / "history").symlink_to(elsewhere, target_is_directory=True)
+        (elsewhere / "2031-04-02.md").write_text("not Gemini's either\n")
+        self.assertIn("link", self.call(t, "open_notes", file="history/2031-04-02.md")["error"])
+        self.assertIn("link", self.call(t, "save_notes", file="history/2031-04-04.md", text="x")["error"])
+        self.assertEqual(sorted(p.name for p in elsewhere.iterdir()), ["2031-04-02.md", "secret.md"])
+        self.assertEqual((elsewhere / "secret.md").read_text(), "not Gemini's\n")
+
+    def test_a_folder_in_a_notes_place_is_not_a_note(self):
+        t = self.tools()
+        (agent_dir() / "state.md").mkdir()
+        self.assertIn("error", self.call(t, "open_notes", file="state.md"))
+        self.assertIn("error", self.call(t, "save_notes", file="state.md", text="x"))
+        self.assertEqual([p.name for p in agent_dir().iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_without_a_notes_folder_the_tools_say_so(self):
+        from thirties_core.joplin_writeback import JoplinWriter
+        t = AgentTools(self.sched, self.joplin, lambda: JoplinWriter(self.sched.config, self.sched.state_db, self.api),
+                       Journal(route.journal_path(agent_dir())), day=lambda: DAY)
+        self.assertIn("error", self.call(t, "open_notes", file="state.md"))
+
+    def test_the_app_gives_gemini_its_workspace_for_notes(self):
+        self.assertEqual(route.tools_for(self.manager(), agent_dir()).notes_dir, agent_dir())
+
+    def test_notes_go_through_the_socket_and_the_server(self):
+        t = self.tools()
+        ws = agent_dir()
+        prepare_workspace(ws)
+        sock = ws / "tools.sock"
+        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                 "params": {"name": "save_notes", "arguments": {"file": "state.md", "text": "Likes a short list.\n"}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                 "params": {"name": "open_notes", "arguments": {"file": "state.md"}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                 "params": {"name": "open_notes", "arguments": {"file": "../journal.jsonl"}}}]
+        with ToolBridge(sock, t.call):
+            res = subprocess.run(["python3", "-I", str(ws / "bin" / "tools_server.py"), str(sock)],
+                                 input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True,
+                                 text=True, timeout=60, cwd=ws)
+        out = {o["id"]: o["result"] for o in map(json.loads, res.stdout.splitlines())}
+        self.assertFalse(out[2]["isError"])
+        self.assertEqual(json.loads(out[3]["content"][0]["text"])["text"], "Likes a short list.\n")
+        self.assertTrue(out[4]["isError"])
+
+
+# --- the state database, read only (query_state, describe_state) ---
+
+class TestStateQueries(AgentModeCase):
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.sched.state_db.upsert_span(EventSpan("sq1", "Trim the drive belt", at("10:20"), at("10:50"),
+                                                  SpanCategory.TASK, notes="spare belt in the blue bin"))
+
+    def spans(self) -> list:
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.sched.state_db.db_path)) as conn:
+            return conn.execute("SELECT * FROM spans ORDER BY id").fetchall()
+
+    def test_one_select_comes_back_as_columns_and_rows(self):
+        t = self.tools()
+        out = self.call(t, "query_state", sql="SELECT id, data, deleted, start_utc FROM spans WHERE id = 'sq1'")
+        self.assertEqual(out["columns"], ["id", "data", "deleted", "start_utc"])
+        self.assertEqual(len(out["rows"]), 1)
+        row = out["rows"][0]
+        self.assertEqual((row[0], row[2]), ("sq1", 0))
+        self.assertTrue(row[3].startswith(DAY.isoformat()))
+        data = json.loads(row[1])  # JSON text comes back as JSON text
+        self.assertEqual((data["title"], data["notes"]), ("Trim the drive belt", "spare belt in the blue bin"))
+        self.assertNotIn("more_rows", out)
+        out = self.call(t, "query_state", sql="WITH mine AS (SELECT id FROM spans WHERE deleted = 0) "
+                                              "SELECT count(*) AS n FROM mine")
+        self.assertEqual(out, {"columns": ["n"], "rows": [[1]]})
+        out = self.call(t, "query_state", sql="SELECT json_extract(data, '$.title') AS title FROM spans")
+        self.assertEqual(out["rows"], [["Trim the drive belt"]])  # sqlite's JSON functions on a JSON column
+        self.assertEqual((t.writes, t.journal.entries()), (0, []))  # a read: no refresh, nothing journaled
+
+    def test_anything_but_a_select_is_refused_by_sqlite_and_nothing_changes(self):
+        t = self.tools()
+        before = self.spans()
+        elsewhere = Path(temp_dir("thirties_agent_outside_")) / "copy.sqlite"
+        for sql in ("DELETE FROM spans",
+                    "UPDATE spans SET deleted = 1",
+                    "INSERT INTO sync_meta (key, value) VALUES ('kiln', 'lit')",
+                    "WITH gone AS (SELECT id FROM spans) DELETE FROM spans WHERE id IN (SELECT id FROM gone)",
+                    "DROP TABLE spans",
+                    "CREATE TEMP TABLE scratch (x)",
+                    "PRAGMA query_only = OFF",
+                    "PRAGMA table_info(spans)",
+                    f"ATTACH DATABASE '{elsewhere}' AS other",
+                    f"VACUUM INTO '{elsewhere}'",
+                    "SELECT 1; DELETE FROM spans",
+                    "SELECT id FROM spans; SELECT 2",
+                    "BEGIN IMMEDIATE",
+                    "   ",
+                    "-- only a comment",
+                    "SELECT * FROM no_such_table"):
+            with self.subTest(sql=sql):
+                out = self.call(t, "query_state", sql=sql)
+                self.assertIn("error", out)
+        self.assertIn("error", self.call(t, "query_state", sql=["SELECT 1"]))
+        self.assertIn("error", self.call(t, "query_state"))  # no sql: bad arguments
+        self.assertEqual(self.spans(), before)
+        self.assertFalse(elsewhere.exists())
+        self.assertEqual(t.writes, 0)
+        refused = self.call(t, "query_state", sql="DELETE FROM spans")["error"]
+        self.assertIn("one SELECT", refused)  # says what it takes
+
+    def test_the_devices_own_settings_stay_out_of_reach(self):
+        self.sched.state_db.set_setting("secret:telegram.bot_token", json.dumps("bot-token-kiln-7741"))
+        t = self.tools()
+        for sql in ("SELECT * FROM local_settings",
+                    "SELECT value FROM main.local_settings WHERE key LIKE 'secret:%'",
+                    "SELECT (SELECT group_concat(value) FROM local_settings) AS v",
+                    "WITH s AS (SELECT * FROM local_settings) SELECT * FROM s",
+                    "SELECT count(*) FROM local_settings",
+                    "SELECT hex(data) FROM sqlite_dbpage",  # the raw file, where present: not open either
+                    "SELECT name, payload FROM dbstat"):
+            with self.subTest(sql=sql):
+                text = t.call("query_state", {"sql": sql})
+                self.assertIn("error", json.loads(text))  # refused, or no such table in this sqlite
+                self.assertNotIn("bot-token-kiln-7741", text)
+                self.assertNotIn("bot-token-kiln-7741".encode().hex().upper(), text)
+        self.assertIn("isn't open", self.call(t, "query_state", sql="SELECT * FROM local_settings")["error"])
+        tables = [x["table"] for x in self.call(t, "describe_state")["tables"]]
+        self.assertNotIn("local_settings", tables)
+        self.assertIsNotNone(Settings(self.sched.state_db).get("telegram.bot_token"))  # still there for the app
+
+    def test_rows_and_cells_are_capped(self):
+        from thirties_core.agent_mode.tools import QUERY_CELL, QUERY_ROWS
+        t = self.tools()
+        out = self.call(t, "query_state", sql="WITH RECURSIVE k(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM k "
+                                              "WHERE x < 250) SELECT x FROM k")
+        self.assertEqual(len(out["rows"]), QUERY_ROWS)
+        self.assertEqual(out["rows"][-1], [QUERY_ROWS])
+        self.assertIn("narrow the query", out["more_rows"])
+        out = self.call(t, "query_state", sql="SELECT replace(hex(zeroblob(2500)), '00', 'ab') AS long, "
+                                              "zeroblob(40) AS raw")
+        long, raw = out["rows"][0]
+        self.assertTrue(long.startswith("ab" * (QUERY_CELL // 2)))
+        self.assertIn("shortened from 5000", long)
+        self.assertLess(len(long), QUERY_CELL + 50)
+        self.assertEqual(raw, "<40 bytes>")
+
+    def test_a_query_that_runs_on_is_stopped(self):
+        with patch("thirties_core.agent_mode.tools.QUERY_SECONDS", 0.2):
+            out = self.call(self.tools(), "query_state",
+                            sql="WITH RECURSIVE k(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM k) "
+                                "SELECT count(*) FROM k")
+        self.assertIn("stopped", out["error"])
+
+    def test_describe_state_lists_the_tables_and_columns(self):
+        out = self.call(self.tools(), "describe_state")
+        tables = {x["table"]: x["columns"] for x in out["tables"]}
+        self.assertIn("id TEXT", tables["spans"])
+        self.assertIn("data TEXT", tables["spans"])
+        self.assertIn("put_offs", tables)
+        self.assertIn("JSON", out["note"])
+
+    def test_without_a_database_it_says_so(self):
+        t = AgentTools(None, self.joplin, lambda: None, Journal(route.journal_path(agent_dir())), day=lambda: DAY)
+        self.assertIn("aren't available", self.call(t, "query_state", sql="SELECT 1")["error"])  # no records: closed
+        self.assertIn("isn't available", self.call(t, "describe_state")["error"])
+
+    def test_with_no_role_records_no_list_is_handed_over(self):
+        t = AgentTools(None, self.joplin, lambda: None, Journal(route.journal_path(agent_dir())), day=lambda: DAY)
+        out = self.call(t, "read_lists")  # which notes are off limits is unknown: none at all, never all of them
+        self.assertIn("aren't available", out["error"])
+        self.assertNotIn("notes", out)
+
+    def test_it_goes_through_the_socket_and_the_server(self):
+        t = self.tools()
+        ws = agent_dir()
+        prepare_workspace(ws)
+        sock = ws / "tools.sock"
+        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "query_state", "arguments": {"sql": "SELECT id FROM spans"}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                 "params": {"name": "query_state", "arguments": {"sql": "DELETE FROM spans"}}}]
+        with ToolBridge(sock, t.call):
+            res = subprocess.run(["python3", "-I", str(ws / "bin" / "tools_server.py"), str(sock)],
+                                 input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True,
+                                 text=True, timeout=60, cwd=ws)
+        out = {o["id"]: o["result"] for o in map(json.loads, res.stdout.splitlines())}
+        self.assertFalse(out[1]["isError"])
+        self.assertEqual(json.loads(out[1]["content"][0]["text"])["rows"], [["sq1"]])
+        self.assertTrue(out[2]["isError"])
+        self.assertEqual([r[0] for r in self.spans()], ["sq1"])
+
+
 # --- the bridge and the MCP server ---
 
 class TestTheJournalStaysOutOfReach(AgentModeCase):
@@ -604,9 +1004,11 @@ class TestBridgeAndServer(AgentModeCase):
         names = [t["name"] for t in tools_server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
                                                        "/x")["result"]["tools"]]
         self.assertEqual(names, ["read_lists", "add_line", "tick_line", "untick_line", "edit_line", "remove_line",
-                                 "read_calendar", "read_plan", "set_plan", "now"])
-        from thirties_core.agent_mode.tools import READ_TOOLS, WRITE_TOOLS
-        self.assertEqual(set(names), set(READ_TOOLS + WRITE_TOOLS))
+                                 "read_calendar", "read_plan", "set_plan", "now", "open_notes", "save_notes",
+                                 "describe_state", "query_state"])
+        from thirties_core.agent_mode.tools import DATA_TOOLS, NOTES_TOOLS, OWN_TOOLS, READ_TOOLS, WRITE_TOOLS
+        self.assertEqual(set(names), set(READ_TOOLS + WRITE_TOOLS + NOTES_TOOLS + DATA_TOOLS))
+        self.assertEqual(set(names), set(OWN_TOOLS))
         unknown = tools_server.handle({"jsonrpc": "2.0", "id": 3, "method": "resources/list"}, "/x")
         self.assertEqual(unknown["error"]["code"], -32601)
 
@@ -709,6 +1111,138 @@ class TestTheUserWrote(AgentTurnCase):
         self.assertTrue(count.paused())
         self.say("wedging clay now", "10:45")
         self.assertEqual(count.count(), 0)  # the user wrote: the check-ins aren't paused any more
+
+
+class TestTheRegularTools(AgentTurnCase):
+    """The regular assistant's own tools, through its own dispatcher, for Gemini."""
+
+    def plan(self):
+        return ("set_plan", {"items": [{"title": "Wedge the stoneware", "start": "9:15 AM", "length": 35},
+                                       {"title": "Patch the demo tube", "start": "1:45 PM", "length": 50}]})
+
+    def span(self, title):
+        return next(s for s in self.sched.build_day_plan(DAY)[0].spans if s.title == title)
+
+    def test_the_server_lists_them_from_the_regular_specs(self):
+        from thirties_core.agent_mode.tools import (OWN_TOOLS, REGULAR_SKIPPED, REGULAR_TOOLS, REGULAR_TOOLS_FILE,
+                                                    regular_tool_schemas)
+        from thirties_core.brains.frontier import TOOL_SPECS
+        schemas = regular_tool_schemas()
+        self.assertEqual([s["name"] for s in schemas], list(REGULAR_TOOLS))
+        specs = {s["name"]: s for s in TOOL_SPECS}
+        # every one of the regular assistant's tools, in its order, but for a name Gemini has a tool of its own for
+        self.assertEqual(list(REGULAR_TOOLS), [s["name"] for s in TOOL_SPECS if s["name"] not in OWN_TOOLS])
+        self.assertEqual(len(REGULAR_TOOLS) + len(REGULAR_SKIPPED), len(TOOL_SPECS))
+        self.assertGreater(len(REGULAR_TOOLS), 100)
+        for s in schemas:
+            self.assertEqual(s["description"], specs[s["name"]]["description"])  # the regular tool's own words
+            self.assertEqual(sorted(s["inputSchema"]["properties"]), sorted(specs[s["name"]]["parameters"]))
+        prepare_workspace(agent_dir())
+        written = json.loads((agent_dir() / "bin" / REGULAR_TOOLS_FILE).read_text())
+        self.assertEqual(written, schemas)
+        ask = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
+        out = subprocess.run(["python3", "-I", str(agent_dir() / "bin" / "tools_server.py"), "/nonexistent.sock"],
+                             input=ask, capture_output=True, text=True, timeout=30).stdout  # as agy runs it
+        listed = [x["name"] for x in json.loads(out)["result"]["tools"]]
+        self.assertEqual(listed, [t["name"] for t in tools_server.TOOLS] + list(REGULAR_TOOLS))
+        self.assertEqual(len(listed), len(set(listed)))  # one tool per name
+        self.assertEqual(len(listed), len(OWN_TOOLS) + len(REGULAR_TOOLS))
+
+    def test_what_counts_as_a_change_is_the_regular_codes_own_read_only_list(self):
+        from thirties_core.agent_mode.tools import REGULAR_TOOLS, REGULAR_WRITE
+        from thirties_core.plan_tools import READ_ONLY_TOOLS
+        self.assertEqual(set(REGULAR_WRITE), set(REGULAR_TOOLS) - set(READ_ONLY_TOOLS))
+        for name in ("show_schedule", "show_period", "rollover_proposal", "list_schedule", "search_history"):
+            self.assertNotIn(name, REGULAR_WRITE)
+        for name in ("log_outcome", "reopen_item", "update_event", "remove_event", "add_event", "add_task"):
+            self.assertIn(name, REGULAR_WRITE)
+        asked = []
+        t = AgentTools(self.sched, self.joplin, lambda: None, Journal(route.journal_path(agent_dir())),
+                       day=lambda: DAY, regular=lambda name, args: asked.append(name) or "ok")
+        t.call("list_schedule", {})
+        self.assertEqual(t.writes, 0)  # a read: the views aren't refreshed for it
+        t.call("add_event", {"title": "Sand the shelf brackets", "start": "4:20 PM", "duration": "40 minutes"})
+        self.assertEqual(t.writes, 1)
+        self.assertEqual(asked, ["list_schedule", "add_event"])
+
+    def test_a_regular_tool_named_like_one_of_geminis_own_is_left_out(self):
+        from thirties_core.agent_mode.tools import regular_split, regular_tool_schemas
+        specs = [{"name": "read_plan", "description": "The regular reading.", "parameters": {}, "required": []},
+                 {"name": "show_period", "description": "A stretch of days.", "parameters": {}, "required": []},
+                 {"name": "add_line", "description": "The regular adding.", "parameters": {}, "required": []},
+                 {"name": "log_outcome", "description": "What happened.", "parameters": {"event": "Which."},
+                  "required": ["event"]}]
+        self.assertEqual(regular_split(specs), (("show_period", "log_outcome"), ("read_plan", "add_line")))
+        self.assertEqual([s["name"] for s in regular_tool_schemas(specs)], ["show_period", "log_outcome"])
+        asked = []
+        t = AgentTools(self.sched, self.joplin, lambda: None, Journal(route.journal_path(agent_dir())),
+                       day=lambda: DAY, regular=lambda name, args: asked.append(name) or "the regular one")
+        with patch("thirties_core.agent_mode.tools.REGULAR_TOOLS", ("read_plan", "show_period")):
+            out = json.loads(t.call("read_plan", {}))
+        self.assertIn("items", out)  # Gemini's own read_plan answered
+        self.assertEqual(asked, [])
+        # the server keeps its own tool too, should the app's file ever name one of them
+        bin_dir = agent_dir() / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        (bin_dir / "regular_tools.json").write_text(json.dumps([
+            {"name": "read_plan", "description": "The regular reading.", "inputSchema": {"type": "object"}},
+            {"name": "show_period", "description": "A stretch of days.", "inputSchema": {"type": "object"}},
+            {"name": "show_period", "description": "Again.", "inputSchema": {"type": "object"}},
+            {"name": "log_outcome", "description": "What happened.", "inputSchema": {"type": "object"}}]))
+        with patch.object(tools_server, "__file__", str(bin_dir / "tools_server.py")):
+            extra = tools_server.extra_tools()
+        self.assertEqual([(x["name"], x["description"]) for x in extra],
+                         [("show_period", "A stretch of days."), ("log_outcome", "What happened.")])
+
+    def test_a_tool_beyond_the_first_few_runs_through_the_regular_dispatcher(self):
+        self.say("morning, I'm up", "08:45", self.plan())
+        self.say("sanding later", "10:45", ("add_event", {"title": "Sand the shelf brackets", "start": "6:30 PM",
+                                                          "duration": "40 minutes"}))
+        self.assertIn("result", self.results[-1])
+        sanding = self.span("Sand the shelf brackets")
+        self.assertEqual((sanding.start_dt, sanding.end_dt), (at("18:30"), at("19:10")))
+
+    def test_a_done_is_recorded_and_the_item_stays_on_the_plan(self):
+        self.say("morning, I'm up", "08:45", self.plan())
+        self.say("wedged it", "10:45", ("log_outcome", {"event": "Wedge the stoneware", "status": "done"}))
+        self.assertEqual(self.span("Wedge the stoneware").status, SpanStatus.DONE)  # marked, not taken off
+        self.assertIn("result", self.results[-1])
+        self.say("not yet, actually", "11:15", ("reopen_item", {"item": "Wedge the stoneware"}))
+        self.assertEqual(self.span("Wedge the stoneware").status, SpanStatus.PLANNED)
+
+    def test_one_item_moves_without_replacing_the_plan(self):
+        self.say("morning, I'm up", "08:45", self.plan())
+        self.say("tube later", "10:45", ("update_event", {"event": "Patch the demo tube", "start": "3:30 PM"}))
+        self.assertEqual(self.span("Patch the demo tube").start_dt, at("15:30"))
+        self.assertEqual(self.span("Wedge the stoneware").start_dt, at("09:15"))  # the rest as it was
+
+    def test_the_apps_view_goes_under_the_reply_once(self):
+        self.say("morning, I'm up", "08:45", self.plan())
+        out = self.say("what's on?", "10:45", ("show_schedule", {}), reply="Here's where things stand.")
+        self.assertTrue(out.startswith("Here's where things stand."))
+        self.assertIn("Patch the demo tube", out)  # the view, placed by the app
+        self.assertEqual(self.say("thanks", "11:15", reply="Any time."), "Any time.")  # not again
+
+    def test_a_view_drawn_before_a_change_is_drawn_again(self):
+        self.say("morning, I'm up", "08:45", self.plan())
+        out = self.say("wedged it, what's left?", "10:45", ("show_schedule", {}),
+                       ("log_outcome", {"event": "Wedge the stoneware", "status": "done"}), reply="Marked.")
+        self.assertIn("Patch the demo tube", out)  # the view under the reply is the day after the change
+        self.assertNotIn("Not marked yet:\nWedge the stoneware", out)
+
+    def test_no_user_message_is_set_while_a_regular_tool_runs(self):
+        seen = []
+        m = self.svc.manager()
+        real = m.tools.execute
+
+        def spy(name, args):
+            seen.append(m.tools.user_message)
+            return real(name, args)
+        m.tools.user_message = "kept"
+        with patch.object(m.tools, "execute", spy):
+            route.run_regular(m, "show_period", {})
+        self.assertEqual(seen, [None])  # Gemini's reading decides, not a word check
+        self.assertEqual(m.tools.user_message, "kept")
 
 
 class TestTheMorningAfterAnAgentBuild(AgentTurnCase):
@@ -974,6 +1508,48 @@ class TestPrivacyShield(AgentModeCase):
         first = self.api.notes["n_ear"]["body"].split("\n")[0]
         self.assertEqual(first, "- [ ] Book the hearing check for Thursday (ask about the ringing and bring the old "
                                 "referral letter)")
+
+    QUOTED_LINE = 'Foam plugs for the planer, the "soft" ones from the second drawer'
+
+    def test_a_private_line_read_from_the_apps_data_comes_back_as_its_placeholder(self):
+        import sqlite3
+        from contextlib import closing
+        from thirties_core.privacy import PRIVATE_BODY
+        self.api.notes["n_ear"]["body"] += self.QUOTED_LINE + "\n"
+        t = self.tools()
+        self.call(t, "read_lists")  # the shield learns the private lines, as from every read of the lists
+        db = self.sched.state_db
+        db.upsert_span(EventSpan("ear1", self.PRIVATE_LINE, at("13:10"), at("13:35"), SpanCategory.ACTIVITY,
+                                 notes=self.QUOTED_LINE))
+        db.upsert_span(EventSpan("ear2", self.HIDDEN, at("16:40"), at("17:05"), SpanCategory.TASK))
+        with closing(sqlite3.connect(db.db_path)) as conn:
+            stored = conn.execute("SELECT data FROM spans WHERE id = 'ear1'").fetchone()[0]
+        self.assertIn('the \\"soft\\" ones', stored)  # stored as JSON: escaped, so not the line as written
+        text = t.call("query_state", {"sql": "SELECT id, data FROM spans WHERE id LIKE 'ear%' ORDER BY id"})
+        rows = json.loads(text)["rows"]
+        self.assertEqual([r[0] for r in rows], ["ear1", "ear2"])
+        first, second = json.loads(rows[0][1]), json.loads(rows[1][1])
+        self.assertEqual((first["title"], first["notes"]), (PRIVATE_BODY, PRIVATE_BODY))
+        self.assertEqual(second["title"], "Book the hearing check with the audiologist")  # its short title only
+        for private in (self.PRIVATE_LINE, "soft", "Foam plugs", "referral letter"):
+            self.assertNotIn(private, text)
+        # a long cell is shielded before it's cut, so a cut never leaves part of a private line in view
+        db.set_sync_meta("bench_note", "x" * 1990 + " " + self.PRIVATE_LINE)
+        text = t.call("query_state", {"sql": "SELECT value FROM sync_meta WHERE key = 'bench_note'"})
+        self.assertNotIn("Ear prot", text)
+        self.assertIn("[private", text)
+        # and the shield's own record of the private lines isn't open to a query at all
+        text = t.call("query_state", {"sql": "SELECT value FROM local_settings"})
+        self.assertIn("error", json.loads(text))
+        self.assertNotIn("Ear protection", text)
+
+    def test_geminis_notes_are_kept_as_it_wrote_them(self):
+        from thirties_core.privacy import SHIELD
+        t = self.tools()
+        shown = SHIELD.redact(self.CARD)
+        self.call(t, "save_notes", file="state.md", text=f"Glaze order paid with {shown}.\n")
+        self.assertEqual((agent_dir() / "state.md").read_text(), f"Glaze order paid with {shown}.\n")  # not restored
+        self.assertEqual(self.call(t, "open_notes", file="state.md")["text"], f"Glaze order paid with {shown}.\n")
 
     def test_the_users_message_is_shielded_and_the_reply_restored(self):
         from thirties_core.privacy import SHIELD

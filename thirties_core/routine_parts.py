@@ -126,6 +126,23 @@ def _on_plan(pt: Any, plan: Any, keys: Set[str]) -> List[EventSpan]:
             and s.status == SpanStatus.PLANNED and step_key(pt._title(s)) in keys]
 
 
+def step_ids(pt: Any, plan: Any = None) -> Set[str]:
+    """The ids of the routines' steps still to do on the plan. put_routine stores a step as an ordinary item (a
+    task linked to its line in the routine note, or a plain activity for a step the note has no line for), so a
+    step is known by that line, or by being one of the routine's steps (``members``: its note's lines, its usual
+    placement, and what was put on with it that day)."""
+    plan = plan or pt.day_plan
+    a = getattr(pt, "assistant", None)
+    if a is None or getattr(a, "_db", None) is None:
+        return set()
+    lines = {t.id for t in a.s.tasks if t.list_role == "routine"}
+    out = {s.id for s in plan.spans if s.task_id and s.task_id in lines and not s.is_envelope
+           and s.source != "calendar" and s.status == SpanStatus.PLANNED}
+    for note in a._routines():
+        out |= {s.id for s in _on_plan(pt, plan, members(a, note, plan.target_date))}
+    return out
+
+
 def mates(pt: Any, span: EventSpan, plan: Any = None) -> List[EventSpan]:
     """The other steps of the part this step is in, still to do on the plan: the ones put with it, and the ones in
     its thirty. Empty for something that isn't a routine step."""

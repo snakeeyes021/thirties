@@ -1223,12 +1223,16 @@ class AssistantTools(KindTools):
     # --- changing the backlog in Joplin (only when the user asked or agreed) ---
 
     def _joplin_notes(self) -> List[Dict[str, Any]]:
-        """The Joplin notes Thirties reads, with their bodies (empty if Joplin isn't connected)."""
+        """The Joplin notes Thirties reads, with their bodies (empty if Joplin isn't connected). While a tool runs
+        for Agent mode's model (agent_mode/route.run_regular sets hidden_notes), the notes the person set to be
+        ignored are left out."""
         try:
             notes = self.s.joplin.fetch_active_notes() if self.s.joplin is not None else []
         except Exception:
             return []
-        return notes if isinstance(notes, list) else []
+        notes = notes if isinstance(notes, list) else []
+        hidden = getattr(self, "hidden_notes", None)
+        return [n for n in notes if n.get("id") not in hidden] if hidden is not None else notes
 
     def _notes(self) -> Dict[str, str]:
         """Note titles by id (horizons.py; add_task now goes through placement_lists.Placement)."""

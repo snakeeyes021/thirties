@@ -15,18 +15,34 @@ call does; what it sends back has the shield's placeholders turned back into the
 
 Notes are addressed by id or exact title, lines by their 1-based number in ``read_lists``; a write may also give
 the line's current text (``expect``), and then refuses when the line no longer says that.
+
+Every tool of the regular assistant (brains.frontier TOOL_SPECS) is Gemini's too, run through the regular assistant's
+own dispatcher; where one has the same name as a tool of Gemini's own, Gemini's own is kept.
+
+``query_state`` reads the app's state database with one SELECT, on a read-only connection where sqlite itself
+refuses anything else; ``describe_state`` lists its tables and columns. Their rows go through the shield like
+everything else, cell by cell, before a long cell is cut, and a note set to be ignored never shows in them.
+
+Gemini's own notes (state.md and history/<YYYY-MM-DD>.md in its workspace) are read and written with
+``open_notes`` and ``save_notes``, the only files it can reach: those two names and nothing else, never through a link.
+They are Gemini's own words, not the person's data: not journaled, not counted as a write.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import sqlite3
+import stat
+import tempfile
 import threading
+import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -263,16 +279,332 @@ def restored(value: Any) -> Any:
 
 READ_TOOLS = ("read_lists", "read_calendar", "read_plan", "now")
 WRITE_TOOLS = ("add_line", "tick_line", "untick_line", "edit_line", "remove_line", "set_plan")
+# Notes written by Gemini for itself, never journaled or counted as a write, and left out of the privacy shield
+# both ways (Gemini only ever saw shielded text, so its notes hold nothing else)
+NOTES_TOOLS = ("open_notes", "save_notes")
+DATA_TOOLS = ("describe_state", "query_state")  # the state database, read only
+OWN_TOOLS = READ_TOOLS + WRITE_TOOLS + NOTES_TOOLS + DATA_TOOLS  # the tool server's own list (tools_server.TOOLS)
+
+
+def regular_split(specs: List[Dict[str, Any]]) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """(the regular tools Gemini gets, the ones left out): every tool in ``specs``, in their order, except one with
+    the name of a tool of Gemini's own, which keeps its own (one name, one tool)."""
+    names = [str(s.get("name") or "") for s in specs if s.get("name")]
+    kept = tuple(n for n in dict.fromkeys(names) if n not in OWN_TOOLS)
+    return kept, tuple(n for n in dict.fromkeys(names) if n in OWN_TOOLS)
+
+
+def _regular_specs() -> List[Dict[str, Any]]:
+    from thirties_core.brains.frontier import TOOL_SPECS
+    return list(TOOL_SPECS)
+
+
+def _regular_read_only() -> frozenset:
+    from thirties_core.plan_tools import READ_ONLY_TOOLS
+    return frozenset(READ_ONLY_TOOLS)
+
+
+# The regular assistant's own tools, run through its own dispatcher (route.run_regular), with its own descriptions:
+# all of them, as the regular assistant has them
+REGULAR_TOOLS, REGULAR_SKIPPED = regular_split(_regular_specs())
+# the ones that change something: all but those the regular code itself counts as read-only (plan_tools)
+REGULAR_WRITE = tuple(n for n in REGULAR_TOOLS if n not in _regular_read_only())
+REGULAR_TOOLS_FILE = "regular_tools.json"  # beside the tool server, which can't import the app
+
+
+def regular_tool_schemas(specs: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """The regular tools as the tool server lists them: each one's own description and parameters (brains.frontier
+    TOOL_SPECS, or ``specs``), every parameter a string, as the regular assistant passes them."""
+    specs = _regular_specs() if specs is None else specs
+    kept, _ = regular_split(specs)
+    out, seen = [], set()
+    for spec in specs:
+        name = spec.get("name")
+        if name not in kept or name in seen:
+            continue
+        seen.add(name)
+        props = {k: {"type": "string", "description": str(v)} for k, v in (spec.get("parameters") or {}).items()}
+        schema = {"type": "object", "properties": props}
+        if spec.get("required"):
+            schema["required"] = list(spec["required"])
+        out.append({"name": name, "description": spec.get("description", ""), "inputSchema": schema})
+    return out
+
+
+# --- Gemini's notes ---
+
+STATE_NOTE = "state.md"
+_HISTORY_NOTE_RE = re.compile(r"history/([0-9]{4}-[0-9]{2}-[0-9]{2})\.md")
+NOTES_ONLY = "Only two kinds of note exist here: state.md and history/YYYY-MM-DD.md."
+
+
+def notes_path(folder: Path, file: Any) -> Path:
+    """A note's place in the model's folder: "state.md" or "history/YYYY-MM-DD.md" (a real date), and
+    nothing else. A link in the way (in place of the note or of history/) is refused, wherever it points."""
+    name = file if isinstance(file, str) else ""
+    day = _HISTORY_NOTE_RE.fullmatch(name)
+    if name != STATE_NOTE and day is None:
+        raise ToolError(NOTES_ONLY)
+    if day is not None:
+        try:
+            date.fromisoformat(day.group(1))
+        except ValueError:
+            raise ToolError(f"{day.group(1)} isn't a date. {NOTES_ONLY}") from None
+    root = Path(os.path.realpath(folder))
+    path = root / name
+    for part in (path.parent, path):
+        if part != root and os.path.islink(part):
+            raise ToolError(f"{name} can't be used: it's a link.")
+    return path
+
+
+def read_note(folder: Path, file: Any) -> Dict[str, Any]:
+    path = notes_path(folder, file)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {"file": file, "exists": False, "text": "", "note": "No such note yet."}
+    except OSError as e:
+        raise ToolError(f"{file} couldn't be read ({e.strerror}).") from None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ToolError(f"{file} isn't a note.")
+    with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+        return {"file": file, "exists": True, "text": f.read()}
+
+
+def write_note(folder: Path, file: Any, text: Any) -> Dict[str, Any]:
+    """The whole note replaced by ``text``, atomically (a new 0600 file moved into place); history/ made 0700."""
+    if not isinstance(text, str):
+        raise ToolError("text is the note's whole new text.")
+    path = notes_path(folder, file)
+    if path.parent != Path(os.path.realpath(folder)):
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        if os.path.islink(path.parent) or not path.parent.is_dir():
+            raise ToolError(f"{file} can't be written here.")
+        os.chmod(path.parent, 0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".tmp")  # mkstemp makes it 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError as e:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise ToolError(f"{file} couldn't be written ({e.strerror}).") from None
+    return {"file": file, "written": True, "characters": len(text)}
+
+
+# --- the state database, read only (query_state, describe_state) ---
+
+QUERY_ROWS = 200  # rows back at most: a narrower query (WHERE, LIMIT) shows the rest
+QUERY_CELL = 2000  # characters of one cell at most
+QUERY_SECONDS = 5.0  # a query running longer is stopped (the bridge waits on it)
+QUERY_VALUE_BYTES = 8_000_000  # sqlite's own cap on one value, so a made-up giant value can't fill the memory
+# Never read by these tools: this device's own settings, where a password kept off the keyring falls back to
+# (settings.py "secret:" keys) and where the shield keeps its list of private lines (backlog.PRIVATE_KEY)
+# Closed to query_state: the device's own settings, and the tables that keep old copies of list text by no note id
+# (the write queue's operations, item facts, the plan's change log), which a filter by note couldn't clean
+HIDDEN_TABLES = frozenset({"local_settings", "joplin_outbox", "item_facts", "plan_changes"})
+# What a query may read besides the app's own tables: the schema, and sqlite's JSON helpers for the JSON columns.
+# Nothing else, so none of sqlite's built-in views of the raw file (sqlite_dbpage) reads round the hidden tables.
+SQLITE_READABLE = frozenset({"sqlite_master", "sqlite_schema", "sqlite_temp_master", "json_each", "json_tree"})
+_ALLOWED_ACTIONS = frozenset({sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
+                              sqlite3.SQLITE_RECURSIVE})
+NO_RECORDS = "The app's own records can't be read right now, so the lists and its data aren't available."
+ONE_SELECT = "query_state runs one SELECT (or WITH ... SELECT) and nothing else."
+
+
+def _readonly_connection(db_path: Any, ignored: Iterable[str] = ()) -> Tuple[sqlite3.Connection, frozenset]:
+    """The state database opened read-only (sqlite's own mode=ro, and query_only on top), with the rows of the
+    notes set to be ignored taken out first (_leave_out_ignored). Returns it, and the tables that stand in for
+    their own copy in main (only to be read by their plain name)."""
+    path = Path(db_path) if db_path else None
+    if path is None or not path.is_file():
+        raise ToolError("The app's data isn't available here.")
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0, isolation_level=None)
+    try:
+        covered = _leave_out_ignored(conn, ignored)
+        conn.execute("PRAGMA query_only = ON")
+    except sqlite3.Error as e:
+        conn.close()
+        raise ToolError(f"The app's data couldn't be read: {e}") from None
+    return conn, covered
+
+
+def _app_tables(conn: sqlite3.Connection) -> List[str]:
+    """The app's own tables and views, the hidden ones left out."""
+    names = [r[0] for r in conn.execute("SELECT name FROM main.sqlite_master WHERE type IN ('table', 'view') "
+                                         "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    return [n for n in names if n.lower() not in HIDDEN_TABLES]
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _leave_out_ignored(conn: sqlite3.Connection, ignored: Iterable[str]) -> frozenset:
+    """Each table that can hold a row of a note set to be ignored gets a TEMP TABLE of the same name: its rows
+    without those. A plain name in a query finds the temp table first (sqlite's temp schema comes before main),
+    and the authorizer refuses main.<table> itself. Which tables, from the schema as it is now: every column
+    named note_id or *_note_id, and task_id (a note's own id, or the item id of one of its lines, item_ids); in
+    list_roles a row whose role is ignore; in sync_meta a value that is one of those ids.
+
+    Copies, not views: a read through a view reaches sqlite's authorizer exactly like a read through a WITH table
+    of the same name, so a view's base table couldn't be kept closed to a query that names it in its own WITH."""
+    ids = sorted({str(i) for i in ignored if i})
+    if not ids:
+        return frozenset()
+    tables = _app_tables(conn)
+    conn.execute("CREATE TEMP TABLE _ignored_keys (id TEXT PRIMARY KEY)")
+    conn.executemany("INSERT OR IGNORE INTO temp._ignored_keys (id) VALUES (?)", [(i,) for i in ids])
+    if "item_ids" in tables:  # the ids of their lines, as task ids carry them
+        conn.execute("INSERT OR IGNORE INTO temp._ignored_keys (id) SELECT id FROM main.item_ids "
+                     "WHERE note_id IN (SELECT id FROM temp._ignored_keys)")
+    out_of_reach = "(SELECT id FROM temp._ignored_keys)"
+    covered = set()
+    for name in tables:
+        if conn.execute("SELECT type FROM main.sqlite_master WHERE name = ?", (name,)).fetchone()[0] != "table":
+            continue
+        columns = [r[0] for r in conn.execute("SELECT name FROM pragma_table_info(?)", (name,))]
+        keep = [f"({_quoted(c)} IS NULL OR {_quoted(c)} NOT IN {out_of_reach})" for c in columns
+                if c.lower() in ("note_id", "task_id") or c.lower().endswith("_note_id")]
+        if name.lower() == "list_roles" and "role" in columns:
+            keep.append("role IS NOT 'ignore'")
+        if name.lower() == "sync_meta" and "value" in columns:
+            keep.append(f"(value IS NULL OR value NOT IN {out_of_reach})")
+        if name.lower() == "spans" and "data" in columns:  # a plan item whose record names one of those ids
+            keep.append("(data IS NULL OR NOT EXISTS (SELECT 1 FROM temp._ignored_keys k WHERE instr(data, k.id) > 0))")
+        if keep:
+            conn.execute(f"CREATE TEMP TABLE {_quoted(name)} AS SELECT * FROM main.{_quoted(name)} WHERE "
+                         + " AND ".join(keep))
+            covered.add(name.lower())
+    conn.execute("DROP TABLE temp._ignored_keys")
+    return frozenset(covered)
+
+
+def _cell(value: Any) -> Any:
+    """One cell as it goes back: through the shield, then cut to QUERY_CELL characters. JSON text (spans.data and
+    many others) is read as JSON first, so the shield sees the words themselves, never their escaped form; and the
+    shield runs before the cut, so a cut can't leave part of a private line where the shield no longer finds it."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return f"<{len(bytes(value))} bytes>"
+    if not isinstance(value, str):
+        return value  # a number or NULL
+    text = value
+    data: Any = None
+    if text.lstrip()[:1] in "{[\"":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+    if isinstance(data, (dict, list, str)):
+        text = json.dumps(shielded(data), ensure_ascii=False)
+    else:
+        text = shielded(text)
+    if len(text) > QUERY_CELL:
+        kept = text[:QUERY_CELL]
+        text = kept + f"… (shortened from {len(text)})"
+    return text
+
+
+def query_state(db_path: Any, sql: Any, ignored: Iterable[str] = ()) -> Dict[str, Any]:
+    """One SELECT on the state database: the header and the rows (up to QUERY_ROWS, each value shielded and cut).
+    Read-only by sqlite itself, not by reading the SQL: the file is opened mode=ro with query_only, an authorizer
+    lets only a SELECT's own steps through (no PRAGMA, ATTACH or write of any kind) and reads of the app's own
+    tables, sqlite3 runs one statement at a time, and a query is stopped after QUERY_SECONDS. The rows of the
+    notes in ``ignored`` (ids) are never in what it reads (_leave_out_ignored)."""
+    if not isinstance(sql, str) or not sql.strip():
+        raise ToolError("sql is one SELECT statement, as text.")
+    refused: List[str] = []
+
+    def authorize(action: int, arg1: Any, arg2: Any, db_name: Any, source: Any) -> int:
+        if action not in _ALLOWED_ACTIONS:
+            refused.append(ONE_SELECT)
+            return sqlite3.SQLITE_DENY
+        table = str(arg1 or "").lower()
+        # a read of no column (count(*)) of a name not in the schema is of the query's own WITH table, whose own
+        # reads are checked here too; a hidden table is refused even that
+        if action == sqlite3.SQLITE_READ and (table in HIDDEN_TABLES or (table not in readable and arg2 != "")):
+            refused.append(f"The table {arg1} isn't open to query_state.")
+            return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_READ and db_name == "main" and table in covered:  # round the copy: refused
+            refused.append(f"main.{arg1} isn't open to query_state: read it as {arg1}.")
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    deadline = time.monotonic() + QUERY_SECONDS
+    conn, covered = _readonly_connection(db_path, ignored)
+    try:
+        try:
+            readable = {n.lower() for n in _app_tables(conn)} | SQLITE_READABLE
+        except sqlite3.Error as e:
+            raise ToolError(f"The app's data couldn't be read: {e}") from None
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, QUERY_VALUE_BYTES)
+        conn.set_authorizer(authorize)
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
+        try:
+            cur = conn.execute(sql)
+            if cur.description is None:
+                raise ToolError(ONE_SELECT)
+            columns = [d[0] for d in cur.description]
+            rows: List[List[Any]] = []
+            more = False
+            for row in cur:
+                if len(rows) == QUERY_ROWS:
+                    more = True
+                    break
+                rows.append([_cell(v) for v in row])
+        except (sqlite3.Warning, sqlite3.ProgrammingError) as e:  # more than one statement (sqlite3's own check)
+            raise ToolError(f"{ONE_SELECT} ({e})") from None
+        except sqlite3.Error as e:
+            if time.monotonic() > deadline:
+                raise ToolError(f"The query ran over {QUERY_SECONDS:g} seconds and was stopped.") from None
+            if refused:
+                raise ToolError(refused[0]) from None
+            raise ToolError(f"The query didn't run: {e}") from None
+    finally:
+        conn.close()
+    out: Dict[str, Any] = {"columns": columns, "rows": rows}
+    if more:
+        out["more_rows"] = f"Only the first {QUERY_ROWS} rows are here: narrow the query to see the rest."
+    return out
+
+
+def describe_state(db_path: Any) -> Dict[str, Any]:
+    """The state database's tables and columns, for writing a query_state query (the hidden tables left out)."""
+    conn, _ = _readonly_connection(db_path)
+    try:
+        tables = []
+        for name in _app_tables(conn):
+            cols = [f"{c} {t}".strip() for c, t in conn.execute("SELECT name, type FROM pragma_table_info(?)",
+                                                                  (name,))]
+            tables.append({"table": name, "columns": cols})
+    except sqlite3.Error as e:
+        raise ToolError(f"The app's data couldn't be read: {e}") from None
+    finally:
+        conn.close()
+    return {"tables": tables,
+            "note": "Text columns that hold JSON (spans.data and others) come back as JSON text; sqlite's JSON "
+                    "functions work on them (json_extract, json_each). Times stored as *_utc are UTC."}
 
 
 class AgentTools:
     """The verbs, bound to one person's data: the scheduler (state database and config), the Joplin reader and a
-    writer, the day the conversation is on, and the workspace's journal."""
+    writer, the day the conversation is on, and the workspace's journal; and Gemini's notes folder (its workspace)."""
 
     def __init__(self, scheduler, joplin_engine, writer_factory: Callable[[], Any], journal: Journal,
                  day: Callable[[], date], on_change: Optional[Callable[[], None]] = None,
-                 on_plan_set: Optional[Callable[[date], None]] = None) -> None:
+                 on_plan_set: Optional[Callable[[date], None]] = None,
+                 regular: Optional[Callable[[str, Dict[str, Any]], str]] = None,
+                 notes_dir: Optional[Path] = None) -> None:
         self.scheduler = scheduler
+        self.notes_dir = notes_dir
+        self._regular = regular  # the regular assistant's dispatcher for REGULAR_TOOLS (route.run_regular)
         self.joplin = joplin_engine
         self._writer_factory = writer_factory
         self.journal = journal
@@ -286,9 +618,14 @@ class AgentTools:
 
     def call(self, name: str, args: Optional[Dict[str, Any]] = None) -> str:
         """One tool call from Gemini (the bridge's thread): its arguments with the real words back in, and its
-        result as it goes back to the cloud, through the privacy shield."""
-        args = restored(dict(args or {}))
-        fn = getattr(self, f"t_{name}", None) if name in READ_TOOLS + WRITE_TOOLS else None
+        result as it goes back to the cloud, through the privacy shield. Gemini's own notes are the exception both
+        ways: kept as Gemini wrote them (NOTES_TOOLS)."""
+        notes = name in NOTES_TOOLS
+        args = dict(args or {}) if notes else restored(dict(args or {}))
+        fn = getattr(self, f"t_{name}", None) if name in OWN_TOOLS else None  # its own tool first, by name
+        if fn is None and name in REGULAR_TOOLS and self._regular is not None:
+            def fn(**a):  # its own dispatcher, its own text back
+                return {"result": self._regular(name, a)}
         if fn is None:
             return json.dumps({"error": f"no tool named {name!r}"})
         from thirties_core.joplin_writeback import current_turn
@@ -304,14 +641,42 @@ class AgentTools:
             return json.dumps(shielded({"error": f"{name} failed: {e}"}), ensure_ascii=False)
         finally:
             current_turn.reset(token)
-        if name in WRITE_TOOLS:
+        if name in WRITE_TOOLS + REGULAR_WRITE:
             self.writes += 1
             if self._on_change is not None:
                 try:
                     self._on_change()
                 except Exception as e:
                     logger.warning("Refreshing after a write from Gemini failed: %s", e)
-        return json.dumps(shielded(result), ensure_ascii=False)
+        return json.dumps(result if notes else shielded(result), ensure_ascii=False)
+
+    # --- Gemini's notes ---
+
+    def _notes_folder(self) -> Path:
+        if self.notes_dir is None:
+            raise ToolError("Your notes aren't available right now.")
+        return Path(self.notes_dir)
+
+    def t_open_notes(self, file: str) -> Dict[str, Any]:
+        return read_note(self._notes_folder(), file)
+
+    def t_save_notes(self, file: str, text: str) -> Dict[str, Any]:
+        return write_note(self._notes_folder(), file, text)
+
+    # --- the state database, read only ---
+
+    def _db_path(self) -> Any:
+        db = getattr(self.scheduler, "state_db", None) if self.scheduler is not None else None
+        return getattr(db, "db_path", None)
+
+    def t_describe_state(self) -> Dict[str, Any]:
+        return describe_state(self._db_path())
+
+    def t_query_state(self, sql: str) -> Dict[str, Any]:
+        ignored = self._ignored()
+        if ignored is None:
+            raise ToolError(NO_RECORDS)
+        return query_state(self._db_path(), sql, ignored=ignored)
 
     # --- lists ---
 
@@ -321,14 +686,22 @@ class AgentTools:
         if self.joplin is None:
             raise ToolError("No lists are connected.")
         ignored = self._ignored()
+        if ignored is None:  # which notes are off limits is unknown: none are shown (closed, never open)
+            raise ToolError(NO_RECORDS)
         return [n for n in self.joplin.fetch_active_notes() or [] if n.get("id") not in ignored]
 
-    def _ignored(self) -> set:
-        """The ids of the notes the person set to be ignored (lists.ListCatalog)."""
+    def _ignored(self) -> Optional[set]:
+        """The ids of the notes the person set to be ignored (lists.ListCatalog), or None when the app's records
+        can't be read: then nothing from the lists or the data is handed over."""
         if self.scheduler is None:
-            return set()
+            return None
         from thirties_core.lists import ListCatalog
-        return {nid for nid, row in ListCatalog(self.scheduler.state_db).roles().items() if row.get("role") == "ignore"}
+        try:
+            roles = ListCatalog(self.scheduler.state_db).roles()
+        except Exception as e:
+            logger.warning("Couldn't read the list roles: %s", e)
+            return None
+        return {nid for nid, row in roles.items() if row.get("role") == "ignore"}
 
     def _note(self, note: str) -> Dict[str, Any]:
         notes = self._notes()

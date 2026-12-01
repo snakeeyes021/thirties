@@ -122,12 +122,18 @@ class AssistantConfig:
     fallback_calls_per_5h: int = 20
     sunrise_notice: bool = False  # a message at sunrise every day (sun_notices.py), e.g. to switch the lights
     sunset_notice: bool = False
-    # A developer switch: Agent mode (agent_mode/). Each turn goes to one full Gemini run through agy, acting on
-    # the lists and the plan through plain tools, instead of to Thirties' own assistant. Off by default; also on
-    # with THIRTIES_AGENT_MODE=1 or the Assistant choice in the app. The model and its effort, apart.
+    # A developer switch: Agent mode (agent_mode/). Each turn goes to one full model run, acting on the lists and
+    # the plan through plain tools, instead of to Thirties' own assistant. Off by default; also on with
+    # THIRTIES_AGENT_MODE=1 or the Assistant choice in the app. Which model takes the turn: the second brain's
+    # name (another model's CLI, agent_mode CliBrain) or "agy" (Gemini through agy, agent_mode/session.py). The
+    # model and its effort, apart.
     agent_mode: bool = False
-    agent_model: str = ""  # empty: agent_mode/session.py DEFAULT_MODEL
-    agent_effort: str = "low"
+    agent_brain: str = "claude"
+    agent_model: str = ""  # empty: the brain's own default (DEFAULT_CLI_MODEL, session.DEFAULT_MODEL)
+    agent_effort: str = "low"  # agy's
+    agent_cli_effort: str = "medium"  # the second brain's thinking effort
+    # the second brain's profile: the folder its CLI signs in from, chosen on purpose; unset, it doesn't run
+    agent_cli_profile: str = ""
     agent_timeout_seconds: float = 600.0
 
 

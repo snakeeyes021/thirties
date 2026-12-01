@@ -11,6 +11,11 @@ counts as done, as it does after a usual morning turn, so no second morning is b
 
 When the guard says the quota is low, or Gemini can't be reached, the usual assistant takes the turn, and the
 reply says so in one line, once until Gemini answers again.
+
+The model that takes the turn is the brain ``[assistant] agent_brain`` names (brain_for): the second brain (another
+model's CLI, CliBrain) by default, or "agy" (Gemini through agy, session.py). Everything here is the same for both;
+only the guard (each brain's own ``verdict``) and the lines that name the model differ. "Gemini" in these notes is
+whichever runs.
 """
 
 from __future__ import annotations
@@ -19,7 +24,9 @@ import json
 import os
 import logging
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
+
+from thirties_core.agent_mode.claude_brain import CLI_NAME, CliBrain
 
 logger = logging.getLogger(__name__)
 
@@ -27,23 +34,48 @@ logger = logging.getLogger(__name__)
 QUOTA_LINE = "Agent mode is paused while the Gemini quota is low, so the usual assistant answered."
 FAILED_LINE = "Gemini couldn't answer this time, so the usual assistant did."
 CHANGED_LINE = "Gemini stopped partway through after changing something. Ask again to see where things stand."
+CLI_MODEL_NAME = "Claude"  # the second brain's model, as the person reads its name in the lines below
+CLI_PAUSED_LINE = (f"Agent mode is paused while {CLI_MODEL_NAME}'s usage limit is reached, so the usual assistant "
+                   "answered.")
+CLI_FAILED_LINE = f"{CLI_MODEL_NAME} couldn't answer this time, so the usual assistant did."
+CLI_CHANGED_LINE = (f"{CLI_MODEL_NAME} stopped partway through after changing something. Ask again to see where "
+                    "things stand.")
 EMPTY_REPLY = "Done."
 NOTICE_KEY = "_agent_notice"
+NOT_NOW = "The app's own records can't be read right now, so that can't be done here."
+OFF_LIMITS = "That list is set to be ignored, so it isn't read or changed here."
+VIEW_KEY = "_agent_view_args"  # the arguments of this turn's show_schedule (run_regular, with_schedule)
+BRAINS = (CLI_NAME, "agy")  # what agent_brain may say; the first is the default
 # What Gemini reads from the app on the turn the day was set up (never the person's words): what went on, and why
 SET_UP_LINE = ("(From Thirties, not the person: before this turn the app put the day's routines and anchors on the "
                "plan, where they go each day. {summary} Plan the rest of the day around them.)")
 FROM_USER = "Their message:"
 
 
-def _session(manager: Any):
-    from thirties_core.agent_mode.session import DEFAULT_EFFORT, DEFAULT_MODEL, DEFAULT_TIMEOUT, AgentSession
+def brain_name(config: Any) -> str:
+    """The brain the settings pick (assistant.agent_brain); one it doesn't know is the default, with a log line."""
+    chosen = str(getattr(getattr(config, "assistant", None), "agent_brain", "") or BRAINS[0]).strip().lower()
+    if chosen not in BRAINS:
+        logger.warning("Agent mode: no brain called %r; %s takes the turn.", chosen, BRAINS[0])
+        return BRAINS[0]
+    return chosen
+
+
+def brain_for(manager: Any):
+    """The model that takes this person's Agent mode turns (session.AgentBrain), as the settings say."""
+    from thirties_core.agent_mode.session import DEFAULT_EFFORT, DEFAULT_MODEL, DEFAULT_TIMEOUT, AgyBrain
     config = getattr(manager.scheduler, "config", None) if manager.scheduler is not None else None
     assistant = getattr(config, "assistant", None)
     inference = getattr(config, "inference", None)
-    return AgentSession(model=getattr(assistant, "agent_model", "") or DEFAULT_MODEL,
-                        effort=getattr(assistant, "agent_effort", DEFAULT_EFFORT),
-                        timeout=float(getattr(assistant, "agent_timeout_seconds", 0) or DEFAULT_TIMEOUT),
-                        agy_path=getattr(inference, "agy_path", None))
+    timeout = float(getattr(assistant, "agent_timeout_seconds", 0) or DEFAULT_TIMEOUT)
+    if brain_name(config) == CLI_NAME:
+        return CliBrain(model=getattr(assistant, "agent_model", ""), timeout=timeout,
+                        effort=getattr(assistant, "agent_cli_effort", ""),
+                        profile=getattr(assistant, "agent_cli_profile", ""))
+    return AgyBrain(model=getattr(assistant, "agent_model", "") or DEFAULT_MODEL,
+                    effort=getattr(assistant, "agent_effort", DEFAULT_EFFORT),
+                    timeout=timeout,
+                    agy_path=getattr(inference, "agy_path", None))
 
 
 def journal_path(workspace: Path) -> Path:
@@ -78,7 +110,60 @@ def tools_for(manager: Any, workspace: Path, in_turn: bool = False):
 
     return AgentTools(scheduler, joplin, writer, Journal(journal_path(workspace)),
                       day=lambda: manager.day_plan.target_date,
-                      on_plan_set=(lambda day: morning_built(manager, day)) if in_turn else None)
+                      on_plan_set=(lambda day: morning_built(manager, day)) if in_turn else None,
+                      regular=lambda name, args: run_regular(manager, name, args), notes_dir=workspace)
+
+
+def run_regular(manager: Any, name: str, args: Dict[str, Any]) -> str:
+    """One of the regular assistant's own tools (tools.REGULAR_TOOLS), through its own dispatcher, on the freshly
+    reloaded day (Gemini may have just set it). The turn's words aren't attached, as for the background's calls:
+    Gemini has already read them and named the item and the outcome, so no word check runs here."""
+    ignored = ignored_notes(manager)
+    if ignored is None:
+        return NOT_NOW
+    if _names_one(args, ignored):
+        return OFF_LIMITS
+    manager.reload_plan()
+    tools = manager.tools
+    if name == "show_schedule":  # kept, so the view can be drawn again as the turn ends (with_schedule)
+        setattr(manager, VIEW_KEY, dict(args))
+    assistant = getattr(tools, "assistant", None)
+    saved, tools.user_message = tools.user_message, None
+    if assistant is not None:
+        assistant.hidden_notes = set(ignored)  # its own note reader leaves them out (assistant_tools)
+    try:
+        return tools.execute(name, dict(args))
+    finally:
+        tools.user_message = saved
+        if assistant is not None:
+            assistant.hidden_notes = None
+
+
+def ignored_notes(manager: Any) -> Optional[Dict[str, str]]:
+    """The notes the person set to be ignored, id to title (lists.ListCatalog), or None when the records can't be
+    read: then no regular tool runs for the model."""
+    if manager.scheduler is None:
+        return None
+    from thirties_core.lists import ListCatalog
+    try:
+        roles = ListCatalog(manager.scheduler.state_db).roles()
+    except Exception as e:
+        logger.warning("Couldn't read the list roles: %s", e)
+        return None
+    return {nid: str(row.get("title") or "") for nid, row in roles.items() if row.get("role") == "ignore"}
+
+
+def _names_one(value: Any, ignored: Dict[str, str]) -> bool:
+    """Whether an argument (or anything inside one) is an ignored note's id or its exact title: identifiers
+    compared whole, never a reading of the words."""
+    if isinstance(value, dict):
+        return any(_names_one(v, ignored) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_names_one(v, ignored) for v in value)
+    if not isinstance(value, str):
+        return False
+    text = " ".join(value.split()).lower()
+    return value.strip() in ignored or any(text == " ".join(t.split()).lower() for t in ignored.values() if t)
 
 
 # --- the app's bookkeeping, as for a usual turn (conversation.py _run_turn) ---
@@ -158,21 +243,28 @@ def _hand_over(manager: Any, ws: Path, line: str, why: str) -> None:
 
 # --- the turn ---
 
+def notices(name: str) -> tuple:
+    """The lines the person reads when the brain called ``name`` hands a turn back to the usual assistant: (paused,
+    couldn't answer, stopped partway)."""
+    if name == CLI_NAME:
+        return CLI_PAUSED_LINE, CLI_FAILED_LINE, CLI_CHANGED_LINE
+    return QUOTA_LINE, FAILED_LINE, CHANGED_LINE
+
+
 def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
     """(reply, True) when Gemini answered; None when the usual assistant takes the turn."""
-    from thirties_core.agent_mode import guard
     from thirties_core.agent_mode.bridge import ToolBridge
-    from thirties_core.agent_mode.session import agy_prefix
     setattr(manager, NOTICE_KEY, "")
-    session = _session(manager)
+    session = brain_for(manager)
     ws = session.ws
-    agy_bin = session.agy_binary()
-    verdict = guard.check(five_hour=guard.reading_from(agy_prefix(agy_bin, ws) if agy_bin else None, ws))
+    paused_line, failed_line, changed_line = notices(session.name)
+    verdict = session.verdict()  # each brain's own check before it runs (agy's: guard.py)
     if not verdict.go:
-        _hand_over(manager, ws, QUOTA_LINE, verdict.why)
+        _hand_over(manager, ws, paused_line, verdict.why)
         return None
     manager._catch_up()
     set_up = before_the_agent(manager)
+    manager.tools.shown_schedule = None  # what show_schedule lays out goes under this turn's reply only (with_schedule)
     before = len(manager.brain.messages)
     for item in batch:
         manager.brain.messages.append({"role": "user", "content": item.text})
@@ -196,12 +288,30 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
         if tools.writes:  # it changed things and then failed: say so, never hand the same words to another brain
             for item in batch:
                 manager.brain.messages.append({"role": "user", "content": item.text})
-            return _store(manager, batch, before, CHANGED_LINE, via), True
-        _hand_over(manager, ws, QUOTA_LINE if result.quota else FAILED_LINE, result.error[:200])
+            return _store(manager, batch, before, changed_line, via), True
+        _hand_over(manager, ws, paused_line if result.quota else failed_line, result.error[:200])
         return None
     _set_told(ws, False)
     morning_built(manager, manager.day_plan.target_date)  # answered on the day, set up before it: the morning
-    return _store(manager, batch, before, result.reply or EMPTY_REPLY, via), True
+    reply = with_schedule(manager, result.reply or EMPTY_REPLY, changed=bool(tools.writes))
+    return _store(manager, batch, before, reply, via), True
+
+
+def with_schedule(manager: Any, reply: str, changed: bool = False) -> str:
+    """The app's view of the day under the reply, once, when Gemini asked for it (show_schedule says it goes there),
+    as a usual turn places it (one_schedule.place). When the turn changed something, the view is drawn again
+    from the day as it now stands, so it never shows what was true before the turn's own changes."""
+    shown = getattr(manager.tools, "shown_schedule", None)
+    if not shown:
+        return reply
+    if changed:
+        try:
+            run_regular(manager, "show_schedule", getattr(manager, VIEW_KEY, None) or {})
+            shown = manager.tools.shown_schedule or shown
+        except Exception as e:  # the view as first drawn is still better than none
+            logger.warning("Drawing the day's view again failed: %s", e)
+    from thirties_core import one_schedule
+    return one_schedule.place(reply, shown, manager.day_plan)
 
 
 def _store(manager: Any, batch: list, before: int, reply: str, via: str) -> str:

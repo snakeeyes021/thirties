@@ -511,12 +511,17 @@ def group_in_order(spans: List[Any], project: Callable[[Any], Optional[str]],
 
 def keep_together(pt, plan=None) -> List[str]:
     """Lay the day's flexible items out again so each project's pieces are back to back (rule 3): from the first
-    one's time, around everything that keeps its time (fixed items, routines, meals, calendar events), with
-    unrelated items never earlier than they were. Changes nothing unless every item still fits before bed.
-    Returns the titles that moved."""
+    one's time, around everything that keeps its time (fixed items, routines and their steps, meals, calendar
+    events), with unrelated items never earlier than they were. Changes nothing unless every item still fits before
+    bed. Returns the titles that moved.
+
+    A routine's steps are stored as ordinary items, so they once went into the layout with the rest: a morning
+    routine came out scattered, its steps pushed apart by the errands sharing its time (a replayed morning). They keep
+    their time now, and an item already sharing a step's time stays beside it; anything moved goes around them."""
     from thirties_core.clock import thirty_ceil
     from thirties_core.meals import window as meal_window
     from thirties_core.models import SpanCategory, SpanStatus
+    from thirties_core.routine_parts import step_ids
     assistant = pt.assistant
     plan = plan or pt.day_plan
     if assistant is None or assistant._db is None:
@@ -526,10 +531,16 @@ def keep_together(pt, plan=None) -> List[str]:
         return []
     now = pt._now()
     from_t = thirty_ceil(now) if plan.day_start <= now < plan.day_end else plan.day_start
+    try:
+        steps = step_ids(pt, plan)
+    except Exception as e:  # unsure which items are a routine's steps: leave the day as it was
+        logger.warning("Couldn't tell the routines' steps on the plan: %s", e)
+        return []
     flexible = sorted((s for s in plan.active_spans()
                        if s.status == SpanStatus.PLANNED and s.category in (SpanCategory.ACTIVITY, SpanCategory.TASK)
                        and pt._movable(s) and s.start_dt >= from_t and meal_window(s.title, plan.day_start) is None
-                       and not pt._is_fixed(s) and not pt._is_routine(s)), key=lambda s: s.start_dt)
+                       and not pt._is_fixed(s) and not pt._is_routine(s) and s.id not in steps),
+                      key=lambda s: s.start_dt)
     proj = {s.id: project_of(assistant, s, notes) for s in flexible}
     counts: Dict[str, int] = {}
     for p in proj.values():
@@ -543,10 +554,13 @@ def keep_together(pt, plan=None) -> List[str]:
     ids = {s.id for s in flexible}
     # what keeps its time: everything else on the day that takes time (Work and other envelopes don't: things are
     # placed on them), and bedtime
-    taken: List[Tuple[datetime, datetime]] = [
-        (s.start_dt, s.end_dt) for s in plan.active_spans()
+    taken: List[Tuple[datetime, datetime, str]] = [
+        (s.start_dt, s.end_dt, s.id) for s in plan.active_spans()
         if s.id not in ids and not s.is_envelope and not s.tentative and not s.shown_only
         and s.status != SpanStatus.SKIPPED and s.end_dt > from_t]
+    # the routine steps each item already shares its time with: it was put beside them, and may stay there
+    beside = {s.id: {t[2] for t in taken if t[2] in steps and t[0] < s.end_dt and s.start_dt < t[1]}
+              for s in flexible}
     bed = _bedtime(plan)
     placed: Dict[str, Tuple[datetime, datetime]] = {}
     cursor = flexible[0].start_dt
@@ -560,11 +574,11 @@ def keep_together(pt, plan=None) -> List[str]:
         p = key(s)
         earliest = cursor if (p is not None and p == prev_project) else \
             max(cursor, stretch_from.get(p, s.start_dt) if p is not None else s.start_dt)
-        spot = _fit(taken, earliest, length, bed)
+        spot = _fit(taken, earliest, length, bed, beside[s.id])
         if spot is None:
             return []  # it wouldn't all fit before bed: leave the day as it was
         placed[s.id] = (spot, spot + length)
-        taken.append(placed[s.id])
+        taken.append((spot, spot + length, s.id))
         cursor, prev_project = spot + length, p
     moved = []
     for s in flexible:
@@ -576,11 +590,13 @@ def keep_together(pt, plan=None) -> List[str]:
     return moved
 
 
-def _fit(taken, earliest: datetime, length: timedelta, bed: datetime) -> Optional[datetime]:
-    """The first time from ``earliest`` that ``length`` fits without touching anything taken, before bed."""
+def _fit(taken, earliest: datetime, length: timedelta, bed: datetime, shared: Iterable[str] = ()) -> Optional[datetime]:
+    """The first time from ``earliest`` that ``length`` fits without touching anything taken (start, end, id), before
+    bed. What's in ``shared`` (by id) may share the time."""
+    shared = set(shared)
     t = earliest
     while t + length <= bed:
-        clash = max((e for s, e in taken if s < t + length and t < e), default=None)
+        clash = max((e for s, e, i in taken if i not in shared and s < t + length and t < e), default=None)
         if clash is None:
             return t
         t = clash
