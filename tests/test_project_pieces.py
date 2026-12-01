@@ -1,6 +1,6 @@
 """A project's pieces (project_pieces.py): time past a piece's end counts, what it displaced isn't missed, a
-project's pieces go back to back, and an item with open pieces is offered as its first one. An invented project
-list ("Build the garden shed"); DAY is Thu Oct 15."""
+project's pieces go back to back, and an item with open pieces is offered with them to choose from. An invented
+project list ("Build the garden shed"); DAY is Thu Oct 15."""
 
 import unittest
 from datetime import timedelta
@@ -152,14 +152,38 @@ class TestPieces(ProjectCase):
         super().setUp()
         set_debug_time(at("10:00"))
 
-    def test_an_item_with_open_pieces_is_offered_as_its_first_one(self):
-        cands = {c["title"]: c for c in self.t.assistant.proposals.candidates(self.t.day_plan)}
-        self.assertIn("Paint the shed: Primer coat", cands)
-        self.assertEqual(cands["Paint the shed: Primer coat"]["task"].id, "t_primer")
-        self.assertNotIn("Paint the shed", cands)
-        self.put("Paint the shed: Primer coat", "1:00 PM", 30, "t_primer")  # on the plan: the next piece is offered
-        cands = {c["title"] for c in self.t.assistant.proposals.candidates(self.t.day_plan)}
+    def cands(self):
+        return {c["title"]: c for c in self.t.assistant.proposals.candidates(self.t.day_plan)}
+
+    def test_an_item_with_several_open_pieces_is_offered_as_itself_with_them_all(self):
+        cands = self.cands()
+        self.assertIn("Paint the shed", cands)
+        self.assertEqual([k.id for k in cands["Paint the shed"]["pieces"]], ["t_primer", "t_top"])  # none chosen
+        self.assertNotIn("Paint the shed: Primer coat", cands)
+        self.assertNotIn("Paint the shed: Top coat", cands)
+
+    def test_the_options_list_every_open_piece_with_its_id(self):
+        text = self.t.assistant.proposals.options_text(self.t.day_plan)
+        self.assertIn("- Paint the shed (for this week; Build the garden shed; about 30m) task_id=t_paint\n"
+                      "  its open lines, in the note's order (to propose one, use its task_id): "
+                      "Paint the shed › Primer coat task_id=t_primer; Paint the shed › Top coat task_id=t_top", text)
+
+    def test_with_one_piece_left_to_place_that_piece_is_offered(self):
+        self.put("Paint the shed: Primer coat", "1:15 PM", 30, "t_primer")
+        cands = self.cands()
         self.assertIn("Paint the shed: Top coat", cands)
+        self.assertNotIn("pieces", cands["Paint the shed: Top coat"])
+        self.assertNotIn("Paint the shed", cands)
+
+    def test_any_of_the_pieces_can_be_proposed(self):
+        out = self.t.execute("propose_day", {"items": [{"item": "t_top", "start": "6:30 PM", "duration": "30 min"}]})
+        self.assertIn("6:30 PM – Paint the shed › Top coat", out)
+        self.assertIn("Paint the shed: Top coat", [s.title for s in self.t.day_plan.spans])
+
+    def test_the_apps_own_proposal_never_chooses_among_them(self):
+        titles = [i["title"] for i in self.t.assistant.proposals.default_items(self.t.day_plan)]
+        self.assertTrue(titles)  # it still proposes the rest
+        self.assertFalse([t for t in titles if t.startswith("Paint the shed")])
 
     def test_the_last_piece_ticked_leaves_the_item_open(self):
         primer = self.put("Paint the shed: Primer coat", "10:00 AM", 30, "t_primer")
@@ -207,8 +231,11 @@ class TestSteadyPieces(SteadyCase):
 
     def test_the_next_piece_once_one_is_on_the_plan_or_done(self):
         self.sched.state_db.record_task_completed("t_timber", DAY - timedelta(days=1))
-        self.assertEqual([c["title"] for c in self.cands() if c["where"] == "Build the garden shed"],
-                         ["Paint the shed: Primer coat"])  # a sub-item, as its own piece
+        shed = [c for c in self.cands() if c["where"] == "Build the garden shed"]
+        self.assertEqual([c["title"] for c in shed], ["Paint the shed"])  # the next item, its pieces to choose from
+        self.assertEqual([k.id for k in shed[0]["pieces"]], ["t_primer", "t_top"])
+        self.put("Paint the shed: Primer coat", "1:45 PM", 30, "t_primer")
+        self.assertEqual([c for c in self.cands() if c["where"] == "Build the garden shed"], [])  # one on the day
 
     def test_a_place_is_kept_for_it_when_the_day_is_full_of_pressing_things(self):
         catalog = ListCatalog(self.sched.state_db)
@@ -231,7 +258,7 @@ class TestSteadyPieces(SteadyCase):
         for back in (3, 2, 1):
             streaks.record_day(DAY - timedelta(days=back), [{"title": "Order the timber", "task_id": "t_timber"}])
         titles = [c["title"] for c in self.cands() if c["where"] == "Build the garden shed"]
-        self.assertEqual(titles, ["Paint the shed: Primer coat"])  # the next item instead
+        self.assertEqual(titles, ["Paint the shed"])  # the next item instead
 
     def test_someday_items_are_never_offered(self):
         for t in self.services.tasks:
@@ -247,7 +274,8 @@ class TestMomentum(SteadyCase):
     def test_two_overrun_days_lead_with_that_part_and_more_time(self):
         self.record((1, "Paint the shed: Primer coat", "t_primer", 40), (2, "Paint the shed: Primer coat", "t_primer", 20))
         shed = [c for c in self.cands() if c["where"] == "Build the garden shed"]
-        self.assertEqual([c["title"] for c in shed], ["Paint the shed: Primer coat"])  # before Order the timber
+        self.assertEqual([c["title"] for c in shed], ["Paint the shed"])  # before Order the timber
+        self.assertEqual([k.id for k in shed[0]["pieces"]], ["t_primer", "t_top"])  # which piece is the model's call
         self.assertEqual(shed[0]["minutes"], 30 + 30)  # usual half hour, plus the overruns' average in thirties
         self.assertIn("on a roll", shed[0]["why"])
 

@@ -1,5 +1,5 @@
 """After repeated deferrals, Thirties offers to break the item down into smaller pieces, in code; once it's broken
-down, its first piece is offered like any project piece. Invented items."""
+down, it is offered with its pieces to choose from. Invented items."""
 
 import unittest
 from datetime import timedelta
@@ -52,7 +52,7 @@ class TestAfterThreeMisses(BreakDownCase):
                       self.api.notes["n_errands"]["body"])
         self.assertEqual(prompt_section(self.t.assistant), "")  # broken down: released
         self.assertIsNone(self.streaks.held_until(DAY + timedelta(days=1), "Re-pot the fern", "t_fern"))
-        self.assertIn("Re-pot the fern: Buy potting soil", self.offered(1))  # its first piece, as a piece
+        self.assertIn("Re-pot the fern", self.offered(1))  # with its pieces to choose from (project_pieces rule 4)
 
     def test_not_offered_for_what_cant_be_broken_down(self):
         menu = next(t for t in self.services.tasks if t.id == "t_bank")
@@ -110,7 +110,9 @@ class TestAfterRepeatedPuttingOff(BreakDownCase):
         self.t.execute("still_want", {"item": "Re-pot the fern", "choice": "break it down"})
         self.assertNotIn("Re-pot the fern", " ".join(self.offered(0)))
         self.t.execute("break_down_task", {"task": "Re-pot the fern", "steps": ["Buy potting soil", "Re-pot it"]})
-        self.assertIn("Re-pot the fern: Buy potting soil", self.offered(0))
+        from thirties_core.break_down import release
+        self.assertEqual(release(self.t.assistant), ["Re-pot the fern"])  # as each turn and morning does
+        self.assertIn("Re-pot the fern", self.offered(0))  # with its pieces to choose from (project_pieces rule 4)
 
     def test_never_for_a_routine_step(self):
         ListCatalog(self.sched.state_db).set_role("n_errands", "routine", "Errands/Admin")

@@ -374,6 +374,9 @@ class DayProposal:
             name = _named(self.a, c["title"], c["task"].id if c["task"] is not None else None, 120)
             lines.append(f"- {name} ({c['why']}; {c['where']}; about {format_duration(c['minutes'])}"
                          f"{'; ' + size if size else ''}){ref}")
+            if c.get("pieces"):  # its open lines: which one, if any, is the model's choice (project_pieces rule 4)
+                lines.append("  its open lines, in the note's order (to propose one, use its task_id): "
+                             + "; ".join(f"{_named(self.a, k.title, k.id, 80)} task_id={k.id}" for k in c["pieces"]))
         lines.append("Free time:")
         saved, self.pt.day_plan = self.pt.day_plan, plan
         try:
@@ -430,7 +433,8 @@ class DayProposal:
         cands = [c for c in self.candidates(plan) if c["title"].strip().lower() not in (skip or set())
                  and not (ahead and c.get("task") is not None and c["task"].list_role == "today")
                  and not (c.get("unknown") and c["rank"][0] >= 2)  # Python never puts an unknown on by itself
-                 and not c.get("guessed")]  # nor what only a guessed urgency or horizon brought
+                 and not c.get("guessed")  # nor what only a guessed urgency or horizon brought
+                 and not c.get("pieces")]  # nor an item whose open lines are a choice (project_pieces rule 4)
         if low:
             from thirties_core.energy import is_due
             cands = [c for c in cands if is_light(c) or is_due(c, plan.target_date)]
@@ -676,7 +680,7 @@ def _proposal_candidates(dp: DayProposal, plan: "DayPlan") -> List[Dict[str, Any
         out = [c for c in out if c.get("task") is None or in_season(planner.months_of(c["task"]), plan.target_date)]
     except Exception as e:
         logger.warning("Couldn't check the seasons of the day's candidates: %s", e)
-    try:  # an item with open pieces is offered as its first one (project_pieces.py)
+    try:  # an item with open pieces: its one left to place, or itself with them to choose from (project_pieces.py)
         from thirties_core.project_pieces import first_pieces
         out = first_pieces(dp.a, out, plan.target_date, {sp.task_id for sp in plan.spans if sp.task_id})
     except Exception as e:

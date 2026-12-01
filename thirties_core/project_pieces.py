@@ -13,12 +13,15 @@ lines are its pieces. Four rules, all Python, none of them judgement:
 3. A project's pieces go back to back. When a day has several pieces of one project, they're placed in one
    stretch, with anything unrelated before or after it. Fixed items and routines keep their times, and a meal
    may sit inside the stretch.
-4. Sub-items first. An item with open indented lines is offered as its first open one, in the note's order,
-   titled "Item: piece". When its last open piece is ticked, the item itself stays open: the user ticks it.
+4. Sub-items first. An item with one open indented line left to place is offered as that line, titled
+   "Item: piece". With more, the item is offered as itself with its open lines listed, in the note's order, and
+   the model chooses one or none: which line comes next is judgement, never the note's order (12-01). When its
+   last open piece is ticked, the item itself stays open: the user ticks it.
 
 5. Steady pieces (11-14). Every active project gets one small piece offered each day, whether or not
    anything in it is pressing: any work on the project is useful, so it never waits for a due date. The piece is
-   its momentum part's next piece if it has one, else the first open item's first piece in the note's order. A
+   its momentum part's if it has one, else the first open item's, in the note's order (the person's own sequence),
+   offered as rule 4 says. A
    slot in the day's options is kept for it, so pressing items elsewhere don't crowd it out.
 6. Momentum across days. When the user ran past a piece's end on the same part of a project (an item and its
    pieces) on MOMENTUM_DAYS of the last MOMENTUM_WINDOW days, that part leads its project's next stretch and gets
@@ -144,22 +147,27 @@ def open_children(tasks: List[Any], task, done: Iterable[str] = ()) -> List[Any]
     return [t for t in tasks if t.parent_task_id == task.id and t.id not in done and live(t)]
 
 
-def first_piece(tasks: List[Any], task, done: Iterable[str] = (), taken: Iterable[str] = ()) -> Optional[Any]:
-    """The first open piece of an item, going down through pieces of pieces; the item itself when it has none.
-    None when every open piece is already taken (on the plan)."""
+def piece_choice(tasks: List[Any], task, done: Iterable[str] = (), taken: Iterable[str] = ()
+                 ) -> Tuple[Optional[Any], List[Any]]:
+    """What to offer for an item, and the open lines to choose from. While only one of its open lines is still to
+    place, that line (going down through pieces of pieces). With more, the item itself and those lines in the
+    note's order: Python never chooses among them (the model does, or leaves them). (None, []) when every open piece
+    is already taken (on the plan)."""
     done, taken = set(done), set(taken)
-    kids = open_children(tasks, task, done)
+    every = open_children(tasks, task, done)
+    if not every:
+        return (None, []) if task.id in taken else (task, [])
+    kids = [k for k in every if piece_choice(tasks, k, done, taken)[0] is not None]
     if not kids:
-        return None if task.id in taken else task
-    for kid in kids:
-        found = first_piece(tasks, kid, done, taken)
-        if found is not None:
-            return found
-    return None
+        return None, []
+    if len(kids) == 1:
+        return piece_choice(tasks, kids[0], done, taken)
+    return task, kids
 
 
 def first_pieces(assistant, cands: List[Dict[str, Any]], day: date, on_plan: Iterable[str] = ()) -> List[Dict[str, Any]]:
-    """The day's candidates with each item that has open pieces offered as its first open one."""
+    """The day's candidates with each item that has open pieces offered as its one piece left to place, or as
+    itself with its open lines to choose from (piece_choice)."""
     from thirties_core.backlog import DONE_HIDES_DAYS
     from thirties_core.day_proposal import usual_minutes
     tasks = list(assistant.s.tasks)
@@ -171,10 +179,13 @@ def first_pieces(assistant, cands: List[Dict[str, Any]], day: date, on_plan: Ite
         if t is None:
             out.append(c)
             continue
-        piece = first_piece(tasks, t, done, on_plan)
+        piece, choices = piece_choice(tasks, t, done, on_plan)
         if piece is None or piece.id in seen:
             continue  # every open piece is on the plan already, or offered by another candidate
         seen.add(piece.id)
+        if choices:
+            out.append({**c, "task": piece, "title": piece_title(tasks, piece), "pieces": choices})
+            continue
         if piece is t and not t.parent_task_id:
             out.append(c)
             continue
@@ -313,7 +324,7 @@ def steady_pieces(assistant, plan, have: Iterable[Dict[str, Any]] = ()) -> List[
                  and t.id not in done and seasonal(t) and live(t)]
         items.sort(key=lambda t: 0 if t.id in hot else 1)  # momentum's part first, then the note's order
         for t in items:
-            piece = first_piece(tasks, t, done, on_plan)
+            piece, choices = piece_choice(tasks, t, done, on_plan)
             if piece is None:
                 continue
             title = piece_title(tasks, piece)
@@ -330,7 +341,8 @@ def steady_pieces(assistant, plan, have: Iterable[Dict[str, Any]] = ()) -> List[
             else:
                 why = f"keeps {notes[note_id]} moving"
             out.append({"rank": (4, 0), "task": piece, "title": title, "why": why, "where": notes[note_id],
-                        "minutes": minutes, "project": note_id, "momentum": t.id in hot})
+                        "minutes": minutes, "project": note_id, "momentum": t.id in hot,
+                        **({"pieces": choices} if choices else {})})
             break
     out.sort(key=lambda c: 0 if c["momentum"] else 1)
     return out
@@ -603,7 +615,7 @@ def _fit(taken, earliest: datetime, length: timedelta, bed: datetime, shared: It
     return None
 
 
-__all__ = ["credit_overrun", "displaced_ids", "displaced_titles", "first_piece", "first_pieces", "group_in_order",
+__all__ = ["credit_overrun", "displaced_ids", "displaced_titles", "first_pieces", "piece_choice", "group_in_order",
            "keep_together", "momentum", "momentum_first", "overruns", "part_of", "piece_title", "project_notes",
            "project_of",
            "steady_pieces", "last_piece_note", "top_item", "with_steady_pieces"]

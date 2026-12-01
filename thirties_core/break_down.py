@@ -7,11 +7,11 @@ Code, not a prompt line:
   again only once it's put off again. ``morning_question`` writes both, in the morning's Before today message.
 - **Which items.** A thing to do once, on a list or a project (not a routine, a menu option, a daily or ongoing thing,
   a meal, a ticket, someday or a wishlist item), with no open pieces under it yet: one that has them is already offered
-  piece by piece (project_pieces.first_pieces).
+  with its pieces (project_pieces.first_pieces).
 - **Then.** Choosing it (``answer``, through still_want) holds the item back from the day's options until it has
   pieces, and tells the model to propose a few small first steps; the user agrees, and break_down_task writes them
   under the item in Joplin (the existing safe write). Once the item has open pieces (``release``, each morning and
-  each turn), its run of misses ends and its first piece is offered like any project piece ("Item: piece"); the
+  each turn), its run of misses ends and it is offered with its pieces to choose from (project_pieces rule 4); the
   last piece ticked ticks the item.
 
 Which steps, and how to word them, is judgement: the model's.
