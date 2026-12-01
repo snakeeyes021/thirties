@@ -24,7 +24,8 @@ _DAY = {"type": "string", "description": "Optional: YYYY-MM-DD. Default: the con
 TOOLS = [
     {"name": "read_lists",
      "description": "The person's lists (Joplin notes) exactly as written: headings, nesting, ticked and open "
-                    "boxes, each line numbered. Optionally only one note.",
+                    "boxes, each line numbered, and each note's role when Thirties has one on record "
+                    "(a routine, the day's to-do list, a menu, a project...). Optionally only one note.",
      "inputSchema": {"type": "object", "properties": {"note": _NOTE}}},
     {"name": "add_line",
      "description": "Add one line to a note: after a given line (0 = at the top), else at the end. Plain words "

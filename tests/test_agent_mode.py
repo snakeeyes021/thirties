@@ -28,7 +28,7 @@ from thirties_core.agent_mode import tools_server
 from thirties_core.astronomy import set_debug_time
 from thirties_core.conversation import ConversationManager
 from thirties_core.inference import MockInferenceEngine
-from thirties_core.lists import ListCatalog
+from thirties_core.lists import ROLES, ListCatalog
 from thirties_core.models import EventSpan, SpanCategory, SpanStatus
 from thirties_core.settings import Settings
 
@@ -366,6 +366,9 @@ class TestListTools(AgentModeCase):
         out = self.call(self.tools(), "read_lists")
         kiln = next(n for n in out["notes"] if n["id"] == "n_kiln")
         self.assertEqual(kiln["title"], "Kiln Studio")
+        self.assertNotIn("role", kiln)  # nothing on record: no role given
+        opening = next(n for n in out["notes"] if n["id"] == "n_open")
+        self.assertEqual(opening["role"], "routine: " + ROLES["routine"])  # the app's own record
         self.assertEqual(kiln["lines"][:4], ["1: # Glaze bench", "2: - [ ] Mix the celadon batch",
                                              "3:     - [ ] Sieve it twice", "4: - [x] Label the shelf bins"])
 

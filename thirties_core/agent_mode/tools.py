@@ -336,12 +336,28 @@ class AgentTools:
     def t_read_lists(self, note: Optional[str] = None) -> Dict[str, Any]:
         notes = [self._note(note)] if note else self._notes()
         self._learn_private(notes)
+        roles = self._roles()
         out = []
         for n in notes:
             body = self._seen_body(n["id"], n.get("body", ""))
-            out.append({"id": n["id"], "title": n.get("title", ""), "notebook": n.get("source_notebook", ""),
-                        "lines": [f"{i}: {line}" for i, line in enumerate(_lines(body)[0], 1)]})
+            entry = {"id": n["id"], "title": n.get("title", ""), "notebook": n.get("source_notebook", "")}
+            if n["id"] in roles:  # what the app has on record for this note (lists.ROLES), never a guess made here
+                entry["role"] = roles[n["id"]]
+            entry["lines"] = [f"{i}: {line}" for i, line in enumerate(_lines(body)[0], 1)]
+            out.append(entry)
         return {"notes": out}
+
+    def _roles(self) -> Dict[str, str]:
+        """Each note's role as the app's list catalog has it (lists.ListCatalog), with the app's own meaning of it."""
+        from thirties_core.lists import ROLES, ListCatalog
+        if self.scheduler is None:
+            return {}
+        try:
+            return {nid: f"{row['role']}: {ROLES[row['role']]}"
+                    for nid, row in ListCatalog(self.scheduler.state_db).roles().items() if row.get("role") in ROLES}
+        except Exception as e:  # the lists are still worth reading without their roles
+            logger.warning("Couldn't read the list roles: %s", e)
+            return {}
 
     def _live_body(self, note_id: str, fallback: str) -> str:
         api = getattr(self.joplin, "api_client", None) if self.joplin is not None else None
