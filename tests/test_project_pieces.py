@@ -164,7 +164,7 @@ class TestPieces(ProjectCase):
 
     def test_the_options_list_every_open_piece_with_its_id(self):
         text = self.t.assistant.proposals.options_text(self.t.day_plan)
-        self.assertIn("- Paint the shed (for this week; Build the garden shed; about 30m) task_id=t_paint\n"
+        self.assertIn("- Paint the shed (for this week; Build the garden shed; no usual length on record) task_id=t_paint\n"
                       "  its open lines, in the note's order (to propose one, use its task_id): "
                       "Paint the shed › Primer coat task_id=t_primer; Paint the shed › Top coat task_id=t_top", text)
 

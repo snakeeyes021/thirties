@@ -208,6 +208,19 @@ class TestWhatsOnRecord(FreeTimeCase):
         self.assertTrue(offers[1].startswith("    - Fri Oct 9, drawn up 6:15 AM, slot 2:15 PM; what followed: "),
                         offers)
 
+    def test_an_offer_a_retired_rule_made_is_left_out(self):
+        self.db.set_sync_meta("retired_proposals", json.dumps({(DAY - timedelta(days=1)).isoformat(): [GLAZE.tid]}))
+        offers = [line for line in self.section(self.options(), GLAZE) if line.startswith("    - ")]
+        self.assertEqual(len(offers), 1)  # Wed Oct 14's is gone; Fri Oct 9's stays
+        self.assertTrue(offers[0].startswith("    - Fri Oct 9, drawn up 6:15 AM"), offers)
+        self.assertEqual(len([line for line in self.section(self.options(), SPLICE) if line.startswith("    - ")]),
+                         1)  # another item's offers are untouched
+
+    def test_a_marker_that_cant_be_read_leaves_every_offer(self):
+        self.db.set_sync_meta("retired_proposals", "not json")
+        offers = [line for line in self.section(self.options(), GLAZE) if line.startswith("    - ")]
+        self.assertEqual(len(offers), 2)
+
     def test_done_after_the_plan(self):
         self.assertEqual(self.section(self.text, SPLICE)[1:3], [
             "  last done: finished 6:15 PM, Tue Oct 13 (a done mark on the plan)",

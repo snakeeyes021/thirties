@@ -5,7 +5,8 @@ what is stored, as dated events:
 
 - **last done**: the latest done mark on the plan (a span marked done, with its finishing time when one was
   recorded) or the item's done record in its history (a date only), saying which;
-- **morning plans listing it**: every stored day proposal (sync_meta ``day_proposal:<date>``) that held it,
+- **morning plans listing it**: every stored day proposal (sync_meta ``day_proposal:<date>``) that held it, except
+  those a since-retired rule made (``RETIRED_KEY``),
   newest first: when that plan was made and for what time, then what happened to it afterwards, each with its time:
   from the change log (plan_log.py; kept ``plan_log.KEEP_DAYS`` days on this device), else the put-off
   records, else the item as it stands on that day's plan;
@@ -25,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from thirties_core.clock import format_clock, format_duration
 from thirties_core.plan_log import KEEP_DAYS, changes_for
 
+RETIRED_KEY = "retired_proposals"  # {"YYYY-MM-DD": [task_id, ...]}: offers a since-retired rule made, left out
 HEADING = ("Free-time menu: the user's menu lists, whole and unranked, each entry followed by its record. "
            "Choose any that suit the free time, or none; supply a length wherever the record has none.")
 
@@ -42,6 +44,7 @@ class FreeTimeRecord:
         self.tz = tz
         self.today = today
         self.proposals = self._proposals()
+        self.retired = self._retired()
         self.done_spans = self._done_spans()
 
     # --- reading ---
@@ -68,6 +71,19 @@ class FreeTimeRecord:
             if isinstance(data, dict) and data.get("items"):
                 out.append((day, data))
         return sorted(out, key=lambda p: p[0], reverse=True)
+
+    def _retired(self) -> Dict[str, set]:
+        """Day to the item ids a since-retired selection rule put in that day's plan (sync_meta ``RETIRED_KEY``,
+        written when the user's history is cleaned up). Those offers were never the user's to turn down, so they
+        aren't listed."""
+        raw = self.db.get_sync_meta(RETIRED_KEY) if self.db is not None else None
+        try:
+            data = json.loads(raw) if raw else {}
+        except ValueError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(d): {str(i) for i in ids} for d, ids in data.items() if isinstance(ids, list)}
 
     def _done_spans(self) -> List[Dict[str, Any]]:
         """The stored plan items marked done or partly done."""
@@ -131,6 +147,9 @@ class FreeTimeRecord:
             item = next((i for i in data["items"] if isinstance(i, dict) and self._same(i, task_id, title)), None)
             if item is None:
                 continue
+            retired = self.retired.get(day.isoformat(), set())
+            if task_id in retired or str(item.get("task_id") or "") in retired:
+                continue  # put there by a since-retired rule, not an offer the user turned down
             shown = self._local(data.get("offered_at") or "")
             at = self._local(item.get("start") or "")
             made = (f"{_day(shown.date())}, drawn up {format_clock(shown)}" if shown is not None
