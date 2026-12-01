@@ -83,6 +83,50 @@ class TestTheProfileFolder(unittest.TestCase):
             self.assertEqual(cli_brain.chosen_profile(str(home / "elsewhere")), str(home / "elsewhere"))
 
 
+@unittest.skipIf(any((Path(d) / CLI_NAME).exists() for d in ("/usr/local/bin", "/usr/bin")),
+                 "the CLI is installed system-wide on this machine")
+class TestFindingTheProgramFromTheFlatpak(unittest.TestCase):
+    """Inside the Flatpak the host's own folders can't be seen: the host is asked where the CLI is."""
+
+    def setUp(self) -> None:
+        self.sandbox_home = Path(temp_dir("thirties_cli_sandbox_"))  # nothing installed where the sandbox can see
+        self.host_home = Path("/home/quill")  # invented, and never looked at from here
+        self.asked = []
+
+    def host_with(self, *installed):
+        def run(cmd, **kwargs):
+            self.asked.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0 if cmd[-1] in installed else 1)
+        return run
+
+    def look(self, runner, flatpak=True):
+        with patch.dict(os.environ, {"HOME": str(self.sandbox_home), "PATH": str(self.sandbox_home)}), \
+                patch.object(cli_brain, "in_flatpak", return_value=flatpak), \
+                patch("thirties_core.inference.get_host_home", return_value=self.host_home):
+            return cli_brain.look_for_cli(None, runner=runner)
+
+    def test_the_host_copy_in_its_own_folder_is_found(self):
+        place = str(self.host_home / ".local" / "bin" / CLI_NAME)
+        self.assertEqual(self.look(self.host_with(place)), place)
+        self.assertEqual(self.asked[0], ["flatpak-spawn", "--host", "test", "-x", place])
+
+    def test_a_system_wide_host_copy_is_found(self):
+        self.assertEqual(self.look(self.host_with(f"/usr/bin/{CLI_NAME}")), f"/usr/bin/{CLI_NAME}")
+
+    def test_none_on_the_host_means_none_so_the_usual_assistant_answers(self):
+        self.assertIsNone(self.look(self.host_with()))
+        self.assertEqual(len(self.asked), 3)
+
+    def test_a_host_that_cant_be_asked_means_none(self):
+        def broken(cmd, **kwargs):
+            raise OSError("no portal")
+        self.assertIsNone(self.look(broken))
+
+    def test_outside_the_flatpak_the_host_is_never_asked(self):
+        self.assertIsNone(self.look(self.host_with(f"/usr/bin/{CLI_NAME}"), flatpak=False))
+        self.assertEqual(self.asked, [])
+
+
 class SecondBrainCase(AgentModeCase):
     """The agy test set-up, with the second brain picked and its CLI stood in for."""
 

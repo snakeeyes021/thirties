@@ -61,7 +61,12 @@ FAILED_RUN = "The run stopped with an error."
 
 
 def find_cli(custom_path: Optional[str] = None) -> Optional[str]:
-    """The CLI: a path given, else on PATH, else where its installer puts it (as find_agy_binary looks)."""
+    """The CLI: a path given, else on PATH, else where its installer puts it, else (inside the Flatpak) on the host,
+    as find_agy_binary looks. The test package replaces this function, so tests call look_for_cli."""
+    return look_for_cli(custom_path)
+
+
+def look_for_cli(custom_path: Optional[str] = None, runner=subprocess.run) -> Optional[str]:
     if custom_path:
         expanded = Path(os.path.expanduser(custom_path))
         if expanded.is_file() and os.access(expanded, os.X_OK):
@@ -76,6 +81,22 @@ def find_cli(custom_path: Optional[str] = None) -> Optional[str]:
                    Path("/usr/bin")):
         place = folder / CLI_NAME
         if place.is_file() and os.access(place, os.X_OK):
+            return str(place)
+    if in_flatpak():
+        return on_the_host(get_host_home(), runner)
+    return None
+
+
+def on_the_host(host_home: Path, runner=subprocess.run) -> Optional[str]:
+    """Where the CLI is on the host. Inside the Flatpak the host's own folders (its ~/.local/bin) can't be seen, so
+    the host is asked; the CLI then runs there as well (build_cli_command)."""
+    for place in (host_home / ".local" / "bin" / CLI_NAME, Path("/usr/local/bin") / CLI_NAME,
+                  Path("/usr/bin") / CLI_NAME):
+        try:
+            res = runner(["flatpak-spawn", "--host", "test", "-x", str(place)], capture_output=True, timeout=2)
+        except Exception:
+            continue
+        if res.returncode == 0:
             return str(place)
     return None
 
