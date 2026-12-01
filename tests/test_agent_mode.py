@@ -731,13 +731,12 @@ class TestTheMorningAfterAnAgentBuild(AgentTurnCase):
         self.assertNotIn("Switch on the dust extractor", titles)
         self.assertIn("Wedge the stoneware", titles)
 
-    def test_without_an_agent_morning_the_usual_turn_sets_up_the_day_as_before(self):
+    def test_the_day_is_set_up_before_the_agent_looks_even_when_it_sets_no_plan(self):
         db = self.sched.state_db
         self.say("is the kiln free?", "08:45", reply="It is.")  # no plan set: no morning yet
-        self.assertIsNone(db.get_sync_meta(f"day_set_up:{DAY.isoformat()}"))
+        self.assertTrue(db.get_sync_meta(f"day_set_up:{DAY.isoformat()}"))  # set up before Gemini looked
         self.engine.set_next_response({"role": "assistant", "content": "Usual morning.", "tool_calls": []})
         self.say("what's after the clay?", "09:15", ok=False)
-        self.assertTrue(db.get_sync_meta(f"day_set_up:{DAY.isoformat()}"))  # set up by the usual turn
         self.assertNotIn('"by": "Agent mode"', db.get_sync_meta(f"day_set_up:{DAY.isoformat()}"))
 
     def test_when_the_agent_fails_before_building_the_day_the_usual_assistant_builds_it(self):
@@ -765,7 +764,7 @@ class TestTheMorningAfterAnAgentBuild(AgentTurnCase):
         self.svc.rollover(at("09:15"))  # in Agent mode Gemini sets up the day during a chat turn, never the background
         self.assertIsNone(db.get_sync_meta(f"rollover_offered:{DAY.isoformat()}"))
 
-    def test_the_morning_reset_runs_before_the_agent_looks_and_nothing_is_placed_for_it(self):
+    def test_the_morning_reset_and_the_routines_come_before_the_agent_looks(self):
         db = self.sched.state_db
         seen = []
 
@@ -779,7 +778,44 @@ class TestTheMorningAfterAnAgentBuild(AgentTurnCase):
             self.svc.manager().send_user_message("up and about")
         self.assertEqual(seen, ["- [ ] Unlock the tool wall\n- [ ] Switch on the dust extractor\n"])
         self.assertEqual(db.get_sync_meta(f"day_started:{DAY.isoformat()}"), "done")
-        routines.assert_not_called()  # in Agent mode, placing the routines is Gemini's job
+        routines.assert_called_once()  # the routines go on before Gemini looks, as before a usual turn
+
+    def test_the_routine_steps_are_on_the_plan_when_the_agent_reads_it(self):
+        from thirties_core import routine_profile
+        routine_profile.save_placement(self.svc.manager().tools.assistant.routines, "Workshop Opening", [
+            {"time": "9:00 AM", "items": ["Unlock the tool wall", "Switch on the dust extractor"]}])
+        seen = []
+
+        def run(session, text, day):
+            seen.append(json.loads(tools_server.relay(str(session.socket_path), "read_plan", {})[0]))
+            return TurnResult(True, reply="Morning.")
+        set_debug_time(at("08:45"))
+        with patch.object(AgentSession, "run", run):
+            self.svc.manager().send_user_message("up and about")
+        titles = [i["title"] for i in seen[0]["items"]]
+        self.assertIn("Unlock the tool wall", titles)  # the routine's steps, put on by the app
+        self.assertIn("Switch on the dust extractor", titles)
+
+    def test_the_agent_is_told_what_the_set_up_put_on_once(self):
+        from thirties_core import routine_profile
+        routine_profile.save_placement(self.svc.manager().tools.assistant.routines, "Workshop Opening", [
+            {"time": "9:00 AM", "items": ["Unlock the tool wall", "Switch on the dust extractor"]}])
+        sent = []
+
+        def run(session, text, day):
+            sent.append(text)
+            return TurnResult(True, reply="Morning.")
+        m = self.svc.manager()
+        with patch.object(AgentSession, "run", run):
+            set_debug_time(at("08:45"))
+            m.send_user_message("up and about")
+            set_debug_time(at("09:15"))
+            m.send_user_message("kiln next?")
+        head, words = sent[0].split(f"\n\n{route.FROM_USER}\n")
+        self.assertTrue(head.startswith("(From Thirties, not the person:"))
+        self.assertIn("Workshop Opening at 9:00 AM", head)  # what went on, in the set-up's own summary
+        self.assertEqual(words, "up and about")
+        self.assertEqual(sent[1], "kiln next?")  # once a day: later turns go as written
 
 
 class TestQueuedListWrites(AgentModeCase):

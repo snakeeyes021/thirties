@@ -29,6 +29,10 @@ FAILED_LINE = "Gemini couldn't answer this time, so the usual assistant did."
 CHANGED_LINE = "Gemini stopped partway through after changing something. Ask again to see where things stand."
 EMPTY_REPLY = "Done."
 NOTICE_KEY = "_agent_notice"
+# What Gemini reads from the app on the turn the day was set up (never the person's words): what went on, and why
+SET_UP_LINE = ("(From Thirties, not the person: before this turn the app put the day's routines and anchors on the "
+               "plan, where they go each day. {summary} Plan the rest of the day around them.)")
+FROM_USER = "Their message:"
 
 
 def _session(manager: Any):
@@ -84,18 +88,20 @@ def _now(manager: Any):
     return get_current_time(manager.day_plan.day_start.tzinfo)
 
 
-def before_the_agent(manager: Any) -> None:
-    """What a usual turn does before its model looks, short of planning: the lists re-read, the user's message
-    stamped (the user is up; check-ins hold off while they talk), and the morning reset on the first turn of the day
-    (yesterday's routine ticks cleared). Placing the day's routines, anchors and meals is left to Gemini: in Agent
-    mode the planning is its job. None of these steps reads the user's words."""
+def before_the_agent(manager: Any) -> str:
+    """What a usual turn does before its model looks: the lists re-read, the user's message stamped (the user is
+    up; check-ins hold off while they talk), the morning reset on the first turn of the day (yesterday's routine
+    ticks cleared), and the day's routines and anchors put on, once a day, where they usually go
+    (routines.set_up_current, as before a usual turn). Meals, appointments, what's pressing and free-time picks are
+    left for Gemini to fit in. None of these steps reads the user's words. Returns what the set-up put on (its
+    own short summary), or ''."""
     manager.reload_backlog()  # anything older is from before this turn (and the privacy shield learns the lists)
     if manager.scheduler is None:
-        return
+        return ""
     manager.scheduler.state_db.set_sync_meta("last_user_message_at", _now(manager).isoformat())
     assistant = getattr(manager.tools, "assistant", None)
     if assistant is None:
-        return
+        return ""
     from thirties_core import morning
     plan = manager.day_plan
     if manager.tools.is_current(plan) and not morning.is_done(manager.scheduler.state_db, plan.target_date):
@@ -103,6 +109,11 @@ def before_the_agent(manager: Any) -> None:
             assistant.start_the_day(plan.target_date)
         except Exception as e:
             logger.warning("The morning reset failed: %s", e)
+    try:  # the routines and anchors, as before a usual turn: once a day, by its own record (day_set_up)
+        return assistant.routines.set_up_current() or ""
+    except Exception as e:
+        logger.warning("Setting up the day failed: %s", e)
+        return ""
 
 
 def morning_built(manager: Any, day: Any) -> None:
@@ -161,7 +172,7 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
         _hand_over(manager, ws, QUOTA_LINE, verdict.why)
         return None
     manager._catch_up()
-    before_the_agent(manager)
+    set_up = before_the_agent(manager)
     before = len(manager.brain.messages)
     for item in batch:
         manager.brain.messages.append({"role": "user", "content": item.text})
@@ -169,6 +180,8 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
     from thirties_core.engineer_notes import without_note  # each write's cause, as a usual turn records it
     tools.turn = f"[{via}] " + " / ".join(without_note(i.text) for i in batch)
     merged = "\n".join(i.text for i in batch)
+    if set_up:  # the app did part of the day just now: Gemini hears what, before the person's message
+        merged = f"{SET_UP_LINE.format(summary=set_up)}\n\n{FROM_USER}\n{merged}"
     try:
         with ToolBridge(session.socket_path, tools.call):
             result = session.run(merged, manager.day_plan.target_date)
