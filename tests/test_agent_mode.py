@@ -360,6 +360,27 @@ class TestWorkspace(AgentModeCase):
 
 # --- the tools ---
 
+class TestIgnoredNotes(AgentModeCase):
+    """Role ignore: never listed, read or changed in Agent mode (the usual path drops it too)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.api.notes["n_shed"] = {"id": "n_shed", "title": "Shed log", "body": "- [x] Oiled the lathe bed\n"}
+        ListCatalog(self.sched.state_db).set_role("n_shed", "ignore", "Shed log")
+
+    def test_it_is_not_in_the_lists(self):
+        out = self.call(self.tools(), "read_lists")
+        self.assertNotIn("n_shed", [n["id"] for n in out["notes"]])
+        self.assertNotIn("Oiled the lathe bed", json.dumps(out))
+
+    def test_it_cannot_be_read_or_written_by_name(self):
+        t = self.tools()
+        self.assertIn("error", self.call(t, "read_lists", note="Shed log"))
+        self.assertIn("error", self.call(t, "add_line", note="Shed log", text="Sharpen the gouges"))
+        self.assertIn("error", self.call(t, "tick_line", note="n_shed", line=1))
+        self.assertEqual(self.api.notes["n_shed"]["body"], "- [x] Oiled the lathe bed\n")  # untouched
+
+
 class TestListTools(AgentModeCase):
 
     def test_read_lists_as_written(self):
@@ -754,15 +775,12 @@ class TestTheMorningAfterAnAgentBuild(AgentTurnCase):
             self.say("what's after the clay?", "09:15", ok=False)
         again.assert_not_called()
 
-    def test_without_a_plan_for_today_no_morning_comes_from_the_background(self):
+    def test_an_answered_turn_without_a_plan_still_counts_as_the_morning(self):
         db = self.sched.state_db
-        self.say("is the kiln free?", "08:45", reply="It is.")
-        self.assertIsNone(db.get_sync_meta(f"rollover_offered:{DAY.isoformat()}"))
-        self.say("plan tomorrow then", "09:15", self.plan_today((DAY + timedelta(days=1)).isoformat()))
-        self.assertTrue(self.results[0]["ok"])
-        self.assertIsNone(db.get_sync_meta(f"rollover_offered:{DAY.isoformat()}"))  # another day isn't the morning
-        self.svc.rollover(at("09:15"))  # in Agent mode Gemini sets up the day during a chat turn, never the background
-        self.assertIsNone(db.get_sync_meta(f"rollover_offered:{DAY.isoformat()}"))
+        self.say("is the kiln free?", "08:45", reply="It is.")  # only a question: the app set the day up before it
+        self.assertEqual(db.get_sync_meta(f"rollover_offered:{DAY.isoformat()}"), "in_conversation")
+        self.svc.rollover(at("09:15"))  # and the background never builds a morning over it
+        self.assertNotIn("rollover", self.kinds())
 
     def test_the_morning_reset_and_the_routines_come_before_the_agent_looks(self):
         db = self.sched.state_db

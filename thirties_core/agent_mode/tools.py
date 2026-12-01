@@ -316,9 +316,19 @@ class AgentTools:
     # --- lists ---
 
     def _notes(self) -> List[Dict[str, Any]]:
+        """The person's notes as the app reads them: a note set to be ignored is never read, shown or written, as
+        on the usual path (backlog.load_backlog)."""
         if self.joplin is None:
             raise ToolError("No lists are connected.")
-        return list(self.joplin.fetch_active_notes() or [])
+        ignored = self._ignored()
+        return [n for n in self.joplin.fetch_active_notes() or [] if n.get("id") not in ignored]
+
+    def _ignored(self) -> set:
+        """The ids of the notes the person set to be ignored (lists.ListCatalog)."""
+        if self.scheduler is None:
+            return set()
+        from thirties_core.lists import ListCatalog
+        return {nid for nid, row in ListCatalog(self.scheduler.state_db).roles().items() if row.get("role") == "ignore"}
 
     def _note(self, note: str) -> Dict[str, Any]:
         notes = self._notes()
@@ -354,7 +364,8 @@ class AgentTools:
             return {}
         try:
             return {nid: f"{row['role']}: {ROLES[row['role']]}"
-                    for nid, row in ListCatalog(self.scheduler.state_db).roles().items() if row.get("role") in ROLES}
+                    for nid, row in ListCatalog(self.scheduler.state_db).roles().items()
+                    if row.get("role") in ROLES and row.get("role") != "ignore"}
         except Exception as e:  # the lists are still worth reading without their roles
             logger.warning("Couldn't read the list roles: %s", e)
             return {}

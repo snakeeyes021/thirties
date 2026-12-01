@@ -200,6 +200,7 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
         _hand_over(manager, ws, QUOTA_LINE if result.quota else FAILED_LINE, result.error[:200])
         return None
     _set_told(ws, False)
+    morning_built(manager, manager.day_plan.target_date)  # answered on the day, set up before it: the morning
     return _store(manager, batch, before, result.reply or EMPTY_REPLY, via), True
 
 
