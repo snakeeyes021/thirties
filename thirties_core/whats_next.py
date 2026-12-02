@@ -132,7 +132,8 @@ def render(plan: DayPlan, now: datetime, moved: Iterable[EventSpan] = (), mode: 
         return ""
     block = thirty_of(now)
     mine = _mine(plan)
-    here = [s for s in mine if s.start_dt < block + HALF and s.end_dt > block]
+    here = [s for s in mine if s.start_dt < block + HALF and s.end_dt > block
+            and (s.actual_end is None or s.actual_end > now)]  # one the user ended is over, not "Now"
     on_top = [s for s in here if not s.is_envelope]
     here = on_top or here  # what's placed on Work is what's happening; Work alone when nothing is
     upcoming = sorted((s for s in mine if s.start_dt >= block + HALF), key=lambda s: s.start_dt.timestamp())

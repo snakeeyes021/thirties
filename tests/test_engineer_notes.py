@@ -76,8 +76,6 @@ class KeptNotesTest(unittest.TestCase):
         self.assertIn("# Notes to the engineers", text)
         self.assertIn("the morning message came at 3 AM", text)
         self.assertIn("(telegram)", text)
-        names = [spec["name"] for spec in engineer_notes.ENGINEER_TOOL_SPECS]
-        self.assertEqual(names, ["note_for_engineers"])  # kept, never listed back to the user
         note = store.notes()[0]
         again = store.add("the morning message came at 3 AM", via="telegram")  # a retried turn: kept once
         self.assertEqual(again.id, note.id)

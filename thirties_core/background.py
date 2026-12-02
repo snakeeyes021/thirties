@@ -59,6 +59,8 @@ from thirties_core.holds import PASSES as HOLD_PASSES  # noqa: E402 (what a hold
 YES_KINDS = ("rollover",)  # messages that ask for a yes: a 👍 reaction on Telegram answers them
 STRETCH_MAX = timedelta(hours=3)
 QUIET_AFTER_TALK = timedelta(minutes=30)
+JUST_REPLIED = timedelta(minutes=2)  # a bell or check-in holds off this long after the assistant's answer
+REPLIED_KEY = "assistant_replied_at"  # when the extra assistant route last answered
 BELL_WAITING = "bell_waiting"  # the thirty whose start notice waits for the assistant's answer to finish
 CHECKIN_WINDOW = timedelta(minutes=10)  # a check-in goes out within this of its time, or not at all (11-06)
 CHECKIN_WAITING = "checkin_waiting"  # when the check-in that waits for the assistant's answer was due
@@ -410,10 +412,10 @@ class BackgroundService:
         or two hours passed): a bell or a check-in then says where the day stands, so coming back to the phone
         needs no "what's on now?". Otherwise the notice alone."""
         from thirties_core import whats_next
-        from thirties_core.messages import join_sections
+        from thirties_core.messages import MISSED_HEADING, MissedTracker, join_sections, missed_for
         if self._held(now):
             return status  # it won't go out: nothing counts as shown
-        from thirties_core.away import UnansweredCheckins
+        from thirties_core.away import LastSentList, UnansweredCheckins
         if UnansweredCheckins(self.scheduler.state_db).paused():
             return status  # nobody is answering: the notice alone, short (away.py)
         manager = self.manager()
@@ -421,12 +423,20 @@ class BackgroundService:
         sent = whats_next.SentSummaries(self.scheduler.state_db)
         if not (plan.day_start <= now < plan.day_end) or not sent.due(plan, now):
             return status
-        # No Not marked yet list under a notice: each item is asked about once, in its own check-in, and a list
-        # that grows block after block is nagging (fewer_messages.py). A reply the user asks for still shows it.
-        part = whats_next.summary(manager.tools, now, unmarked=[], with_now=with_now)
+        skip = {t.strip().lower() for t in asked}
+        everything = missed_for(manager.tools, now)
+        last_sent = LastSentList(self.scheduler.state_db)
+        from thirties_core.reply_extras import effective
+        wanted = effective(self.config, self.scheduler.state_db, plan.target_date)["not_marked"]  # reply_extras.py
+        unmarked = [] if not wanted or last_sent.same(now, everything) else \
+            [s for s in everything if s.title.strip().lower() not in skip]  # the list again only once it changed
+        part = whats_next.summary(manager.tools, now, unmarked=unmarked, with_now=with_now)
         if not part:
             return status
         sent.mark(plan, now)
+        if unmarked and MISSED_HEADING in part:
+            MissedTracker(self.scheduler.state_db).mark(now, unmarked)
+            last_sent.mark(now, everything)
         return join_sections(status, part)
 
     def _count_checkin(self) -> None:
@@ -476,6 +486,15 @@ class BackgroundService:
         raw = self.scheduler.state_db.get_sync_meta("last_user_message_at")
         try:
             return bool(raw) and now - datetime.fromisoformat(raw) < QUIET_AFTER_TALK
+        except ValueError:
+            return False
+
+    def _just_replied(self, now: datetime) -> bool:
+        """The assistant answered a moment ago (the answer's route stamps it): a bell or check-in now would land on top of
+        the answer, so it waits for the next tick. A stamp a few seconds ahead counts too (a stale ``now``); one far ahead (a clock set back) never holds."""
+        raw = self.scheduler.state_db.get_sync_meta(REPLIED_KEY)
+        try:
+            return bool(raw) and -JUST_REPLIED < now - datetime.fromisoformat(raw) < JUST_REPLIED
         except ValueError:
             return False
 
@@ -658,7 +677,7 @@ class BackgroundService:
         due = [s for s in due if not paused_span(db, s)]
         if not due or self._held(now, "checkin"):  # a quiet the user asked for: not asked
             return
-        if self._turn_running():  # the assistant is answering: the check-in waits for it
+        if self._turn_running() or self._just_replied(now):  # the assistant is answering or just did: it waits
             db.set_sync_meta(CHECKIN_WAITING, (min(thirty_end(s) for s in due) + grace).isoformat())
             return
         for s in due:
@@ -802,11 +821,11 @@ class BackgroundService:
             return
         try:  # the morning message just said what's on: no block notice on top of it (11-02 replay)
             morning = db.get_sync_meta("morning_sent_at")
-            if morning and timedelta(0) <= now - datetime.fromisoformat(morning) < timedelta(minutes=10):
+            if morning and abs(now - datetime.fromisoformat(morning)) < timedelta(minutes=10):  # a stamp ahead by seconds: a stale now
                 return
         except ValueError:
             pass
-        if self._turn_running():  # the assistant is answering: the bell waits for it
+        if self._turn_running() or self._just_replied(now):  # the assistant is answering or just did: it waits
             db.set_sync_meta(BELL_WAITING, block.isoformat())
             return
         sleep = [s for s in starting if s.category == SpanCategory.SLEEP]
@@ -1269,6 +1288,8 @@ class BackgroundService:
                 manager.reload_plan()  # 10:53 were listed as "not marked yet" at 11:00
         except Exception as e:
             logger.warning("Reloading the day failed: %s", e)
+        if not self._fixed_now:
+            now = max(now, self.now())  # the wait for a turn's lock may have been long: the duties see the time it is now
         try:
             up = self._up(now)
         except Exception as e:

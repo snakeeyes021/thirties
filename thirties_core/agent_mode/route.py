@@ -50,6 +50,19 @@ BRAINS = (CLI_NAME, "agy")  # what agent_brain may say; the first is the default
 SET_UP_LINE = ("(From Thirties, not the person: before this turn the app put the day's routines and anchors on the "
                "plan, where they go each day. {summary} Plan the rest of the day around them.)")
 FROM_USER = "Their message:"
+APP_SAID_LINE = ("(From Thirties, not the person: the app's last message to them, which words like \"those\", "
+                 "\"that\" or \"them\" in their message may point to, was:\n{text})")
+APP_SAID_MAX = 2000
+
+
+def last_app_message(messages: list) -> str:
+    """The conversation's last message when the app or the usual assistant wrote it (a bell, a check-in, a plan, a
+    reply of a usual turn), which the model's own session never saw; "" when the last one was theirs or its own."""
+    last = messages[-1] if messages else None
+    if not last or last.get("role") != "assistant" or last.get("kind") == "gemini_run":
+        return ""
+    text = last.get("content")
+    return text.strip()[:APP_SAID_MAX] if isinstance(text, str) else ""
 
 
 def brain_name(config: Any) -> str:
@@ -266,6 +279,7 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
     set_up = before_the_agent(manager)
     manager.tools.shown_schedule = None  # what show_schedule lays out goes under this turn's reply only (with_schedule)
     before = len(manager.brain.messages)
+    app_said = last_app_message(manager.brain.messages)  # read before this turn's messages go in
     for item in batch:
         manager.brain.messages.append({"role": "user", "content": item.text})
     tools = tools_for(manager, ws, in_turn=True)
@@ -274,8 +288,11 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
     import uuid
     tools.turn_id = uuid.uuid4().hex  # held changes of the person's own text key on it (own_text.py)
     merged = "\n".join(i.text for i in batch)
-    if set_up:  # the app did part of the day just now: Gemini hears what, before the person's message
-        merged = f"{SET_UP_LINE.format(summary=set_up)}\n\n{FROM_USER}\n{merged}"
+    facts = [SET_UP_LINE.format(summary=set_up)] if set_up else []  # the app did part of the day just now
+    if app_said:  # "those items" and "that" point at it: the model's own session never held it
+        facts.append(APP_SAID_LINE.format(text=app_said))
+    if facts:
+        merged = "\n\n".join(facts) + f"\n\n{FROM_USER}\n{merged}"
     try:
         with ToolBridge(session.socket_path, tools.call):
             result = session.run(merged, manager.day_plan.target_date)
@@ -321,13 +338,22 @@ def with_schedule(manager: Any, reply: str, changed: bool = False) -> str:
             shown = manager.tools.shown_schedule or shown
         except Exception as e:  # the view as first drawn is still better than none
             logger.warning("Drawing the day's view again failed: %s", e)
-    from thirties_core import one_schedule
+    from thirties_core import one_schedule, whats_next
+    try:  # the person has now seen the day: a notice right after carries no second schedule (conversation.py does this)
+        if manager.tools.is_current(manager.day_plan):
+            whats_next.SentSummaries(manager.scheduler.state_db).mark(manager.day_plan, _now(manager), whole_day=True)
+    except Exception as e:
+        logger.warning("Couldn't note the schedule as shown: %s", e)
     return one_schedule.place(reply, shown, manager.day_plan)
 
 
 def _store(manager: Any, batch: list, before: int, reply: str, via: str) -> str:
     from thirties_core.turns import mirror_turn
     manager.brain.messages.append({"role": "assistant", "content": reply, "kind": "gemini_run"})
+    try:  # a bell or check-in waits a moment after this answer (background.py _just_replied)
+        manager.scheduler.state_db.set_sync_meta("assistant_replied_at", _now(manager).isoformat())
+    except Exception as e:
+        logger.warning("Couldn't note the answer's time: %s", e)
     manager._stamp_arrivals(batch, before)
     manager._stamp(via)
     manager._save()

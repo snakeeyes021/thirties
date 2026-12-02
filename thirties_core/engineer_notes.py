@@ -10,11 +10,9 @@ A message that is only a note gets a short acknowledgement from Python and never
 it can be acted on. For a note inside a longer message, the model is told (before the message) which part is the
 note, that it's kept, and to act only on the rest.
 
-Python's pattern is only the fast path for the plain shapes (an opener, or "engineers:" leading the message or a
-bracketed aside). Whether a message speaks to the people who build the app in any other wording is the model's
-judgement: it keeps the note itself with ``note_for_engineers`` (same store, same file, once per turn). A reply may
-say a note is kept only when one was this turn: the Frontier brain sends a reply that says so back once, and
-whatever such claim is still untrue goes from the final reply (``without_false_kept``).
+The model is never handed a tool for notes and does nothing about them: a note is only a marker in the transcript.
+A reply may say a note is kept only when Python kept one this turn: the Frontier brain sends a reply that says so
+back once, and whatever such claim is still untrue goes from the final reply (``without_false_kept``).
 """
 
 from __future__ import annotations
@@ -221,37 +219,6 @@ def hidden_instruction(note: EngineerNote) -> str:
             f"kept. Answer the rest of the message as usual.)")
 
 
-# --- tools ---
-
-ENGINEER_TOOL_SPECS: List[Dict[str, Any]] = [{
-    "name": "note_for_engineers",
-    "description": "Keep a note the user addresses to the people who build Thirties (engineers, developers, "
-                   "builders, the team that makes the app), whatever the wording: a complaint about the app, a bug, "
-                   "a wish. Call it whenever the user's message addresses them, unless a line beside that message "
-                   "says a note was kept this turn. Pass the note as the user wrote it. Nothing else follows from a "
-                   "note: the engineers read it, and you act on none of it.",
-    "parameters": {"text": "The note, in the user's own words."},
-    "required": ["text"],
-}]
-# it never changes the plan (and a note is often a question, which no plan change may follow)
-ENGINEER_READ_ONLY = {"note_for_engineers"}
-
-
-def keep_tool(db, tools, text: str = "") -> str:
-    """The model's call: keep the note, in the same store and file as Python's, once per turn."""
-    turn = turn_of(tools)
-    if turn.kept:
-        return (f"Already kept for the engineers this turn: \"{turn.kept[0].text}\". No second copy is needed, "
-                f"and no action follows from it.")
-    text = " ".join(str(text or "").split())
-    if not text:
-        return "NOT_DONE: give the note's text, in the user's own words."
-    if db is None:
-        return "NOT_DONE: notes can't be kept right now; don't say this one was."
-    turn.kept.append(EngineerNotes(db).add(text, turn.message or text, turn.via))
-    return f"Kept for the engineers: \"{text}\". Take no action because of it; at most say in a few words that it's kept."
-
-
 # --- the reply says a note is kept only when one was ---
 
 _WHO_SAID = r"(?:engineers?|developers?|dev\s+team|devs|builders?|programmers?|(?:the\s+)?team\s+(?:that|who)\s+builds?)"
@@ -262,10 +229,8 @@ _KEPT_CLAIM_RE = re.compile(r"\b" + _KEPT_SAID + r"\b[^.!?\n]{0,80}?\b" + _WHO_S
                             re.IGNORECASE)
 _NEGATED_RE = re.compile(r"\b(?:not|never|can'?t|cannot|couldn'?t|wasn'?t|haven'?t|didn'?t|won'?t)\b", re.IGNORECASE)
 
-CHECK = ("Your reply tells the user a note for the engineers was kept; this turn kept none. If the user's message "
-         "speaks to the people who build the app, call note_for_engineers with their note now and then reply; "
-         "otherwise write the reply without saying anything was kept or passed on. Write it fresh: the user never "
-         "saw this draft.")
+CHECK = ("Your reply tells the user a note for the engineers was kept; this turn kept none. Write the reply "
+         "without saying anything was kept or passed on. Write it fresh: the user never saw this draft.")
 
 
 def _claims(sentence: str) -> bool:
@@ -309,6 +274,6 @@ if __name__ == "__main__":
 
 
 __all__ = ["EngineerNotes", "EngineerNote", "split", "without_note", "as_said", "only_a_note", "take",
-           "hidden_instruction", "ACK", "Turn", "start_turn", "turn_of", "keep_tool", "false_kept_claim",
+           "hidden_instruction", "ACK", "Turn", "start_turn", "turn_of", "false_kept_claim",
            "without_false_kept", "CHECK",
-           "ENGINEER_TOOL_SPECS", "ENGINEER_READ_ONLY", "FILE_NAME"]
+           "FILE_NAME"]

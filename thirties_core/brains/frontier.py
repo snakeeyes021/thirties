@@ -1308,8 +1308,8 @@ Taking things off today: when the user takes things off today (remove_event, cle
     # --- a note said to be kept for the engineers only when one was (engineer_notes.py) ---
 
     def _kept_for_engineers(self, reply: str, retry) -> str:
-        """A reply that says a note for the engineers is kept, when none was, goes back once: the model keeps it
-        (note_for_engineers) or drops the claim. Whatever claim is still untrue after that goes, whole."""
+        """A reply that says a note for the engineers is kept, when none was, goes back once: the model drops
+        the claim. Whatever claim is still untrue after that goes, whole."""
         from thirties_core import engineer_notes
         if not engineer_notes.false_kept_claim(self.tools, reply):
             return reply

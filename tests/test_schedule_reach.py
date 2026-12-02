@@ -80,7 +80,7 @@ class TestTheBellCarriesWhatsNext(ServiceCase):
         self.svc.starts(at("20:00"))
         self.assertTrue(self.last("start").startswith("🔔 8:00 PM: Film night\n\nNothing else is planned today.\n"
                                                       "Free 9:30 PM – 11:00 PM"), self.last("start"))  # it ran out: anew
-        self.assertNotIn("Not marked yet", self.last("start"))  # asked about in check-ins, never listed under a bell
+        self.assertIn("Not marked yet:\nSort the receipts\nDinner", self.last("start"))  # the person's setting is on
         from thirties_core.whats_next import SentSummaries
         plan = self.svc.manager().day_plan
         sent = SentSummaries(self.sched.state_db)

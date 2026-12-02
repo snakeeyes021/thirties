@@ -1233,6 +1233,40 @@ class TestTheRegularTools(AgentTurnCase):
         self.assertIn("Patch the demo tube", out)  # the view, placed by the app
         self.assertEqual(self.say("thanks", "11:15", reply="Any time."), "Any time.")  # not again
 
+    def test_the_view_counts_as_shown_so_a_notice_after_it_adds_no_second_schedule(self):
+        from thirties_core import whats_next
+        self.say("morning, I'm up", "08:40", self.plan())
+        self.say("what's on?", "10:25", ("show_schedule", {}), reply="Here's where things stand.")
+        plan = self.svc.manager().day_plan
+        sent = whats_next.SentSummaries(self.sched.state_db)
+        self.assertFalse(sent.due(plan, at("10:25") + timedelta(seconds=2)))
+
+    def test_a_bell_or_check_in_waits_just_after_an_answer(self):
+        from thirties_core.background import REPLIED_KEY
+        self.say("morning, I'm up", "08:40", self.plan())
+        self.say("thanks", "10:25", reply="Any time.")
+        self.assertTrue(self.sched.state_db.get_sync_meta(REPLIED_KEY))
+        self.assertTrue(self.svc._just_replied(at("10:25") + timedelta(seconds=2)))
+        self.assertFalse(self.svc._just_replied(at("10:25") + timedelta(minutes=3)))
+
+    def test_the_agent_hears_the_apps_last_message_for_those_items(self):
+        seen = []
+
+        def run(session, text, day):
+            seen.append(text)
+            return TurnResult(True, reply="Moved.")
+        m = self.svc.manager()
+        set_debug_time(at("10:25"))
+        m.add_assistant_message("Today's plan:\n- Wedge the stoneware\n- Patch the demo tube")
+        with patch.object(AgentSession, "run", run):
+            m.send_user_message("send that whole list over to Friday")
+            m.send_user_message("and the kiln?")  # its own session held the last reply: nothing added
+        head, words = seen[0].split(f"\n\n{route.FROM_USER}\n")
+        self.assertIn("Patch the demo tube", head)
+        self.assertTrue(head.startswith("(From Thirties, not the person:"))
+        self.assertEqual(words, "send that whole list over to Friday")
+        self.assertEqual(seen[1], "and the kiln?")
+
     def test_a_view_drawn_before_a_change_is_drawn_again(self):
         self.say("morning, I'm up", "08:45", self.plan())
         out = self.say("wedged it, what's left?", "10:45", ("show_schedule", {}),

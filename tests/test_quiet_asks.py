@@ -160,7 +160,7 @@ class TestAQuietStretchInTheBackground(ServiceCase):
         self.assertNotIn("hold", kinds)  # it ends without a message
         self.assertEqual(self.desktop[0][1], "⏰ Reminder: Bring the paddles in")
         self.assertTrue(any(k == "start" and "Film night" in b for k, b in self.desktop), self.desktop)
-        self.assertFalse(any("Sort the receipts" in b and k == "start" for k, b in self.desktop))
+        self.assertFalse(any("Sort the receipts" in b.split("\n")[0] and k == "start" for k, b in self.desktop))  # no bell of its own
 
     def test_nothing_at_all_keeps_the_reminder_for_later(self):
         from thirties_core.memory import ReminderStore

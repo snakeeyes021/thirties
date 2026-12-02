@@ -14,19 +14,18 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List
 
-from thirties_core import engineer_notes, goals, media_picks, observations, people, progress, sky, task_style, tickets
+from thirties_core import goals, media_picks, observations, people, progress, sky, task_style, tickets
 
-EXTRA_TOOL_SPECS: List[Dict[str, Any]] = [*engineer_notes.ENGINEER_TOOL_SPECS, *media_picks.MEDIA_TOOL_SPECS,
+EXTRA_TOOL_SPECS: List[Dict[str, Any]] = [*media_picks.MEDIA_TOOL_SPECS,
                                           *people.PEOPLE_TOOL_SPECS, *sky.SKY_TOOL_SPECS,
                                           *tickets.TICKET_TOOL_SPECS, *task_style.STYLE_TOOL_SPECS]
-EXTRA_READ_ONLY = (set(engineer_notes.ENGINEER_READ_ONLY) | media_picks.MEDIA_READ_ONLY | people.PEOPLE_READ_ONLY
+EXTRA_READ_ONLY = (media_picks.MEDIA_READ_ONLY | people.PEOPLE_READ_ONLY
                    | sky.SKY_READ_ONLY | task_style.STYLE_READ_ONLY)
 
 
 def extra_handlers(assistant) -> Dict[str, Callable[..., str]]:
     """The handlers, bound to the assistant's tools (``assistant._db`` is the app's database)."""
     return {
-        "note_for_engineers": lambda text="", **_: engineer_notes.keep_tool(assistant._db, assistant.pt, text),
         "suggest_media": lambda kind="", alongside="", **_: media_picks.suggest(assistant, kind, alongside),
         "log_contact": lambda person="", how="", when=None, note="", **_: people.log_contact(
             assistant, person, how, when, note),
@@ -48,8 +47,7 @@ RULES = """MORE YOU CAN DO (with the tools listed below)
 - How a day or a week went: review_day or week_overview; include what was pushed back to the backlog, as they give it.
 - When the user mentions seeing, texting, calling or spending time with someone, log_contact; how often they want to be in touch is keep_in_touch.
 - Before drafting list items for the user (a breakdown, a new project's tasks), call task_style and write them like their own lines.
-- Rush tickets at the user's theatre: rush_tickets (a daily check, only when the user turns it on).
-- When the user speaks to the people who build Thirties (a note, complaint or question for the engineers, developers or builders, in any wording) and no line beside their message says it was already kept, call note_for_engineers with it, and do nothing else because of it. Say a note is kept only when one was."""
+- Rush tickets at the user's theatre: rush_tickets (a daily check, only when the user turns it on)."""
 
 
 def prompt_section(tools) -> str:

@@ -2,9 +2,8 @@
 
 - **Python's fast path takes the bracketed shape too**: "(engineers: ...)" or "[devs - ...]" anywhere in a message
   is a note, the same as "engineers:" leading it; a bracketed "(dev-only ...)" is not.
-- **The model keeps the rest**: a message that speaks to the people who build the app in a wording the fast path
-  doesn't know reaches the model, which keeps it with note_for_engineers (same store and file as Python's), once a
-  turn, and never twice beside a note Python already kept.
+- **The model has no tool for notes**: a wording the fast path doesn't know reaches it as an ordinary message, and
+  nothing is kept or acted on because of it.
 - **"Kept" only when kept**: a reply saying a note was kept or passed on, with none kept this turn, goes back to the
   model once; a claim still untrue after that is cut. Listing the kept notes, a question, or a "can't" is no claim.
 
@@ -94,35 +93,21 @@ class KeptThroughTheTurn(unittest.TestCase):
         self.assertEqual(self.engine.call_history, [])
         self.assertEqual([n.text for n in self.notes()], ["the proof preview flips sideways on the narrow window"])
 
-    def test_a_wording_python_misses_is_kept_by_the_model(self):
-        self.engine.responses = [call("note_for_engineers", text="the toner reorder shows up on the supply list "
-                                                                 "twice again"),
-                                 reply("Kept for the people who build the app.")]
-        out = self.m.send_user_message(ASIDE)
-        self.assertIn("Kept", out)
-        notes = self.notes()
-        self.assertEqual([n.text for n in notes], ["the toner reorder shows up on the supply list twice again"])
-        self.assertEqual(notes[0].message, ASIDE)  # with the message it was said in, as the fast path keeps it
-        self.assertEqual(notes[0].via, "app")
-        self.assertIn("twice again", EngineerNotes(self.sched.state_db).file.read_text(encoding="utf-8"))
+    def test_the_assistant_gets_no_tool_for_notes_to_the_engineers(self):
+        from thirties_core.assistant_tools import ASSISTANT_TOOL_SPECS
+        # Decision of 12-02: notes to the engineers are plain markers read by the transcript readers; the assistant
+        # gets no tool for them; do not change without sign-off.
+        names = [spec["name"] for spec in ASSISTANT_TOOL_SPECS]
+        self.assertNotIn("note_for_engineers", names)
+        self.assertNotIn("engineer_notes", names)
 
-    def test_never_twice_beside_a_note_python_kept(self):
-        self.engine.responses = [call("note_for_engineers", text="the ink tally went blank after the sync"),
-                                 reply("Banner trim added; your note went to the engineers.")]
-        self.m.send_user_message("[devs - the ink tally went blank after the sync] trim the banner stock at 2:40")
-        self.assertEqual(len(self.notes()), 1)
-        self.assertTrue(self.tool_results("note_for_engineers")[0].startswith("Already kept"))
-
-    def test_a_false_claim_goes_back_and_the_model_keeps_the_note(self):
-        self.engine.responses = [reply("Noted for the engineers."),
-                                 call("note_for_engineers", text="the toner reorder shows up on the supply list "
-                                                                 "twice again"),
-                                 reply("Kept for the people who build the app.")]
+    def test_a_false_claim_goes_back_and_the_model_drops_it(self):
+        self.engine.responses = [reply("Noted for the engineers."), reply("The toner list has it twice.")]
         out = self.m.send_user_message(ASIDE)
         told = [str(m.get("content")) for m in self.engine.call_history[1] if m.get("role") == "user"]
         self.assertIn(engineer_notes.CHECK, told[-1])
-        self.assertEqual(len(self.notes()), 1)
-        self.assertIn("Kept", out)
+        self.assertEqual(self.notes(), [])
+        self.assertNotIn("engineers", out)
 
     def test_a_claim_still_untrue_after_the_rewrite_is_cut(self):
         self.engine.responses = [reply("The cutter is free all afternoon. Noted for the engineers."),
