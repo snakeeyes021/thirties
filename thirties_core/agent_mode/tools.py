@@ -278,7 +278,8 @@ def restored(value: Any) -> Any:
 # --- the tools ---
 
 READ_TOOLS = ("read_lists", "read_calendar", "read_plan", "now")
-WRITE_TOOLS = ("add_line", "tick_line", "untick_line", "edit_line", "remove_line", "set_plan")
+LIST_WRITE_TOOLS = ("add_line", "tick_line", "untick_line", "edit_line", "remove_line", "confirm_change")
+WRITE_TOOLS = LIST_WRITE_TOOLS + ("set_plan",)
 # Notes written by Gemini for itself, never journaled or counted as a write, and left out of the privacy shield
 # both ways (Gemini only ever saw shielded text, so its notes hold nothing else)
 NOTES_TOOLS = ("open_notes", "save_notes")
@@ -613,6 +614,19 @@ class AgentTools:
         self._on_plan_set = on_plan_set  # a day's plan was set (route.py: the morning counts as done)
         self.writes = 0  # this session's writes (route.py refreshes the views when any were made)
         self.turn = ""  # the user's turn these calls answer, as every write of a turn records it (current_turn)
+        self.turn_id = ""  # that turn's own id (route.py sets a fresh one each turn): held changes key on it
+        self._own_turn = None
+
+    def own_turn(self):
+        """This turn's record for own_text.py: its id, the user's words, the workspace; one per turn id."""
+        from thirties_core.agent_mode.own_text import AgentTurn
+        if self._own_turn is None or self._own_turn.id != self.turn_id:
+            self._own_turn = AgentTurn(self.turn_id, self.turn, self.notes_dir)
+        return self._own_turn
+
+    def changed_own(self) -> List[str]:
+        """Return confirmed modifications to user-authored entries during this turn for the reply footer."""
+        return list(self._own_turn.changed) if self._own_turn is not None else []
 
     # --- the dispatcher (what the MCP bridge calls) ---
 
@@ -629,7 +643,9 @@ class AgentTools:
         if fn is None:
             return json.dumps({"error": f"no tool named {name!r}"})
         from thirties_core.joplin_writeback import current_turn
+        from thirties_core.agent_mode.own_text import agent_turn
         token = current_turn.set(self.turn)  # the bridge's thread doesn't carry the turn's context
+        own = agent_turn.set(self.own_turn())  # its writes to the person's own text are held (own_text.py)
         try:
             result = fn(**args)
         except ToolError as e:
@@ -641,6 +657,7 @@ class AgentTools:
             return json.dumps(shielded({"error": f"{name} failed: {e}"}), ensure_ascii=False)
         finally:
             current_turn.reset(token)
+            agent_turn.reset(own)
         if name in WRITE_TOOLS + REGULAR_WRITE:
             self.writes += 1
             if self._on_change is not None:
@@ -876,6 +893,59 @@ class AgentTools:
 
     def t_remove_line(self, note: str, line: Any, expect: Optional[str] = None) -> Dict[str, Any]:
         return self._edit("remove_line", note, {}, self._at_line(line, expect), {"line": line, "expect": expect})
+
+    def t_confirm_change(self, id: str, quote: str = "") -> Dict[str, Any]:
+        """Write a change to the user's own text that was held (own_text.py): in a later turn than the one that
+        proposed it, or now with a quote of their words naming the line."""
+        from thirties_core.agent_mode.own_text import CONFIRMED, NEXT_TURN, load_held, log, may_confirm, save_held
+        turn = self.own_turn()
+        held = load_held(turn)
+        key = str(id or "").strip()
+        entry = held.get(key)
+        if entry is None:
+            raise ToolError("No held change has that id: it was already written, or it lapsed (a held change is "
+                            "confirmed in the turn after it was shown, or not at all). Propose it again if they want "
+                            "it.")
+        why = may_confirm(entry, turn, quote)
+        if why:
+            log(turn, "refused", key, why=why.split(":")[0])
+            raise ToolError(why)
+        writer = self._writer_factory()
+        if writer is None or not getattr(writer, "allowed", False):
+            raise ToolError("Thirties isn't allowed to change the lists on this device (Preferences › Tasks).")
+        op = writer.stamp({**entry["op"], CONFIRMED: True, NEXT_TURN: entry.get("turn") != turn.id})
+        note_id = str(op.get("note_id") or "")
+        try:  # the note as it stands, for undoing a change that has to wait for Joplin
+            seen = self._seen_body(note_id, self._note(note_id).get("body", "")) if note_id else ""
+        except ToolError:
+            seen = ""
+        state, msg = writer.submit(op)
+        if state not in ("done", "queued"):
+            raise ToolError(msg or "The change didn't go through.")
+        if state == "queued":  # journaled like _edit's waiting writes: undone from the outbox, or reverted later
+            after = ""
+            if op.get("op") == "agent_edit" and seen:
+                try:
+                    after = apply_edit(op, seen) or ""
+                except Exception:
+                    after = ""
+            self.journal.append({"kind": "note", "verb": "confirm_change", "args": {"id": key}, "note_id": note_id,
+                                 "title": entry.get("note", ""), "queued": op["_id"], "before": seen, "after": after})
+        del held[key]
+        save_held(turn, held)
+        lines = "; ".join(str(x).strip() for x in entry.get("lines") or [])
+        label = f"{entry.get('note') or 'a list'}: {lines}" + (f" → {entry['after']}" if entry.get("after") else "")
+        turn.changed.append(label)
+        log(turn, "written" if state == "done" else "queued", key, how="named" if entry.get("turn") == turn.id
+            else "next turn", lines=entry.get("lines"))
+        if state == "done":  # journaled like any Agent mode edit, so UNDO_COMMAND reverses it
+            for nid, ntitle, before, written in [e for e in getattr(writer, "last_edits", []) if e[0]]:
+                self.journal.append({"kind": "note", "verb": "confirm_change", "args": {"id": key},
+                                     "note_id": nid, "title": ntitle or entry.get("note", ""), "before": before,
+                                     "after": written})
+        from thirties_core.agent_mode import UNDO_COMMAND
+        return {"ok": True, "written" if state == "done" else "waiting": label,
+                "say": f"Tell the user which of their lines changed; {UNDO_COMMAND} takes it back."}
 
     # --- the day ---
 

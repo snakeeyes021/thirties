@@ -100,6 +100,15 @@ class AgentModeCase(unittest.TestCase):
     def call(self, tools: AgentTools, name: str, **args) -> dict:
         return json.loads(tools.call(name, args))
 
+    def confirmed(self, tools: AgentTools, name: str, **args) -> dict:
+        """A change of the person's own text: held when asked for (own_text.py), then confirmed in a later turn."""
+        import re
+        held = self.call(tools, name, **args)
+        self.assertIn("held, not written", held.get("error", ""), held)
+        change = re.search(r"change id ([0-9a-f]+)", held["error"]).group(1)
+        tools.turn_id = f"{tools.turn_id}+later"  # the person has seen it and answered
+        return self.call(tools, "confirm_change", id=change)
+
 
 # --- the switch ---
 
@@ -531,14 +540,14 @@ class TestListTools(AgentModeCase):
         self.assertIn("    - [x] Sieve it twice\n", self.api.notes["n_kiln"]["body"])
         self.call(t, "untick_line", note="Kiln Studio", line=4)
         self.assertIn("- [ ] Label the shelf bins\n", self.api.notes["n_kiln"]["body"])
-        self.call(t, "edit_line", note="Kiln Studio", line=6, text="Load the glaze kiln")
+        self.confirmed(t, "edit_line", note="Kiln Studio", line=6, text="Load the glaze kiln")
         self.assertIn("- [ ] Load the glaze kiln\n", self.api.notes["n_kiln"]["body"])
         self.call(t, "add_line", note="Kiln Studio", text="Wedge the stoneware", after_line=2, nested=True)
         lines = self.api.notes["n_kiln"]["body"].split("\n")
         self.assertEqual(lines[2], "    - [ ] Wedge the stoneware")
         self.call(t, "add_line", note="Bike Co-op", text="Order rim tape")
         self.assertEqual(self.api.notes["n_coop"]["body"], COOP + "- [ ] Order rim tape\n")
-        self.call(t, "remove_line", note="Bike Co-op", line=1, expect="Return the spoke wrench")
+        self.confirmed(t, "remove_line", note="Bike Co-op", line=1, expect="Return the spoke wrench")
         self.assertEqual(self.api.notes["n_coop"]["body"], "- [ ] Patch the demo tube\n- [ ] Order rim tape\n")
         self.assertEqual(t.writes, 6)
 
@@ -556,7 +565,7 @@ class TestListTools(AgentModeCase):
 
     def test_a_whole_note_is_never_cleared(self):
         t = self.tools()
-        self.call(t, "remove_line", note="Bike Co-op", line=1)
+        self.confirmed(t, "remove_line", note="Bike Co-op", line=1)
         out = self.call(t, "remove_line", note="Bike Co-op", line=1)
         self.assertIn("empty", out["error"])
         self.assertEqual(self.api.notes["n_coop"]["body"], "- [ ] Patch the demo tube\n")
@@ -589,7 +598,7 @@ class TestListTools(AgentModeCase):
     def test_undo_takes_back_only_the_last_write(self):
         t = self.tools()
         self.call(t, "tick_line", note="Bike Co-op", line=1)
-        self.call(t, "edit_line", note="Kiln Studio", line=2, text="Mix the tenmoku batch")
+        self.confirmed(t, "edit_line", note="Kiln Studio", line=2, text="Mix the tenmoku batch")
         ok, said = t.undo_last()
         self.assertTrue(ok, said)
         self.assertEqual(self.api.notes["n_kiln"]["body"], KILN)
@@ -1003,7 +1012,8 @@ class TestBridgeAndServer(AgentModeCase):
         self.assertIsNone(tools_server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, "/x"))
         names = [t["name"] for t in tools_server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
                                                        "/x")["result"]["tools"]]
-        self.assertEqual(names, ["read_lists", "add_line", "tick_line", "untick_line", "edit_line", "remove_line",
+        self.assertEqual(names, ["read_lists", "add_line", "tick_line", "untick_line", "edit_line", "confirm_change",
+                                 "remove_line",
                                  "read_calendar", "read_plan", "set_plan", "now", "open_notes", "save_notes",
                                  "describe_state", "query_state"])
         from thirties_core.agent_mode.tools import DATA_TOOLS, NOTES_TOOLS, OWN_TOOLS, READ_TOOLS, WRITE_TOOLS
@@ -1405,7 +1415,7 @@ class TestQueuedListWrites(AgentModeCase):
     def test_the_background_delivers_it(self):
         from thirties_core.background import BackgroundService
         self.api.up = False
-        self.call(self.tools(), "edit_line", note="Kiln Studio", line=6, text="Load the glaze kiln")
+        self.confirmed(self.tools(), "edit_line", note="Kiln Studio", line=6, text="Load the glaze kiln")
         self.api.up = True
         self.joplin.fetch_tasks.return_value = []
         svc = BackgroundService(self.sched.config, lambda *a: None, scheduler=self.sched, joplin_engine=self.joplin,
@@ -1430,7 +1440,7 @@ class TestQueuedListWrites(AgentModeCase):
         from thirties_core.joplin_writeback import JoplinWriter
         t = self.tools()
         self.api.up = False
-        self.call(t, "remove_line", note="Kiln Studio", line=4, expect="Label the shelf bins")
+        self.confirmed(t, "remove_line", note="Kiln Studio", line=4, expect="Label the shelf bins")
         self.api.up = True
         JoplinWriter(self.sched.config, self.sched.state_db, self.api).flush(launch=False)
         self.assertNotIn("Label the shelf bins", self.api.notes["n_kiln"]["body"])
@@ -1495,13 +1505,13 @@ class TestPrivacyShield(AgentModeCase):
         t = self.tools()
         self.call(t, "read_lists")
         shown = SHIELD.redact(self.CARD)
-        out = self.call(t, "edit_line", note="Kiln Studio", line=7, expect=f"Pay the glaze order with card {shown}",
+        out = self.confirmed(t, "edit_line", note="Kiln Studio", line=7, expect=f"Pay the glaze order with card {shown}",
                         text=f"Pay the glaze and kiln shelf order with card {shown}")
         self.assertTrue(out["ok"], out)
         self.assertIn(f"- [ ] Pay the glaze and kiln shelf order with card {self.CARD}\n",
                       self.api.notes["n_kiln"]["body"])
         # a private item it only saw shortened: reworded, its hidden detail stays in the list
-        out = self.call(t, "edit_line", note="Health log", line=1,
+        out = self.confirmed(t, "edit_line", note="Health log", line=1,
                         expect="Book the hearing check with the audiologist",
                         text="Book the hearing check for Thursday")
         self.assertTrue(out["ok"], out)

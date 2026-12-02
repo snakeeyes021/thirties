@@ -47,6 +47,13 @@ TOOLS = [
                     "markup of its own.",
      "inputSchema": {"type": "object", "required": ["note", "line", "text"],
                      "properties": {"note": _NOTE, "line": _LINE, "text": {"type": "string"}, "expect": _EXPECT}}},
+    {"name": "confirm_change",
+     "description": "Write a change to the user's own text that a tool held (it gave an id): in a later turn, once "
+                    "they've agreed to it; or now, with a quote of their words in this message that names the line.",
+     "inputSchema": {"type": "object", "required": ["id"],
+                     "properties": {"id": {"type": "string", "description": "The held change's id."},
+                                    "quote": {"type": "string",
+                                              "description": "Their exact words naming the line (same turn only)."}}}},
     {"name": "remove_line", "description": "Remove one line (only that line; lines nested under it stay).",
      "inputSchema": {"type": "object", "required": ["note", "line"],
                      "properties": {"note": _NOTE, "line": _LINE, "expect": _EXPECT}}},

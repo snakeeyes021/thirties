@@ -444,6 +444,13 @@ class JoplinWriter:
             # a watchlist item isn't in Joplin: it's done in Thirties' own record, never queued (one such write was
             # retried for two weeks)
             return "failed", "not a Joplin item: it's recorded in Thirties."
+        # --- Agent mode: the person's own lines change only once they named the line or saw the change
+        # (agent_mode/own_text.py); the app's own copies on Today change freely ---
+        from thirties_core.agent_mode.own_text import NEXT_TURN, check as own_text_held
+        held = own_text_held(op, self.db)
+        if held:
+            return "failed", held
+        # --- end Agent mode ---
         if current_turn.get():  # written because of a model's turn: no placeholder may reach the user's lists
             from thirties_core.privacy import leftover_placeholder
             lookup = ("title", "parent_title") if op.get("op") in LOOKUP_ONLY_OPS else ()  # what it finds, not writes
@@ -452,8 +459,9 @@ class JoplinWriter:
             if found:
                 return "failed", (f"not written: the text still holds a hidden detail ({found}) where the real "
                                   "wording goes; ask the user how it should read.")
-        # --- the user's words have to say it: dropped for good, or done (write_guard.py) ---
-        if current_turn.get():
+        # --- the user's words have to say it: dropped for good, or done (write_guard.py); a change of their own
+        # text they confirmed in a later turn, after seeing it, is their ask ---
+        if current_turn.get() and not op.get(NEXT_TURN):
             from thirties_core.write_guard import refused as unsaid
             why = unsaid(op, current_turn.get(), self.db)
             if why:

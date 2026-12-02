@@ -271,6 +271,8 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
     tools = tools_for(manager, ws, in_turn=True)
     from thirties_core.engineer_notes import without_note  # each write's cause, as a usual turn records it
     tools.turn = f"[{via}] " + " / ".join(without_note(i.text) for i in batch)
+    import uuid
+    tools.turn_id = uuid.uuid4().hex  # held changes of the person's own text key on it (own_text.py)
     merged = "\n".join(i.text for i in batch)
     if set_up:  # the app did part of the day just now: Gemini hears what, before the person's message
         merged = f"{SET_UP_LINE.format(summary=set_up)}\n\n{FROM_USER}\n{merged}"
@@ -281,6 +283,11 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
         logger.exception("The Agent mode turn failed")
         from thirties_core.agent_mode.session import TurnResult
         result = TurnResult(False, error=str(e))
+    from thirties_core.agent_mode.own_text import end_turn
+    try:  # a change of their own text held last turn and not confirmed in this one is dropped (own_text.py)
+        end_turn(tools.own_turn())
+    except OSError as e:
+        logger.warning("Couldn't settle the held changes: %s", e)
     if tools.writes:
         _refresh(manager)
     if not result.ok:
@@ -294,6 +301,10 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
     _set_told(ws, False)
     morning_built(manager, manager.day_plan.target_date)  # answered on the day, set up before it: the morning
     reply = with_schedule(manager, result.reply or EMPTY_REPLY, changed=bool(tools.writes))
+    from thirties_core.agent_mode.own_text import changed_line
+    said = changed_line(tools.changed_own())  # which of the person's own lines changed, always said (own_text.py)
+    if said:
+        reply = f"{reply}\n\n{said}"
     return _store(manager, batch, before, reply, via), True
 
 
