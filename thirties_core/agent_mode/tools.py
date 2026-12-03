@@ -1091,16 +1091,16 @@ class AgentTools:
             if entry.get("queued") and self._unqueue(entry["queued"]):  # never written: it just won't be
                 self.journal.append({"undo": entry["id"], "kind": "undo"})
                 self._changed()
-                return True, (f"Undone: Gemini's last change to \"{entry.get('title') or 'a list'}\" (it was "
+                return True, (f"Undone: the agent's last change to \"{entry.get('title') or 'a list'}\" (it was "
                               "still waiting for Joplin, so it won't be made).")
             if not writer.api.ping():
                 return False, "Joplin isn't reachable, so the change can't be undone right now."
             if not writer.revert(entry["note_id"], entry["after"], entry["before"]):
-                return False, (f"\"{entry.get('title') or 'The note'}\" has changed since, so Gemini's last "
+                return False, (f"\"{entry.get('title') or 'The note'}\" has changed since, so the agent's last "
                                "change wasn't undone.")
             self.journal.append({"undo": entry["id"], "kind": "undo"})
             self._changed()
-            return True, f"Undone: Gemini's last change to \"{entry.get('title') or 'a list'}\"."
+            return True, f"Undone: the agent's last change to \"{entry.get('title') or 'a list'}\"."
         db = self.scheduler.state_db
         from thirties_core.models import EventSpan
         for span_id in entry.get("after", []):
@@ -1110,7 +1110,7 @@ class AgentTools:
             db.upsert_span(EventSpan.from_dict(data))
         self.journal.append({"undo": entry["id"], "kind": "undo"})
         self._changed()
-        return True, "Undone: Gemini's last change to the plan."
+        return True, "Undone: the agent's last change to the plan."
 
     def _unqueue(self, op_id: str) -> bool:
         """Take a waiting write out of the outbox. False when it isn't waiting any more (it was written)."""

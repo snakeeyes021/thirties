@@ -412,7 +412,8 @@ class ConversationManager:
         # --- developer Agent mode: the turn goes to one full Gemini run, not this assistant (agent_mode/) ---
         from thirties_core import agent_mode
         if agent_mode.for_manager(self):
-            done = agent_mode.take_turn(self, batch, via)
+            from thirties_core import agent_demo  # the developer switch under it: a plain `claude` run (agent_demo/)
+            done = (agent_demo if agent_demo.for_manager(self) else agent_mode).take_turn(self, batch, via)
             if done is not None:
                 return done
             from thirties_core.agent_mode.route import with_notice

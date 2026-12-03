@@ -232,7 +232,8 @@ class TestThePreferencesPulldown(unittest.TestCase):
 
     def test_no_agent_mode_switch_in_developer_options(self) -> None:
         group = gui.settings_rows.gemini_group(gui.settings_rows.SettingsContext(self.core))
-        self.assertEqual(len(gui._rows_of_type(group, gui.Adw.SwitchRow)), 2)  # the two Gemini sources only
+        # the two Gemini sources, plus the agent demo's own switch and its shield switch (both off by default)
+        self.assertEqual(len(gui._rows_of_type(group, gui.Adw.SwitchRow)), 4)
 
     def test_picking_each_writes_its_settings(self) -> None:
         group = self.group()

@@ -75,6 +75,9 @@ _ALL = [
     Setting("assistant.brain", "device"),
     Setting("assistant.slm_model", "device"),  # the smaller model on a device where the bigger one doesn't fit (fit.py)
     Setting("assistant.agent_mode", "device"),  # the developer switch for Agent mode (agent_mode/)
+    Setting("assistant.agent_demo", "device"),  # Agent mode runs a plain `claude` instead (agent_demo/)
+    Setting("assistant.agent_demo_shield", "device"),  # the privacy shield on that path (off)
+    Setting("assistant.agent_demo_ping", "device"),  # the host command that gets the one line for the engineers
     Setting("general.latitude", "device"),
     Setting("general.longitude", "device"),
     Setting("general.timezone", "device"),

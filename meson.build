@@ -9,6 +9,9 @@ gnome = import('gnome')
 
 pkgdatadir = get_option('prefix') / get_option('datadir') / meson.project_name()
 install_subdir('thirties_core', install_dir: pkgdatadir)
+# the agent demo's blueprint (thirties_core/agent_demo/): the app's docs go with it
+install_subdir('docs', install_dir: pkgdatadir, exclude_directories: ['model_ladder'])
+install_data('AGENTS.md', 'README.md', install_dir: pkgdatadir)
 
 subdir('data')
 subdir('src')

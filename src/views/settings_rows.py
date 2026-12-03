@@ -496,6 +496,15 @@ def gemini_group(ctx: SettingsContext, on_change=None) -> Adw.PreferencesGroup:
     for row in (agy, key, api, first):
         group.add(row)
     first.set_sensitive(agy.get_active() and api.get_active())
+    for setting, title, subtitle in (
+            ("assistant.agent_demo", "Agent demo (Claude)",
+             "With One-shot agent mode chosen above, Claude runs the app directly: no Thirties rules, your real lists."),
+            ("assistant.agent_demo_shield", "Hide private details from the agent demo",
+             "Off by default: the agent demo sees your private lists as they are. When on, it hides private "
+             "details in chat and tool traffic only; the agent can still read your data directly.")):
+        demo = Adw.SwitchRow(title=title, subtitle=subtitle, active=bool(ctx.get(setting, False)))
+        demo.connect("notify::active", lambda row, _p, key=setting: ctx.set(key, row.get_active()))
+        group.add(demo)
     return group
 
 
