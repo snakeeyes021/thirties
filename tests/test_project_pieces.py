@@ -1,4 +1,4 @@
-"""A project's pieces (project_pieces.py): time past a piece's end counts, what it displaced isn't missed, a
+"""A project's pieces (project_pieces.py): time past a piece's end counts and moves nothing, a
 project's pieces go back to back, and an item with open pieces is offered with them to choose from. An invented
 project list ("Build the garden shed"); DAY is Thu Oct 15."""
 
@@ -68,39 +68,37 @@ class TestOverruns(ProjectCase):
         rec = overruns(self.sched.state_db, DAY)[0]
         self.assertEqual((rec["piece"], rec["minutes"], rec["project"]),
                          ("Order the timber", 40, "Build the garden shed"))
-        self.assertEqual([d["title"] for d in rec["displaced"]], ["Fit the door"])
         timber = next(s for s in self.t.day_plan.spans if s.title == "Order the timber")
         self.assertEqual((timber.actual_start, timber.actual_end), (at("14:00"), at("15:40")))  # its real times
 
-    def test_what_it_displaced_moves_later_today_and_is_never_a_miss(self):
-        self.t.execute("log_outcome", {"event": self.timber.id, "status": "done", "started": "2:00 PM",
-                                       "finished": "3:40 PM"})
-        door = next(s for s in self.t.day_plan.spans if s.title == "Fit the door")
-        self.assertEqual(door.status, SpanStatus.PLANNED)  # not skipped, not missed
-        self.assertGreaterEqual(door.start_dt, at("15:40"))  # after the overrun, where it fits
-        self.assertIn(door.id, displaced_ids(self.sched.state_db, DAY))
-        from thirties_core.carry import settle
-        set_debug_time(at("09:00", 1))  # it was never done, and the day ended
-        settle(self.t.assistant, DAY + timedelta(days=1))
-        self.assertIsNone(MissStreaks(self.sched.state_db).get("Fit the door"))  # not counted for the back-off
+    def test_nothing_is_moved_by_an_overrun(self):
+        before = {s.id: (s.start_dt, s.end_dt, s.status) for s in self.t.day_plan.spans if s.id != self.timber.id}
+        out = self.t.execute("log_outcome", {"event": self.timber.id, "status": "done", "started": "2:00 PM",
+                                             "finished": "3:40 PM"})
+        self.assertNotIn("moved", out)
+        after = {s.id: (s.start_dt, s.end_dt, s.status) for s in self.t.day_plan.spans if s.id != self.timber.id}
+        self.assertEqual(after, before)  # the door stays at 3:00, planned: not skipped, not missed
+        self.assertEqual(self.at_("Fit the door"), at("15:00"))
+        self.assertEqual(displaced_ids(self.sched.state_db, DAY), set())
 
-    def test_with_no_room_today_it_waits_first_for_a_later_day(self):
+    def test_with_no_room_left_today_nothing_is_taken_off_the_day(self):
         from thirties_core.carry import OpenPool
         self.put("Pottery class", "4:00 PM", 7 * 60, fixed=True)  # the rest of the evening is taken
         out = self.t.execute("log_outcome", {"event": self.timber.id, "status": "done", "started": "2:00 PM",
                                              "finished": "3:40 PM"})
-        self.assertIn("Fit the door, first thing in Saturday's plan", out)  # never tomorrow by itself (not_today.py)
-        self.assertNotIn("Fit the door", [s.title for s in self.t.day_plan.spans])
-        rec = OpenPool(self.sched.state_db).all()["fit the door"]
-        self.assertEqual(rec["start"], (DAY + timedelta(days=2)).isoformat())
+        self.assertNotIn("first thing in", out)
+        self.assertIn("Fit the door", [s.title for s in self.t.day_plan.spans])
+        self.assertEqual(self.at_("Fit the door"), at("15:00"))
+        self.assertNotIn("fit the door", OpenPool(self.sched.state_db).all())
 
-    def test_an_unrelated_item_displaced_isnt_missed_either(self):
+    def test_an_unrelated_item_under_the_overrun_stays_too(self):
         self.t.execute("remove_event", {"event": self.door.id})
         bank = self.put("Call the bank", "3:00 PM", 30, "t_bank")
         out = self.t.execute("log_outcome", {"event": self.timber.id, "status": "done", "started": "2:00 PM",
                                              "finished": "3:30 PM"})
-        self.assertIn("Not missed, just moved: Call the bank", out)
-        self.assertIn(bank.id, displaced_ids(self.sched.state_db, DAY))
+        self.assertNotIn("just moved", out)
+        self.assertEqual(self.at_("Call the bank"), at("15:00"))
+        self.assertEqual(next(s for s in self.t.day_plan.spans if s.id == bank.id).status, SpanStatus.PLANNED)
 
     def test_a_done_with_no_time_said_isnt_an_overrun(self):
         self.t.execute("log_outcome", {"event": self.timber.id, "status": "done"})

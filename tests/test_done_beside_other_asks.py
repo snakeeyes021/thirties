@@ -274,7 +274,7 @@ class TestPastDaylightIsNotBedtime(ConversationTestCase):
         facts.daylight = True
         tools._facts().set(path.id, facts)
         tools.user_message = "wrapped up at 6:10"
-        out = tools.execute("log_day_times", {"work_ended": "6:10 PM"})
+        out = tools.execute("log_day_times", {"work_ended": "6:10 PM", "replan": True})
         self.assertNotIn("bedtime", out)
         self.assertIn("Needs daylight", out)
         self.assertIn("Rake the side path", out)

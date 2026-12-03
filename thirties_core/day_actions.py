@@ -4,6 +4,8 @@
   an hour before its planned start), "Started work"; once started, or once its time is over with no start said,
   "Finished work"; once finished, nothing. A tap
   records the time through log_day_times, the same tool the assistant uses for "started work at 9:40".
+  Finishing has a second button beside it (WORK_END_REPLAN_LABEL) that also replans the rest of the day from
+  work's real end; the plain one only records the time and moves nothing.
 - **Pencilled in**: what's on a later day's list with no time yet can be done early, given a time on that
   day, moved to the day after, or dropped from that day's list.
 """
@@ -22,6 +24,8 @@ RELIABLE = ("reported", "checkin", "tracker")  # day_times.RELIABLE: times the u
 
 WORK_START, WORK_END = "start", "end"
 WORK_LABELS = {WORK_START: "Started work", WORK_END: "Finished work"}
+WORK_END_REPLAN_LABEL = "Work done, replan the day"
+WORK_END_REPLAN_TIP = "Record that work ended and replan the day from it"
 
 
 def _work(plan: DayPlan) -> Optional[EventSpan]:
@@ -54,10 +58,14 @@ def work_step(plan: DayPlan, now: Optional[datetime]) -> Optional[Tuple[str, Eve
     return None
 
 
-def work_call(step: str, now: datetime) -> Tuple[str, Dict[str, Any]]:
-    """The tool call a work button makes: the time it was tapped, as work's real start or end."""
+def work_call(step: str, now: datetime, replan: bool = False) -> Tuple[str, Dict[str, Any]]:
+    """The tool call a work button makes: the time it was tapped, as work's real start or end. ``replan`` (the
+    second finishing button) also replans the rest of the day from it."""
     key = "work_started" if step == WORK_START else "work_ended"
-    return "log_day_times", {key: format_clock(now)}
+    args: Dict[str, Any] = {key: format_clock(now)}
+    if replan and step == WORK_END:
+        args["replan"] = True
+    return "log_day_times", args
 
 
 def work_reply(result: str) -> Tuple[str, str]:
@@ -181,6 +189,6 @@ def _tick_home(assistant, row: Dict[str, str]) -> None:
         writer.submit(complete_op(home))
 
 
-__all__ = ["work_reply", "ESTIMATE_UNITS", "estimate_text", "estimate_calls", "shown_estimate", "work_step", "work_call", "work_line", "WORK_LABELS",
+__all__ = ["work_reply", "ESTIMATE_UNITS", "estimate_text", "estimate_calls", "shown_estimate", "work_step", "work_call", "work_line", "WORK_LABELS", "WORK_END_REPLAN_LABEL", "WORK_END_REPLAN_TIP",
            "WORK_START", "WORK_END", "pencil_act", "first_free_start", "PENCIL_DONE", "PENCIL_SCHEDULE",
            "PENCIL_NEXT_DAY", "PENCIL_DROP"]

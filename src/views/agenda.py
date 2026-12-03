@@ -140,6 +140,7 @@ class AgendaPage(Gtk.ScrolledWindow):
         self._tz = None
         self._work_step = None
         self.work_btn = None
+        self.work_replan_btn = None
         self.on_notice: Optional[Callable[[str], None]] = None
         # plan -> [{"title", "state", "choices": [{"how", "label", "back"}]}] (RoutineTools.day_routines)
         self.routines: Optional[Callable[[DayPlan], List[Dict[str, Any]]]] = None
@@ -187,6 +188,7 @@ class AgendaPage(Gtk.ScrolledWindow):
         from thirties_core.day_actions import work_step
         self._work_step = work_step(plan, now) if self.run_tool is not None else None  # on Work's own row
         self.work_btn = None
+        self.work_replan_btn = None
         for group in self.groups.values():
             if group is self.groups.get("now"):
                 group.set_header_suffix(None)
@@ -264,7 +266,8 @@ class AgendaPage(Gtk.ScrolledWindow):
 
     def _work_button(self, row: Adw.ActionRow) -> None:
         """Work's row gets its button: Started work, then Finished work (the time of the tap, log_day_times)."""
-        from thirties_core.day_actions import WORK_LABELS, work_line
+        from thirties_core.day_actions import (WORK_END, WORK_END_REPLAN_LABEL, WORK_END_REPLAN_TIP, WORK_LABELS,
+                                               work_line)
         kind, work = self._work_step
         row.set_subtitle(work_line(work))
         button = Gtk.Button(label=WORK_LABELS[kind], valign=Gtk.Align.CENTER, tooltip_text=f"{WORK_LABELS[kind]} now")
@@ -272,6 +275,13 @@ class AgendaPage(Gtk.ScrolledWindow):
         button.connect("clicked", lambda _b, k=kind: self._work(k))
         row.add_suffix(button)
         self.work_btn = button
+        self.work_replan_btn = None
+        if kind == WORK_END:  # finishing, and the day replanned around it
+            again = Gtk.Button(label=WORK_END_REPLAN_LABEL, valign=Gtk.Align.CENTER, tooltip_text=WORK_END_REPLAN_TIP)
+            again.add_css_class("flat")
+            again.connect("clicked", lambda _b, k=kind: self._work(k, replan=True))
+            row.add_suffix(again)
+            self.work_replan_btn = again
 
     def _fill_today_rows(self, now: datetime, listed: set) -> None:
         """Today only: Work's button on a row of its own when Work isn't listed under Now or Next (it's on Work's
@@ -285,13 +295,13 @@ class AgendaPage(Gtk.ScrolledWindow):
         if rows:
             self._add_blocks(self._group("today_rows", ""), rows)
 
-    def _work(self, kind: str) -> None:
+    def _work(self, kind: str, replan: bool = False) -> None:
         from thirties_core.astronomy import get_current_time
         from thirties_core.day_actions import work_call
         if self.run_tool is None:
             return
         now = get_current_time(self._tz)
-        result = self.run_tool(*work_call(kind, now)) or ""
+        result = self.run_tool(*work_call(kind, now, replan)) or ""
         if not result.startswith(NOT_DONE):
             self.on_work_times(result)
 

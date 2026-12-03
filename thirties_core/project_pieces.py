@@ -5,11 +5,10 @@ lines are its pieces. Four rules, all Python, none of them judgement:
 
 1. Time past a piece's end is progress. When the user reports a piece ending after its planned end (a finish time
    past it), its real times are recorded, and the minutes past its end count for the piece and for its
-   project. A small record keeps the piece, the minutes and what it displaced.
-2. Displaced isn't missed. A planned piece whose time the overrun used (by any reported overrun, of any project or
-   none) didn't happen because the user chose to keep going, not because they avoided it. It's never marked
-   skipped or missed and never counts for the back-off (backoff.py). It goes later today if there's room, else it
-   waits for the next day's plan (first among what's meant for that day).
+   project. A small record keeps the piece and the minutes.
+2. Logging never moves anything. A reported overrun, like any other outcome, leaves every other item where the
+   person put it: nothing is pushed later, taken off the day or parked for another day. The plan changes only when
+   the user asks or agrees to it (a replan, a move they ask for).
 3. A project's pieces go back to back. When a day has several pieces of one project, they're placed in one
    stretch, with anything unrelated before or after it. Fixed items and routines keep their times, and a meal
    may sit inside the stretch.
@@ -413,88 +412,24 @@ def displaced_titles(db, day: date) -> set:
 
 
 def credit_overrun(assistant, span, planned_end: datetime) -> str:
-    """A piece reported past its planned end: record it, and move what its time displaced (rules 1 and 2).
-    Returns a line for the reply."""
-    from thirties_core.clock import format_clock, format_duration
-    from thirties_core.models import SpanCategory, SpanStatus
+    """A piece reported past its planned end: record it, and count the time (rule 1). Nothing else on the day is
+    touched (rule 2). Returns a line for the reply."""
+    from thirties_core.clock import format_duration
     pt, db = assistant.pt, assistant._db
     minutes = int((span.end_dt - planned_end).total_seconds() // 60)
     if minutes <= 0:
         return ""
     notes = project_notes(db, with_backlogs=True)
     project = project_of(assistant, span, notes)
-    used_from = max(planned_end, span.start_dt)
-    displaced = [s for s in pt.day_plan.active_spans()
-                 if s.id != span.id and s.status == SpanStatus.PLANNED and not s.is_envelope and not s.tentative
-                 and s.category in (SpanCategory.ACTIVITY, SpanCategory.TASK) and s.source != "calendar"
-                 and not pt._is_fixed(s) and not pt._is_routine(s)
-                 and assistant._routine_of(s.title) is None  # a routine's step stays with its part
-                 and s.start_dt < span.end_dt and s.end_dt > used_from]
-    moved = _replace_displaced(assistant, displaced, span.end_dt) if displaced else []
     if db is not None:
         data = [r for r in _records(db)
                 if r.get("day", "") >= (pt.day_plan.target_date - timedelta(days=KEEP_DAYS)).isoformat()]
         data.append({"day": pt.day_plan.target_date.isoformat(), "piece": span.title, "task_id": span.task_id or "",
-                     "project": notes.get(project or "", ""), "minutes": minutes,
-                     "displaced": [{"id": s.id, "title": s.title} for s in displaced]})
+                     "project": notes.get(project or "", ""), "minutes": minutes})
         db.set_sync_meta(OVERRUNS_KEY, json.dumps(data))
     line = f"{format_duration(minutes)} past its planned end counts as time on {span.title}"
     line += f" and on {notes[project]}." if project else "."
-    if moved:
-        line += " Not missed, just moved: " + "; ".join(moved) + "."
     return line
-
-
-def _replace_displaced(assistant, spans: List[Any], after: datetime) -> List[str]:
-    """Each displaced item: later today where it fits (from the end of the overrun), else off today and first
-    among what's meant for a later day (the open pool; never tomorrow by itself, not_today.py). Returns how each
-    one went."""
-    from thirties_core.carry import TODAY, OpenPool
-    from thirties_core.clock import first_fitting_thirty, format_clock
-    pt = assistant.pt
-    plan = pt.day_plan
-    ids = {s.id for s in spans}
-    saved = list(plan.spans)
-    plan.spans = [s for s in plan.spans if s.id not in ids]  # their old times are free now (taken by the overrun)
-    out, later = [], []
-    try:
-        for s in sorted(spans, key=lambda s: s.start_dt):
-            length = s.end_dt - s.start_dt
-            minutes = int(length.total_seconds() // 60)
-            spot = None
-            for a, b in pt.open_windows(after=max(after, pt._now()), before=_bedtime(plan)):
-                a = max(a, first_fitting_thirty(max(after, pt._now()), minutes))
-                if b - a >= length:
-                    spot = a
-                    break
-            if spot is None:
-                later.append(s)
-                continue
-            s.start_dt, s.end_dt = spot, spot + length
-            plan.spans.append(s)
-            pt._persist(s)
-            out.append(f"{s.title}, {format_clock(spot)}")
-    except Exception:
-        plan.spans = saved  # never lose one: the plan as it was
-        raise
-    if later:
-        from thirties_core.not_today import day_words, where_to
-        for s in later:
-            if pt._state_db is not None:
-                pt._state_db.delete_span(s.id)
-        # a later day this week by fit, or the day the user named; never tomorrow by itself (not_today.py)
-        days = {s.id: where_to(pt, s.title, int((s.end_dt - s.start_dt).total_seconds() // 60),
-                               plan.target_date)[0] for s in later}
-        if pt._state_db is not None:
-            OpenPool(pt._state_db).add([{"title": s.title, "task_id": s.task_id or "", "horizon": TODAY,
-                                         "when": days[s.id].strftime("%A"),
-                                         "start": days[s.id].isoformat(), "end": days[s.id].isoformat(),
-                                         "why": "displaced when an earlier piece ran long"} for s in later],
-                                       plan.target_date)
-        out += [f"{s.title}, first thing in {day_words(days[s.id], plan.target_date)}'s plan" for s in later]
-    plan.spans.sort(key=lambda s: s.start_dt)
-    keep_together(pt, plan)
-    return out
 
 
 def _bedtime(plan) -> datetime:

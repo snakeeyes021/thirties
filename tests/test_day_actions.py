@@ -46,6 +46,12 @@ class TestWorkButton(unittest.TestCase):
         self.assertTrue(out.startswith("Recorded: finished work 4:35 PM. After work: "), out)  # and what's left
         self.assertIsNone(work_step(self.t.day_plan, at("16:40")))  # both said: no button
 
+    def test_the_replan_button_asks_for_it_and_the_plain_one_does_not(self):
+        self.assertEqual(work_call(WORK_END, at("16:35")), ("log_day_times", {"work_ended": "4:35 PM"}))
+        self.assertEqual(work_call(WORK_END, at("16:35"), replan=True),
+                         ("log_day_times", {"work_ended": "4:35 PM", "replan": True}))
+        self.assertEqual(work_call(WORK_START, at("09:40"), replan=True), ("log_day_times", {"work_started": "9:40 AM"}))
+
     def test_finished_work_even_when_the_start_was_never_said(self):
         self.assertEqual(work_step(self.t.day_plan, at("16:20"))[0], WORK_END)  # Work was until 4 PM
         self.assertIsNone(work_step(self.t.day_plan, at("19:30")))  # long after: nothing to ask

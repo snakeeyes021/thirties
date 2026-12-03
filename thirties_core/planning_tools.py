@@ -20,15 +20,8 @@ PLANNING_READ_ONLY = {"week_ahead"}
 
 
 def handlers(pt) -> Dict[str, Any]:
-    def doing(**kw: Any) -> str:
-        out = still_doing(pt, **kw)
-        from thirties_core.meals import meal_word, respace
-        if meal_word(pt._find_span(kw.get("event")).title):  # still eating: the next meal waits for it
-            spaced = respace(pt)
-            out += ("\n" + "\n".join(spaced)) if spaced else ""
-        return out
     return {
-        "still_doing": doing,
+        "still_doing": lambda **kw: still_doing(pt, **kw),
         "set_item_traits": lambda **kw: set_item_traits(pt, **kw),
         "set_days_off": lambda **kw: set_days_off(pt, **kw),
         "leave_by": lambda **kw: leave_by(pt, **kw),

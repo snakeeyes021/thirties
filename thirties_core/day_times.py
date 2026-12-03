@@ -183,22 +183,25 @@ def record_day_times(plan: DayPlan, now: datetime, *, woke: Any = None, slept: A
 WORK_KEEPS_ITS_LENGTH = False
 
 
-def replan_after_work(tools, work: EventSpan, was: Tuple[datetime, datetime], started: bool, ended: bool) -> str:
+def replan_after_work(tools, work: EventSpan, was: Tuple[datetime, datetime], started: bool, ended: bool,
+                      replan: bool = True) -> str:
     """After the user says when work started or ended: Work's expected end follows a late start, and the rest of the
     day is planned from it. What now falls inside Work, or right as it ends, moves along (placement.make_way: half
     an hour clear after work, fixed things and meals stay); an earlier end leaves the time free and says how much.
-    Returns the sentences for the reply ('' if nothing else changed)."""
+    With ``replan`` off (the default of the tool and the plain "Finished work" button) nothing is moved or
+    stretched: the times are recorded, and the reply only says what is free. Returns the sentences for the reply
+    ('' if nothing else changed)."""
     from thirties_core.breathing import AFTER_WORK
     from thirties_core.placement import apply_flow, flexible, make_way
     plan = tools.day_plan
-    if started and not ended and WORK_KEEPS_ITS_LENGTH and work.actual_end is None:
+    if replan and started and not ended and WORK_KEEPS_ITS_LENGTH and work.actual_end is None:
         length = (work.planned_end or was[1]) - (work.planned_start or was[0])
         new_end = work.start_dt + length
         if new_end != work.end_dt:
             work.end_dt = new_end
             tools._persist(work)
     out: List[str] = []
-    if work.end_dt > was[1]:
+    if work.end_dt > was[1] and replan:
         chain = sorted((s for s in plan.active_spans() if flexible(tools, plan, s) and s.start_dt >= was[1]
                         and s.time_source not in ("running", "auto_done")), key=lambda s: s.start_dt)
         flow = make_way(tools, plan, chain, {}, wall=work, wall_was=was, clear_after=AFTER_WORK)

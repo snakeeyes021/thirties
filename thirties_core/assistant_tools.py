@@ -94,11 +94,14 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
         "name": "log_day_times",
         "description": "Record when the user actually woke, went to sleep, started or finished work (\"started work "
                        "at 9:40\", \"done with work\", an answer to the morning or end-of-work question). Only what "
-                       "they said; Work and Sleep move to the real times.",
+                       "they said; Work and Sleep move to the real times. Nothing else on the plan moves unless "
+                       "replan is true.",
         "parameters": {"woke": "Clock time they woke up.", "slept": "Clock time they went to sleep.",
                        "work_started": "Clock time work started.",
                        "work_ended": "Clock time work ended, or 'now' if they're just done.",
-                       "estimated": "true if the times are your best guess rather than what the user said."},
+                       "estimated": "true if the times are your best guess rather than what the user said.",
+                       "replan": "true only when the user asks you to replan the day around when work ended (or "
+                                 "started). Left out, only the times are recorded and the plan stays as it is."},
         "required": [],
     },
     {
@@ -1674,7 +1677,7 @@ class AssistantTools(KindTools):
         said_end =finished not in (None, "") or (started not in (None, "") and duration not in (None, ""))
         credited = ""
         # a tick in the app's own controls gives the click as the end: when it was ticked, not a reported finish,
-        # so it is never an overrun that moves other items
+        # so it is never an overrun counted as time on the item
         if (st in (SpanStatus.DONE, SpanStatus.PARTIAL) and said_end and not guessed and not self.pt.by_hand
                 and span.end_dt > planned_end):
             from thirties_core.project_pieces import credit_overrun  # the user kept going: progress, not a miss
@@ -1708,10 +1711,6 @@ class AssistantTools(KindTools):
             self._tick_on_today(span.title, on_plan=True)
         if st == SpanStatus.DONE and kind == ONCE:
             self._settle_copies(span)
-        from thirties_core.meals import meal_word, respace  # the next meal is spaced from this one
-        if st != SpanStatus.SKIPPED and meal_word(span.title) and self.pt.is_current(self.pt.day_plan):
-            spaced = respace(self.pt)
-            result += ("; " + "; ".join(spaced)) if spaced else ""
         # --- skipped for today, it leaves today's list too (leave_today.py) ---
         if st == SpanStatus.SKIPPED:
             from thirties_core.leave_today import after_skip
@@ -1747,8 +1746,9 @@ class AssistantTools(KindTools):
             logger.warning("Couldn't capture the outcome's context: %s", e)
 
     def log_day_times(self, woke: Any = None, slept: Any = None, work_started: Any = None, work_ended: Any = None,
-                      estimated: Any = False, **_: Any) -> str:
+                      estimated: Any = False, replan: Any = False, **_: Any) -> str:
         """B6: actual wake, sleep and work times, on the day's Sleep and Work (thirties_core.day_times)."""
+        # the rest of the day follows work's new times only with ``replan``; without it nothing else moves
         from thirties_core.day_times import DayTimesError, record_day_times
         plan = self.pt.day_plan
         history = self._db.get_spans_between(plan.day_start - timedelta(hours=18), plan.day_end) if self._db else None
@@ -1776,7 +1776,7 @@ class AssistantTools(KindTools):
         replanned = ""
         if work is not None and work_was is not None and work in changed:
             replanned = replan_after_work(self.pt, work, work_was, work_started not in (None, ""),
-                                          work_ended not in (None, ""))
+                                          work_ended not in (None, ""), replan=_as_flag(replan))
         return "Recorded: " + ", ".join(said) + "." + (f" {replanned}" if replanned else "")
 
     def log_energy(self, level: Any, note: str = "", **_: Any) -> str:

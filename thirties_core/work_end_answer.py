@@ -3,8 +3,9 @@
 The background service asks once a day, at work's planned end, "Done with work? If so, when did you finish?"
 (day_times.due_question). A short answer to it, from the app or the phone (a plain yes, "just now", "5:15", "at
 5"), is recorded here through log_day_times, the same tool the assistant and the app's work button use. So the
-reply always says what follows: the evening planned from work's real end, and after work the daylight and dark
-thirties left with a few things that fit (day_times.replan_after_work, after_work.offer). Anything longer, a no, a
+reply says how much of the day is left after work: the daylight and dark thirties free, with a few things that fit
+(day_times.replan_after_work, after_work.offer). Nothing on the plan is moved by it: a replan is asked for with
+the app's second finishing button or by saying so. Anything longer, a no, a
 question, or an answer once the question has gone stale goes to the assistant as usual.
 
 The answer is read from the message without any note to the engineers in it (engineer_notes.without_note): a note

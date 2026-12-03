@@ -376,10 +376,23 @@ class AgendaLaneTests(unittest.TestCase):
         set_debug_time(at("16:20"))
         self.view.refresh_plan(tools.day_plan, force=True)
         self.assertEqual(agenda.work_btn.get_label(), "Finished work")
+        self.assertEqual(agenda.work_replan_btn.get_label(), "Work done, replan the day")
         agenda.work_btn.emit("clicked")
-        self.assertEqual(self.calls[-1], ("log_day_times", {"work_ended": "4:20 PM"}))
+        self.assertEqual(self.calls[-1], ("log_day_times", {"work_ended": "4:20 PM"}))  # records only: no replan
         self.view.refresh_plan(tools.day_plan, force=True)
         self.assertIsNone(agenda.work_btn)  # both said
+        self.assertIsNone(agenda.work_replan_btn)
+
+    def test_finished_work_and_replan_asks_for_the_replan(self) -> None:
+        from thirties_core.plan_tools import PlanTools
+        tools = PlanTools(self.plan, [], self.sched)
+        set_debug_time(at("16:20"))
+        self.view.set_actions(lambda name, args: self.calls.append((name, args)) or tools.execute(name, args), None)
+        self.view.agenda.on_work_times = lambda result: None
+        self.view.refresh_plan(self.plan)
+        agenda = self.view.agenda
+        agenda.work_replan_btn.emit("clicked")
+        self.assertEqual(self.calls[-1], ("log_day_times", {"work_ended": "4:20 PM", "replan": True}))
 
     def test_the_agenda_has_no_energy_row(self) -> None:
         self.view.refresh_plan(self.plan)

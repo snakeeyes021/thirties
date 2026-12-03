@@ -1,5 +1,5 @@
 """The day making way: still doing it, auto-done after a stated length, smart pushing,
-meals spaced from when they were really eaten, breathing room and the day replanned from work.
+breathing room and the day replanned from work.
 Invented items throughout."""
 
 import unittest
@@ -219,32 +219,6 @@ class SmartPush(Case):
         self.assertEqual(times(t, "Sort the mail"), ("12:00 PM", "1:00 PM"))  # jumps it
 
 
-class MealSpacing(Case):
-    """The next meal is spaced from when the last one was really eaten."""
-
-    def test_a_late_breakfast_moves_lunch_later_once(self):
-        t = tools_for(now="07:30")
-        add(t, "Breakfast", "8:00 AM", 30)
-        add(t, "Lunch", "12:00 PM", 30)
-        set_debug_time(at("11:05"))
-        out = t.execute("log_outcome", {"event": "Breakfast", "status": "done", "started": "10:30 AM",
-                                        "finished": "11:00 AM"})
-        self.assertEqual(times(t, "Lunch"), ("1:30 PM", "2:00 PM"))  # inside its window, not twelve minutes on
-        self.assertIn("Lunch moved to 1:30 PM", out)
-        t.user_message = "actually put lunch at 12:30"
-        t.execute("update_event", {"event": "Lunch", "start": "12:30 PM"})
-        t.assistant.settle_moot()
-        self.assertEqual(times(t, "Lunch"), ("12:30 PM", "1:00 PM"))  # the user's time: not moved again
-
-    def test_still_eating_breakfast(self):
-        t = tools_for(now="07:30")
-        add(t, "Breakfast", "10:00 AM", 30)
-        add(t, "Lunch", "11:30 AM", 30)
-        set_debug_time(at("10:25"))
-        t.execute("still_doing", {"event": "Breakfast"})
-        self.assertEqual(times(t, "Lunch"), ("1:30 PM", "2:00 PM"))
-
-
 class BreathingRoom(Case):
     """Thirties doesn't pack the day: half an hour clear after work, and a free thirty after a long run."""
 
@@ -274,7 +248,7 @@ class BreathingRoom(Case):
 
 
 class WorkReplans(Case):
-    """Saying when work ended replans the rest of the day."""
+    """Saying when work ended, and asking for a replan, lays the rest of the day out from it."""
 
     def test_work_ran_long_and_the_evening_moves_along(self):
         t = tools_for(now="12:00", work=True)
@@ -283,7 +257,8 @@ class WorkReplans(Case):
         add(t, "Read", "8:00 PM", 60)
         set_debug_time(at("17:10"))
         t.user_message = "finished work at 5"
-        out = t.execute("log_day_times", {"work_ended": "5:00 PM"})
+        said = "5:00 PM"
+        out = t.execute("log_day_times", {"work_ended": said, "replan": True})
         # half an hour clear after work, then dinner stays where it is and groceries goes after it
         self.assertEqual(times(t, "Dinner"), ("6:00 PM", "7:00 PM"))
         self.assertEqual(times(t, "Groceries"), ("7:00 PM", "8:00 PM"))
