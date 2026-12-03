@@ -3,11 +3,12 @@
 - **Started, not done.** "The dishwasher's going", "I'm in the shower now", "heading out for errands": something has
   begun. It's done only when the user says it's finished. ``only_started`` reads the user's words about one item
   (the clause that names it), so log_outcome never marks done what was only started.
-- **Doing now** (PlanTools.doing_now): the item goes in the current block, started now, and the flexible things
-  planned in its time move to the first free stretch after it: the user isn't doing them now. Something that runs
-  by itself (a dishwasher, a load of laundry) is only recorded as started; nothing moves for it.
-- **A gap the user asks for** (rest, a break, a nap) keeps its time like a fixed item: nothing new is placed in it,
-  a redraw goes around it, and what was planned there moves out (``is_rest``).
+- **Doing now** (PlanTools.doing_now): the start is recorded as a fact and nothing moves. An item on the plan keeps
+  its place (in_progress.start_now); a new one is added in the current block. Nothing planned in its time moves
+  out of the way: the user asks for a replan if they want one.
+- **A gap the user asks for** (rest, a break, a nap), now or at a time, is the exception: it keeps its time like a
+  fixed item, nothing new is placed in it, a redraw goes around it, and what was planned there moves out
+  (``is_rest``).
 """
 
 from __future__ import annotations

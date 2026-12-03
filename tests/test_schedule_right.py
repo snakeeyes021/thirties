@@ -323,7 +323,8 @@ class TestStartedIsNotDone(RoutineCase):
     def test_something_that_runs_by_itself_is_recorded_as_started_and_moves_nothing(self):
         self.t.user_message = "the dishwasher's going"
         out = self.t.execute("doing_now", {"item": "Run the dishwasher", "by_itself": True})
-        self.assertIn("not done yet", out)
+        self.assertIn("started at 5:05", out)
+        self.assertIn("not done", out)
         washer = next(s for s in self.t.day_plan.spans if s.title == "Run the dishwasher")
         shower = next(s for s in self.t.day_plan.spans if s.title == "Take a shower")
         self.assertEqual((washer.status, washer.actual_start), (SpanStatus.PLANNED, at("17:05")))
@@ -343,25 +344,25 @@ class TestWhatTheyreDoingNowIsThePlan(RoutineCase):
     def start_of(self, title):
         return next(s.start_dt for s in self.t.day_plan.spans if s.title == title)
 
-    def test_heading_out_moves_what_was_planned_then(self):
+    def test_heading_out_adds_the_new_item_and_moves_nothing_planned(self):
         self.t.user_message = "heading out on errands till 6"
         out = self.t.execute("doing_now", {"item": "Errands", "until": "6:00 PM"})
-        self.assertIn("moved Take a shower to 6:00 PM", out)
+        self.assertIn("nothing else moved", out)
         self.assertEqual(self.start_of("Errands"), at("17:00"))
-        self.assertEqual(self.start_of("Take a shower"), at("18:00"))
-        self.assertGreaterEqual(self.start_of("Water the garden"), at("18:00"))
+        self.assertEqual(self.start_of("Take a shower"), at("17:00"))  # still where it was planned
+        self.assertEqual(self.start_of("Water the garden"), at("17:30"))
         errands = next(s for s in self.t.day_plan.spans if s.title == "Errands")
         self.assertEqual((errands.status, errands.actual_start), (SpanStatus.PLANNED, at("17:05")))
         from thirties_core.messages import status_line
-        now = status_line(self.t.day_plan, at("17:05"))
-        self.assertIn("Errands", now)
-        self.assertNotIn("shower", now.lower())
+        self.assertIn("Errands", status_line(self.t.day_plan, at("17:05")))
 
-    def test_an_item_on_the_plan_comes_to_now(self):
+    def test_an_item_on_the_plan_that_starts_now_keeps_its_place(self):
         self.t.user_message = "actually watering the garden now"
-        self.t.execute("doing_now", {"item": "Water the garden"})
-        self.assertEqual(self.start_of("Water the garden"), at("17:00"))
-        self.assertGreaterEqual(self.start_of("Take a shower"), at("17:30"))
+        out = self.t.execute("doing_now", {"item": "Water the garden"})
+        self.assertIn("started at 5:05", out)
+        garden = next(s for s in self.t.day_plan.spans if s.title == "Water the garden")
+        self.assertEqual((garden.start_dt, garden.actual_start), (at("17:30"), at("17:05")))
+        self.assertEqual(self.start_of("Take a shower"), at("17:00"))
 
     def test_a_rest_they_ask_for_keeps_its_time(self):
         set_debug_time(at("16:10"))
@@ -467,15 +468,16 @@ class TestTheReleaseCheckDays(RoutineCase):
         out = self.t.execute("log_outcome", {"event": "Wash the duvet cover", "status": "done"})
         self.assertTrue(out.startswith(NOT_DONE), out)
 
-    def test_out_on_errands_moves_whats_planned_now(self):
+    def test_out_on_errands_starts_them_now_and_leaves_what_is_planned(self):
         set_debug_time(at("17:05"))
         self.add("Take a shower", "5:00 PM", 30)
         self.add("Recycling run & hardware store", "5:30 PM", 40)
         self.t.user_message = "taking the boxes down now, heading to the hardware store after"
         self.t.execute("update_event", {"event": "Recycling run & hardware store", "start": "5:05 PM"})
         errands = self.span("Recycling run & hardware store")
-        self.assertLessEqual(errands.start_dt, at("17:05"))
-        self.assertGreaterEqual(self.span("Take a shower").start_dt, errands.end_dt)
+        self.assertLessEqual(errands.start_dt, at("17:05"))  # the user gave it this time
+        self.assertEqual(errands.actual_start, at("17:05"))
+        self.assertEqual(self.span("Take a shower").start_dt, at("17:00"))  # nothing is pushed for it
 
     def test_a_time_the_model_passes_for_this_morning_stands(self):
         set_debug_time(at("16:01"))

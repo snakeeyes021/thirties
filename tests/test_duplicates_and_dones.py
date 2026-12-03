@@ -201,14 +201,15 @@ class TestStartedByItsListId(ConversationTestCase):
     def planned(self):
         return [s for s in self.manager.day_plan.spans if s.title == WEDGE]
 
-    def test_start_now_moves_the_planned_one_and_the_done_records(self):
+    def test_start_now_records_the_start_on_the_planned_one_and_the_done_records(self):
         set_debug_time(at("18:00"))
         self.engine.set_next_response(reply(f'CALL doing_now {{"item": "{WEDGE_ID}"}}'))
         self.engine.set_next_response(reply("Wedging now."))
         self.manager.send_user_message("wedging the clay now instead of at 8, paddling after")
         spans = self.planned()
-        self.assertEqual(len(spans), 1, [(s.start_dt, s.status) for s in spans])
-        self.assertEqual(spans[0].start_dt, at("18:00"))
+        self.assertEqual(len(spans), 1, [(s.start_dt, s.status) for s in spans])  # never a second copy
+        self.assertEqual((spans[0].start_dt, spans[0].end_dt), (at("20:00"), at("20:30")))  # it keeps its place
+        self.assertEqual(spans[0].actual_start, at("18:00"))  # the start is recorded as a fact
         set_debug_time(at("18:35"))
         self.engine.set_next_response(reply(f'CALL log_outcome {{"event": "{spans[0].id}", "status": "done"}}'))
         self.engine.set_next_response(reply("Marked."))

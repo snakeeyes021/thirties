@@ -43,7 +43,7 @@
   <releases>
     <release version="0.4.0" date="2026-11-15" type="development">
       <description>
-        <p>One conversation on the desktop and the phone, what's next without asking, a schedule that keeps to what you said, a day that makes way for what you're really doing, the days ahead in pencil, Month and Year in the Timeline, projects that move a piece at a time, and help with people, goals, reading and watching.</p>
+        <p>One conversation on the desktop and the phone, what's next without asking, a schedule that keeps to what you said, a day that keeps a true record of what you're really doing, the days ahead in pencil, Month and Year in the Timeline, projects that move a piece at a time, and help with people, goals, reading and watching.</p>
         <ul>
           <li>The app's chat and Telegram are one conversation: the same messages, in the same words, in both. The morning message is in the day it opens, and Telegram commands and their replies show in the app too</li>
           <li>When the assistant's usage limit is reached, a simpler assistant answers until it's back, and Thirties says so once; if none is available, your lists, the Day page and ticking things off still work, and your message is answered when the assistant returns</li>
@@ -60,7 +60,7 @@
           <li>Every message is plain lines: nothing already done is listed unless you ask what got done, and a list item is always named, never shown as a code</li>
           <li>The schedule holds your own items, each once, and nothing comes off it unless you ask. An item you put on a later day stays off today until you bring it up</li>
           <li>Before a reply goes out, what it says is checked against the plan: a move it mentions has to be on the plan, only what's finished is marked done, and a question changes nothing</li>
-          <li>Started isn't done: an item is done when you say it's finished. What you say you're doing now, or a rest you ask for, takes its time, and what's in the way moves</li>
+          <li>Started isn't done: an item is done when you say it's finished. Telling Thirties that something has begun notes when and leaves the plan as it is; a rest you ask for takes its time, and what's in the way moves</li>
           <li>Anything you ask for today gets a time on today's plan, including an item added to a list for today and one pinned to the day</li>
           <li>Free time stays free unless you fill it, and when the day is full Thirties says where things go instead of offering to drop them</li>
           <li>Asked to choose, Thirties chooses and says why; told to stop doing something, it stops; asked why something is where it is, it answers from what it has on record</li>
@@ -71,8 +71,8 @@
           <li>Every project gets a small piece offered each day, and a part that ran long two days out of three gets more time the next time</li>
           <li>A project's backlog stays off your day: a ticket from it, or a line written like one, goes on the plan only when you name it</li>
           <li>A routine already on the plan moves when you place it again, and on a crowded day a later part of it goes at its usual fallback time. A step done late one day doesn't change where it goes the next</li>
-          <li>Say you're still doing something and it stretches to when you'll really finish, with what follows moving along only as far as it has to. Give it a length and it's marked done by itself</li>
-          <li>Pushing the day back moves only what has to move: meals stay close to their times, fixed events stay put, and the half hour after work stays clear. Meals are spaced from when you really ate</li>
+          <li>Telling Thirties you are partway through an item records that and leaves the rest of the plan alone; the day is replanned only when you say so. Ask for it to be marked done by itself after a length or at a time, and it is</li>
+          <li>Pushing the day back moves only what has to move: meals stay close to their times, fixed events stay put, and the half hour after work stays clear</li>
           <li>Say you're off work and Work comes off those days</li>
           <li>An item can keep its own rules: nothing may overlap it, it depends on someone else, someone else sets its day and time, you have to set off for it by a certain time, or another item always follows it</li>
           <li>Say how you feel and how much time you have, and what's offered fits: lighter things on a low day, bigger ones when you have energy to spare</li>

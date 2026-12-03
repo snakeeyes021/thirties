@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS plan_changes (
 _INDEX = "CREATE INDEX IF NOT EXISTS plan_changes_by_span ON plan_changes (span_id)"
 
 # The fields a person would call "a change"; the rest of a span (notes, facts) is not logged.
-_FIELDS = ("title", "start_dt", "end_dt", "status", "actual_start", "actual_end", "tentative", "shown_only")
+_FIELDS = ("title", "start_dt", "end_dt", "status", "actual_start", "actual_end", "tentative", "shown_only",
+           "last_going")
 
 
 @dataclass
@@ -160,6 +161,8 @@ def _change(before: Dict[str, Any], after: Dict[str, Any]) -> str:
         kinds.append(f"marked {after.get('status')}")
     if (before.get("actual_start"), before.get("actual_end")) != (after.get("actual_start"), after.get("actual_end")):
         kinds.append("actual time recorded")
+    if before.get("last_going") != after.get("last_going"):
+        kinds.append("said still going")
     if before.get("tentative") != after.get("tentative") or before.get("shown_only") != after.get("shown_only"):
         kinds.append("confirmed" if before.get("tentative") and not after.get("tentative") else "changed how it shows")
     return ", ".join(kinds)

@@ -76,13 +76,16 @@ class TestNoRawCalendarIdAsATitle(CalendarNowBase):
         self.assert_no_raw_titles()
 
 
-class TestDoingNowOnAnItemStillMovesIt(CalendarNowBase):
+class TestDoingNowOnAnItemOnThePlanOnlyRecordsIt(CalendarNowBase):
     def test_a_planned_item_starts_now(self):
+        before = self.layout()
+        planned_start, planned_end = self.span(LIMBS).start_dt, self.span(LIMBS).end_dt
         out = self.say("gessoing the marionette limbs now", "doing_now", {"item": LIMBS})
         self.assertFalse(out.startswith(NOT_DONE), out)
-        self.assertIn("not done yet", out)
+        self.assertIn("started at 10:20", out)
+        self.assertIn("The plan is unchanged", out)
         limbs = self.span(LIMBS)
         self.assertEqual((limbs.status, limbs.actual_start), (SpanStatus.PLANNED, at("10:20")))
-        self.assertLessEqual(limbs.start_dt, at("10:20"))
-        self.assertEqual(limbs.end_dt - limbs.start_dt, at("11:50") - at("11:10"))
+        self.assertEqual((limbs.start_dt, limbs.end_dt), (planned_start, planned_end))  # it keeps its place
+        self.assertEqual(self.layout(), before)  # the rest stays put
         self.assert_no_raw_titles()

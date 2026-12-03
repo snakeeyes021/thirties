@@ -6,7 +6,7 @@ An item can end up on the day twice without anyone asking for a second session:
   back over the gap leaves the other part sitting inside it, the same item listed twice at once. A copy whose whole
   time lies inside another copy of the same item is folded into it (merge_covered).
 - **Started by its list id.** When doing_now names a list line whose item sits later on the plan, that planned
-  copy moves to now: the id finds it (planned_copy), and no second copy is added.
+  copy gets the start recorded and keeps its place: the id finds it (planned_copy), and no second copy is added.
 - **Taking a copy off.** A copy inside another copy's time adds nothing, so it can come off whenever the plan
   holds it (covered); and when the user says an item is on the plan twice ("the trimming is on there twice"), the
   extra copy of the item their words fit comes off, even when the word they used is one another item shares
@@ -86,7 +86,7 @@ def extra_copy(pt: "PlanTools", span: "EventSpan") -> bool:
 
 
 def planned_copy(pt: "PlanTools", item: object) -> Optional["EventSpan"]:
-    """The planned copy of the item given by its list line's id (or words), for doing_now to move to now: the only
+    """The planned copy of the item given by its list line's id (or words), for doing_now to record the start on: the only
     one, or of several the one starting nearest to now. None when the day doesn't have it planned."""
     from thirties_core.titles import is_raw_id
     ref = str(item or "").strip()

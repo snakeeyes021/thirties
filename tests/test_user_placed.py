@@ -4,8 +4,8 @@ Seen in simulated days: the user moved an item to an hour they were happy with, 
 it early; starting it pushed theirs an hour and a half later. An item the user said was under way was moved to the
 afternoon in a reply about when it ends. An item the user said wasn't due yet came off the plan. Now:
 
-- starting something now leaves an item the user placed (by naming it in a move, or by giving its time) where it is,
-  alongside, and says so;
+- starting something now moves nothing, so an item the user placed (by naming it in a move, or by giving its time)
+  stays where it is;
 - an item under way keeps its start unless the user gives it another time; its end can change;
 - "it isn't time for X yet" keeps X on the plan.
 
@@ -57,9 +57,10 @@ class TestStartingSomethingEarly(PlacedCase):
         set_debug_time(at("19:05"))
         out = self.say("diving into the glaze test tiles right away", "doing_now", {"item": "Sort the glaze tests"})
         self.assertFalse(out.startswith(NOT_DONE), out)
-        self.assertEqual(self.span("Sort the glaze tests").start_dt, at("19:00"))
+        glaze = self.span("Sort the glaze tests")
+        self.assertEqual((glaze.start_dt, glaze.actual_start), (at("19:30"), at("19:05")))  # its start is recorded only
         self.assertEqual(self.span("Wax the canoe paddle").start_dt, at("19:00"))  # not pushed to 8:30
-        self.assertIn("Wax the canoe paddle stays at 7:00 PM", out)
+        self.assertNotIn("moved", out)
 
     def test_an_item_at_a_time_the_user_gave_stays(self):
         out = self.say("paddle waxing at 7 please", "update_event", {"event": "Wax the canoe paddle", "start": "7:00 PM"})
@@ -68,12 +69,13 @@ class TestStartingSomethingEarly(PlacedCase):
         self.say("diving into the glaze test tiles right away", "doing_now", {"item": "Sort the glaze tests"})
         self.assertEqual(self.span("Wax the canoe paddle").start_dt, at("19:00"))
 
-    def test_what_thirties_placed_itself_still_makes_room(self):
+    def test_what_thirties_placed_itself_stays_too(self):
         out = self.t.execute("update_event", {"event": "Wax the canoe paddle", "start": "7:00 PM"})  # nobody talking
         self.assertFalse(out.startswith(NOT_DONE), out)
         set_debug_time(at("19:05"))
         self.say("diving into the glaze test tiles right away", "doing_now", {"item": "Sort the glaze tests"})
-        self.assertEqual(self.span("Wax the canoe paddle").start_dt, at("20:30"))
+        self.assertEqual(self.span("Wax the canoe paddle").start_dt, at("19:00"))  # starting never pushes anything
+        self.assertEqual(self.span("Sort the glaze tests").start_dt, at("19:30"))
 
     def test_in_a_turn_with_the_model(self):
         self.say("could the paddle job slide a little later, once supper's eaten?", "update_event",

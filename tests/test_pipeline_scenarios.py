@@ -31,6 +31,20 @@ class TestOutcomes(SlmTestCase):
         self.assertNotIn("couldn't find", out)
         self.assertIn("Sketch garden poster ideas", out)
 
+    def test_starting_an_item_early_moves_nothing(self):
+        """Saying something has started records the start; no item moves, and the plan stays as planned."""
+        self.add("Sketch garden poster ideas", "9:00 PM")
+        self.add("Water the ferns", "8:15 PM")
+        set_debug_time(at("20:10"))
+        before = {t: (span(self.m.day_plan, t).start_dt, span(self.m.day_plan, t).end_dt)
+                  for t in ("Sketch garden poster ideas", "Water the ferns")}
+        out = self.say("sketching now", {"type": "outcome", "target": "Sketch garden poster ideas",
+                                         "status": "started"})
+        self.assertIn("Sketch garden poster ideas", out)
+        after = {t: (span(self.m.day_plan, t).start_dt, span(self.m.day_plan, t).end_dt) for t in before}
+        self.assertEqual(after, before)
+        self.assertIsNotNone(span(self.m.day_plan, "Sketch garden poster ideas").actual_start)
+
     def test_done_late_by_part_of_its_name(self):
         """At the bedtime check-in an item named by part of its title, done earlier, wasn't found."""
         self.add("Prep logo concepts", "7:00 PM")

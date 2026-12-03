@@ -614,11 +614,14 @@ class TestFromTheMilestoneRun(SlmTestCase):
     def test_starting_something_isnt_finishing_it(self):
         self.say("laundry at 5", {"type": "add", "title": "Laundry", "start": "5:00 PM", "duration": "1 hour"})
         out = self.say("starting laundry now", {"type": "outcome", "target": "laundry", "status": "done"})
-        self.assertTrue(out.startswith("Got it, Laundry is underway: moved to 4:40 PM – 5:40 PM."), out)  # the plan follows
+        self.assertEqual(out, "Got it, Laundry is underway. The plan is unchanged.")  # the start is noted, nothing moves
         laundry = next(s for s in self.m.day_plan.spans if s.title == "Laundry")
         self.assertEqual(laundry.status.value, "planned")
+        self.assertEqual(laundry.start_dt.strftime("%H:%M"), "17:00")
+        self.assertIsNotNone(laundry.actual_start)
         out = self.say("still on laundry", {"type": "outcome", "target": "laundry", "status": "started"})
-        self.assertEqual(out, "Got it, Laundry is underway.")  # already running: nothing moves
+        self.assertEqual(out, "Got it, Laundry is underway. The plan is unchanged.")  # already running: nothing moves
+        self.assertEqual(laundry.start_dt.strftime("%H:%M"), "17:00")
 
     def test_done_words_win_over_starting_words(self):
         from thirties_core.brains.slm.brain import FINISHED_RE, STARTING_RE

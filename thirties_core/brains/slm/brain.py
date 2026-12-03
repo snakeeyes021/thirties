@@ -1435,22 +1435,14 @@ class SlmBrain(ParityActions, TiredDay, HorizonTalk):
                 if not s.is_envelope and s.source != "calendar" and s.title.strip().lower() in text]
 
     def _underway(self, span: EventSpan, said: Any) -> Tuple[str, bool]:
-        """Something has started: if it was planned for another time, it moves to start when it did (its length
-        kept), so the plan matches what's happening."""
-        try:
-            t = self._loose_time(said, prefer_future=False, recent_past=True) if said else None
-        except ClockError:
-            t = None
-        t = t or self._now().replace(second=0, microsecond=0)
+        """Something has started: when it began is recorded and the plan stays as it is (doing_now); a replan is
+        the user's to ask for."""
         self._remember(span)
-        if span.start_dt <= t < span.end_dt:
-            return f"Got it, {span.title} is underway.", False
-        ok, out = self._run("update_event", {"event": span.id, "start": self._clock_arg(t)})
+        ok, out = self._run("doing_now", {"item": span.id})
         if not ok:
-            return f"Got it, {span.title} is underway. I couldn't move it to now: {out}", False
-        moved = self.tools.day_plan.get_span(span.id) or span
-        return (f"Got it, {span.title} is underway: moved to {format_clock(moved.start_dt)} – "
-                f"{format_clock(moved.end_dt)}."), True
+            return f"Got it, {span.title} is underway. I couldn't note when it began: {out}", False
+        return f"Got it, {span.title} is underway. The plan is unchanged.", False
+
 
     def _do_outcome(self, a: Action) -> Tuple[str, bool]:
         ref = a.get("target") or a.get("title") or ""

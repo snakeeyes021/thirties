@@ -41,9 +41,9 @@ if TYPE_CHECKING:
     from thirties_core.models import EventSpan
     from thirties_core.plan_tools import PlanTools
 
-# Starting something now moves what it covers out of its way (PlanTools._make_room), but only this far past where
-# it was: further than that, it stays alongside and the result says so (an item planned for the afternoon was sent
-# to the night, unasked)
+# Making room for a gap the user asked for moves what it covers out of its way (PlanTools._make_room), but only this
+# far past where it was: further than that, it stays alongside and the result says so (an item planned for the
+# afternoon was sent to the night, unasked). Starting something now makes no room at all (PlanTools.doing_now).
 MAKE_ROOM_REACH = timedelta(hours=2)
 # a change to the whole plan, or a stretch of it, said outright: which items is then the model's to say
 BULK_CHANGE_RE = re.compile(

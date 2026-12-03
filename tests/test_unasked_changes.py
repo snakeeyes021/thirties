@@ -13,7 +13,8 @@ item already under way, and another planned beside it, hours later. Now:
 - nobody talking (the app's own controls, the background), and Thirties' own code calling a tool, are never held
   here;
 - saving a bedtime leaves the usual work hours and today's Work as they were;
-- starting something now never moves an item already under way, and moves what it covers only nearby.
+- starting something now records when it began and moves nothing: not an item already under way, and not
+  what it covers (a replan is for the user to ask).
 
 On invented items only.
 """
@@ -166,22 +167,26 @@ class TestStartingSomethingNow(UnaskedCase):
         set_debug_time(at("13:40"))
         self.say("starting the fern now, it'll take a couple of hours", "doing_now",
                  {"item": "Repot the fern", "duration": "2 hours"})
+        fern = self.span("Repot the fern")
+        self.assertEqual((fern.start_dt, fern.actual_start), (at("14:00"), at("13:40")))  # its start is only recorded
         set_debug_time(at("14:10"))
         out = self.say("grabbing a quick sandwich now", "doing_now", {"item": "Quick sandwich", "duration": "20 min"})
         self.assertFalse(out.startswith(NOT_DONE), out)
-        fern = self.span("Repot the fern")
-        self.assertEqual(fern.start_dt, at("13:30"))  # still where it's going on, not sent to the evening
+        self.assertEqual(fern.start_dt, at("14:00"))  # still where it's going on, not sent to the evening
+        self.assertEqual(self.span("Wash the van").start_dt, at("17:00"))
 
-    def test_what_it_covers_moves_only_nearby(self):
+    def test_starting_something_moves_nothing_it_covers(self):
         self.t.user_message = None
         for title, start in (("Fold the towels", "3:00 PM"), ("Oil the hinges", "4:00 PM"),
                              ("Sort the screws", "5:30 PM"), ("Label the jars", "7:00 PM")):
             out = self.t.execute("add_event", {"title": title, "start": start, "duration": "90 min"})
             self.assertFalse(out.startswith(NOT_DONE), out)
+        before = sorted((s.title, s.start_dt, s.end_dt) for s in self.manager.day_plan.spans if s.title != "Repot the fern")
         set_debug_time(at("14:00"))
         self.say("repotting the fern now, about 2 hours", "doing_now", {"item": "Repot the fern", "duration": "2 hours"})
-        towels = self.span("Fold the towels")
-        self.assertEqual(towels.start_dt, at("15:00"))  # stays beside it, not shipped to the night
+        after = sorted((s.title, s.start_dt, s.end_dt) for s in self.manager.day_plan.spans if s.title != "Repot the fern")
+        self.assertEqual(after, before)  # the fern covers the towels' time; nothing is shipped anywhere
+        self.assertEqual(self.span("Fold the towels").start_dt, at("15:00"))
 
 
 if __name__ == "__main__":

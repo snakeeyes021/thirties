@@ -170,8 +170,9 @@ class TestUnderWay(RelativeCase):
     def test_started_early_a_while_ago(self):
         self.run_tool("started loading the kiln 15 minutes ago", "still_doing", {"event": "Load the kiln"})
         kiln = self.span("Load the kiln")
-        self.assertEqual((kiln.actual_start, kiln.start_dt), (at("10:25"), at("10:25")))
-        self.assertGreater(kiln.end_dt, at("10:40"))
+        self.assertEqual((kiln.actual_start, kiln.start_dt, kiln.end_dt),
+                         (at("10:25"), at("19:00"), at("19:30")))  # noted, not moved
+        self.assertEqual(kiln.last_going, at("10:40"))
 
 
 class TestDayTimes(RelativeCase):

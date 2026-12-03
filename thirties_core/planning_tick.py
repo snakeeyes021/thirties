@@ -1,6 +1,6 @@
 """One check for planning, run with each settle of moot items (the background service's tick, and each
-turn's prompt): what's in progress keeps going or finishes by itself (in_progress.py), and the leave-by and
-follow-up items the user always wants go on (travel.py)."""
+turn's prompt): what the user asked to finish by itself is finished (in_progress.py; something still going is never
+moved or stretched), and the leave-by and follow-up items the user always wants go on (travel.py)."""
 
 from __future__ import annotations
 

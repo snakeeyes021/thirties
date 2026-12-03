@@ -182,7 +182,7 @@ class KindTools:
         else:
             plans = [plan]
         changed: List[EventSpan] = []
-        if self.pt.is_current(self.pt.day_plan):  # what's in progress keeps going, or finishes by itself
+        if self.pt.is_current(self.pt.day_plan):  # what was asked to finish by itself, finishes
             try:
                 from thirties_core.planning_tick import tick
                 tick(self.pt, now)

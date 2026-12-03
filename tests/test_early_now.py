@@ -11,6 +11,7 @@ import unittest
 from tests.fixtures import DAY, at
 from tests.test_routines import RoutineCase
 from thirties_core.astronomy import set_debug_time
+from thirties_core.clock import format_clock
 from thirties_core.day_edges import says_doing_now
 from thirties_core.messages import whole_day_lines
 from thirties_core.models import SpanStatus
@@ -34,6 +35,7 @@ class EarlyCase(RoutineCase):
         out = self.t.execute("add_event", {"title": "Feed the hens", "start": "7:00 AM", "duration": "30 minutes"})
         self.assertFalse(out.startswith(NOT_DONE), out)
         self.hens = self.spans(self.t, "Feed the hens")[0]
+        self.planned = format_clock(self.hens.start_dt)  # where the plan put it; saying it started never moves it
         self.day_start = self.t.day_plan.day_start
         self.assertEqual(self.day_start, at("07:00"))
 
@@ -60,13 +62,14 @@ class TestDoingNowBeforeThePlan(EarlyCase):
         set_debug_time(at("06:35"))
         out = self.said("i'm feeding the hens now", "doing_now", {"item": self.hens.id})
         self.assertFalse(out.startswith(NOT_DONE), out)
-        self.assertIn("not done yet", out)
-        self.assertEqual((self.hens.start_dt, self.hens.status, self.hens.actual_start),
-                         (at("06:30"), SpanStatus.PLANNED, at("06:35")))
-        self.assert_on_record("Feed the hens", "6:30 AM")
+        self.assertIn("started at 6:35", out)
+        self.assertIn("not done", out)
+        self.assertEqual((self.hens.start_dt, self.hens.status, self.hens.actual_start),  # the start is recorded; its place stays
+                         (at("07:00"), SpanStatus.PLANNED, at("06:35")))
+        self.assert_on_record("Feed the hens", self.planned)
         self.assertIn("Feed the hens", self.t.execute("show_schedule", {}))
         later = self.tools_for(DAY)  # the day's plan built again keeps it
-        self.assert_on_record("Feed the hens", "6:30 AM", later)
+        self.assert_on_record("Feed the hens", self.planned, later)
         self.assertEqual([s.actual_start for s in self.spans(later, "Feed the hens")], [at("06:35")])
 
     def test_at_5_50_something_new_is_recorded_in_its_block(self):
@@ -102,13 +105,13 @@ class TestNeverRefusedForBeingEarly(EarlyCase):
             self.assertEqual((span.start_dt, span.actual_start), (at(block.split()[0].zfill(5)), at(clock)))
             self.assert_on_record(title, block)
 
-    def test_moving_an_item_to_now_at_an_early_hour(self):
+    def test_saying_an_item_is_under_way_now_at_an_early_hour_is_recorded(self):
         set_debug_time(at("05:50"))
         out = self.said("i'm feeding the hens now, they were loud", "update_event",
                         {"event": self.hens.id, "start": "5:50 AM"})
         self.assertFalse(out.startswith(NOT_DONE), out)
-        self.assertEqual((self.hens.start_dt, self.hens.actual_start), (at("05:30"), at("05:50")))
-        self.assert_on_record("Feed the hens", "5:30 AM")
+        self.assertEqual((self.hens.start_dt, self.hens.actual_start), (at("07:00"), at("05:50")))  # recorded, not moved
+        self.assert_on_record("Feed the hens", self.planned)
 
     def test_an_early_time_that_isnt_now_is_still_refused(self):
         set_debug_time(at("06:35"))

@@ -1,12 +1,12 @@
 """When an item under way really began: kept on the record, given to the model as data, never shown as a clock.
 
-The user says they're doing something now ("on the wheel with the teapot"): the item goes in the block it began in
-(PlanTools.doing_now) and keeps the minute it really began as ``actual_start``. That minute is tracking data, like a
+The user says they're doing something now ("on the wheel with the teapot"): the item keeps the minute it really
+began as ``actual_start`` (PlanTools.doing_now) and stays where it was planned; a new one goes in the block it began
+in. That minute is tracking data, like a
 done item's real times: it makes the day's record and the estimates right. The user is shown blocks (AGENTS §7.1):
 the item under way is in its block, as everything else is, even when it began partway through.
 
-- **For the record only.** The model reads the minute where it reads the item (the doing_now result, describe, the
-  schedule it reads), marked plainly: "began 10:50 AM (recorded; show the block, not the minute)" (``recorded``).
+- **For the record only.** The model reads the minute where it reads the item (describe, the schedule it reads), marked plainly: "began 10:50 AM (recorded; show the block, not the minute)" (``recorded``).
   Nothing the user sees carries it: the status line, Now, the whole day and the phone's message show the block.
 - **A reply never says it.** The minute isn't a time the user stated for the item's plan, so the reply's rounding
   says it by its block (clock.to_thirties), even when the user said it in a correction or it's the current minute
@@ -14,7 +14,7 @@ the item under way is in its block, as everything else is, even when it began pa
 - **A start the user corrects is recorded.** "It began at 10:44", "it kicked off a minute ago", "the start is
   wrong": the model's update_event in that turn changes the recorded start (``given_start``, ``corrected``). If the
   new start falls in another block, the item moves to that block. Without such words its start stays
-  (user_placed.start_refused): a question about its end, or room made for something else, never changes when it
+  (user_placed.start_refused): a question about its end, or something else being started, never changes when it
   began.
 
 Under way: planned (not marked yet), begun (``actual_start``) and not ended, not work or sleep, not a calendar

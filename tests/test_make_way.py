@@ -43,7 +43,7 @@ class Case(unittest.TestCase):
 
 
 class StillDoingIt(Case):
-    """Still in the shower: in progress, the item stretches, and the rest moves along only as far as it has to."""
+    """In the shower: in progress and noted, and nothing else changes."""
 
     def morning(self, now="08:25"):
         t = tools_for(now="07:30")
@@ -55,72 +55,78 @@ class StillDoingIt(Case):
         set_debug_time(at(now))
         return t
 
-    def test_still_doing_stretches_it_and_moves_what_follows(self):
+    def test_still_doing_notes_it_and_changes_nothing(self):
         t = self.morning()
+        before = {s.title: times(t, s.title) for s in t.day_plan.spans if s.title in
+                  ("Shower", "Journal", "Errands", "Breakfast", "Laundry")}
         out = t.execute("still_doing", {"event": "Shower"})
         self.assertFalse(out.startswith(NOT_DONE), out)
         shower = span(t, "Shower")
-        self.assertEqual(times(t, "Shower"), ("8:00 AM", "9:00 AM"))  # five minutes left: into the next thirty
+        self.assertEqual({title: times(t, title) for title in before}, before)  # no item stretched or moved
         self.assertEqual(shower.status, SpanStatus.PLANNED)  # in progress is not done
-        self.assertEqual((shower.time_source, shower.actual_start, shower.planned_end), ("running", at("08:00"),
-                                                                                         at("08:30")))
-        self.assertEqual(times(t, "Journal"), ("9:00 AM", "9:30 AM"))  # right after it
-        self.assertEqual(times(t, "Breakfast"), ("10:00 AM", "10:30 AM"))  # a meal stays where it is
-        self.assertEqual(times(t, "Errands"), ("10:30 AM", "11:00 AM"))  # it kept its room, then went round breakfast
-        self.assertEqual(times(t, "Laundry"), ("1:00 PM", "2:00 PM"))  # far enough off: nothing needed to move it
-        self.assertIn("still going, until about 9:00 AM (in progress, not done)", out)
-        self.assertIn("Breakfast stays where it was", out)
-        self.assertIn("There was room before Laundry", out)
+        self.assertEqual((shower.time_source, shower.actual_start, shower.last_going), ("running", at("08:00"),
+                                                                                       at("08:25")))
+        self.assertIn("still going", out)
+        self.assertIn("The plan is unchanged", out)
 
-    def test_with_time_left_nothing_moves(self):
-        t = self.morning(now="08:05")
+    def test_it_is_recorded_each_time_it_is_said(self):
+        t = self.morning()
         t.execute("still_doing", {"event": "Shower"})
+        set_debug_time(at("08:50"))
+        t.execute("still_doing", {"event": "Shower"})
+        self.assertEqual(span(t, "Shower").last_going, at("08:50"))
         self.assertEqual(times(t, "Shower"), ("8:00 AM", "8:30 AM"))
-        self.assertEqual(span(t, "Shower").time_source, "running")
-        self.assertEqual(times(t, "Journal"), ("8:30 AM", "9:00 AM"))
 
-    def test_until_a_time_and_undo(self):
+    def test_the_record_survives_a_save(self):
         t = self.morning()
         t.execute("still_doing", {"event": "Shower", "until": "8:45 AM"})
-        self.assertEqual(times(t, "Shower"), ("8:00 AM", "8:45 AM"))
-        self.assertEqual(times(t, "Journal"), ("9:00 AM", "9:30 AM"))  # on a block
-        t.execute("undo_redraw", {})
+        from thirties_core.models import EventSpan
+        again = EventSpan.from_dict(span(t, "Shower").to_dict())
+        self.assertEqual((again.last_going, again.expected_end), (at("08:25"), at("08:45")))
+
+    def test_the_end_they_expect_is_kept_and_the_item_is_not_stretched(self):
+        t = self.morning()
+        t.execute("still_doing", {"event": "Shower", "until": "8:45 AM"})
+        self.assertEqual(span(t, "Shower").expected_end, at("08:45"))
         self.assertEqual(times(t, "Shower"), ("8:00 AM", "8:30 AM"))
         self.assertEqual(times(t, "Journal"), ("8:30 AM", "9:00 AM"))
 
-    def test_a_meal_it_covers_waits_for_it_inside_its_window(self):
+    def test_a_meal_it_covers_stays_where_it_is(self):
         t = tools_for(now="07:30")
         add(t, "Garden", "8:00 AM", 60)
         add(t, "Breakfast", "9:00 AM", 30)
         set_debug_time(at("08:55"))
+        before = times(t, "Breakfast")
         t.execute("still_doing", {"event": "Garden", "until": "9:45 AM"})
-        self.assertEqual(times(t, "Breakfast"), ("10:00 AM", "10:30 AM"))  # after it, and still inside its window
+        self.assertEqual(times(t, "Garden"), ("8:00 AM", "9:00 AM"))
+        self.assertEqual(times(t, "Breakfast"), before)
 
-    def test_while_it_goes_on_the_clock_stretches_it_and_never_ends_it(self):
+    def test_the_clock_passing_never_stretches_it_or_ends_it(self):
         t = self.morning(now="07:30")
         add(t, "Sketching", "11:00 AM", 60)
         set_debug_time(at("11:50"))
         t.execute("still_doing", {"event": "Sketching"})
-        self.assertEqual(times(t, "Sketching"), ("11:00 AM", "12:30 PM"))
-        set_debug_time(at("12:40"))
-        t.assistant.settle_moot()  # each check (the background service, each turn)
-        self.assertEqual(times(t, "Sketching"), ("11:00 AM", "1:00 PM"))
-        self.assertEqual(times(t, "Laundry"), ("1:30 PM", "2:30 PM"))  # it keeps half an hour of the hour it had
-        set_debug_time(at("13:10"))
-        t.assistant.settle_moot()
-        self.assertEqual(times(t, "Sketching"), ("11:00 AM", "1:00 PM"))  # twice its length: the user's to say now
+        for now in ("12:40", "13:10", "15:00"):
+            set_debug_time(at(now))
+            t.assistant.settle_moot()  # each check (the background service, each turn)
+            self.assertEqual(times(t, "Sketching"), ("11:00 AM", "12:00 PM"))
+            self.assertEqual(times(t, "Laundry"), ("1:00 PM", "2:00 PM"))
         self.assertEqual(span(t, "Sketching").status, SpanStatus.PLANNED)  # never done, never unknown, by the clock
         out = t.execute("log_outcome", {"event": "Sketching", "status": "done"})
         self.assertFalse(out.startswith(NOT_DONE), out)
         self.assertNotEqual(span(t, "Sketching").time_source, "running")
 
-    def test_doing_it_now_before_its_time(self):
+    def test_doing_it_before_its_time_notes_the_start_and_moves_nothing(self):
         t = self.morning(now="07:30")
         set_debug_time(at("10:10"))
+        meal = times(t, "Breakfast")
         out = t.execute("still_doing", {"event": "Laundry"})
-        self.assertIn("Laundry is going now", out)
-        self.assertEqual(times(t, "Laundry"), ("10:10 AM", "11:10 AM"))  # the time they said: now
-        self.assertEqual(span(t, "Laundry").time_source, "running")
+        self.assertIn("Laundry started at 10:10", out)
+        laundry = span(t, "Laundry")
+        self.assertEqual(times(t, "Laundry"), ("1:00 PM", "2:00 PM"))  # it keeps its place on the plan
+        self.assertEqual(times(t, "Breakfast"), meal)
+        self.assertEqual((laundry.time_source, laundry.actual_start, laundry.last_going),
+                         ("running", at("10:10"), at("10:10")))
 
     def test_only_things_on_the_plan_that_are_still_open(self):
         t = self.morning()
@@ -137,7 +143,8 @@ class DoneByItself(Case):
         add(t, "Bake bread", "9:00 AM", 60)
         out = t.execute("still_doing", {"event": "Bake bread", "length": "3 hours", "auto_done": True})
         self.assertIn("marked done by itself then", out)
-        self.assertEqual(times(t, "Bake bread"), ("9:00 AM", "12:00 PM"))
+        self.assertEqual(times(t, "Bake bread"), ("9:00 AM", "10:00 AM"))  # its place on the plan is as it was
+        self.assertEqual(span(t, "Bake bread").expected_end, at("12:00"))
         set_debug_time(at("11:30"))
         t.assistant.settle_moot()
         self.assertEqual(span(t, "Bake bread").status, SpanStatus.PLANNED)

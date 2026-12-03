@@ -8,8 +8,9 @@ afternoon in the same reply that answered a question about when it ends.
 Now:
 
 - an item the user placed is known: a time they stated for it (given_times.py), or a move or a new item their
-  message asked for by naming it (``note``, kept for the day). Starting something else now (PlanTools._make_room)
-  leaves it where it is, alongside, and says so; the user moves it when they want it elsewhere;
+  message asked for by naming it (``note``, kept for the day). Starting something else now moves nothing, so it
+  stays where it is; making room for a gap the user asked for (PlanTools._make_room) leaves it alongside and says
+  so; the user moves it when they want it elsewhere;
 - an item under way (the user said they started it) keeps its start: a change to it moves its end or its length,
   never its start, unless the user's message gives the item that new time or asks for when it began to be
   corrected (``start_refused``, under_way.py).
@@ -89,7 +90,7 @@ def placed(pt: "PlanTools", span: "EventSpan") -> bool:
 
 
 def stays_line(pt: "PlanTools", span: "EventSpan") -> str:
-    """The note when starting something else leaves this item where the user put it."""
+    """The note when making room for something leaves this item where the user put it."""
     return (f"{pt._title(span)} stays at {format_clock(span.start_dt)}, alongside: the user put it there; move it "
             "only if they say so")
 

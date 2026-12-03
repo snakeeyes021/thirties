@@ -120,8 +120,9 @@ class TestTheUserSeesTheBlock(UnderWayCase):
 class TestTheModelReadsTheRecord(UnderWayCase):
 
     def test_the_doing_now_result(self):
-        self.assertIn(f"Throw the teapot started at 10:50 AM {MARK}", self.started)
-        self.assertIn("on the plan 10:30 AM – 11:00 AM", self.started)
+        self.assertIn("Throw the teapot started at 10:50 AM", self.started)  # the start is recorded as said
+        self.assertIn("The plan is unchanged", self.started)
+        self.assertEqual((self.span(TEAPOT).start_dt, self.span(TEAPOT).end_dt), (at("10:30"), at("11:00")))  # its place
 
     def test_the_schedule_the_model_reads_and_the_item(self):
         lines = self.lines_with(self.t.schedule_text())

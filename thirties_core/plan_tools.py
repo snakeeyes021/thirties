@@ -226,9 +226,10 @@ TOOL_SPECS: List[Dict[str, Any]] = [
         "name": "doing_now",
         "description": "The user says what they're doing now, or that something has just started (\"I'm in the "
                        "shower\", \"heading out for errands\", \"the dishwasher's going\", \"I need to rest for an "
-                       "hour\"). It goes in the current block, started now; what was planned in its time moves to the "
-                       "first free time after it (they aren't doing it now). Not a done: mark it done when they say "
-                       "it's finished.",
+                       "hour\"). It records when it began and that is all: an item on the plan keeps its place, nothing "
+                       "else moves (a replan comes only when they ask for one), and a new one is added in the current "
+                       "block. Rests are different: one they ask for claims its stretch of the day, and whatever "
+                       "sat there goes after it. Not a done: mark it done when they say it's finished.",
         "parameters": {
             "item": "The item's id or title (a new one is added as said).",
             "until": "Clock time it lasts until, if they said.",
@@ -910,8 +911,8 @@ class PlanTools:
 
     def _if_doing_now(self, span: EventSpan, notes: List[str]) -> List[str]:
         """An item put in the current block that the user's words say they're doing now ("heading to the store
-        now"), however it was put there: it's doing_now, so what shared its time moves out (the plan kept a shower
-        beside errands the user was already out on, and "Now" listed both)."""
+        now"), however it was put there: its start is recorded as now. Nothing that shares its time moves; a
+        replan is the user's to ask for."""
         from thirties_core.started import only_started
         now = self._now()
         if (span.is_envelope or not self.is_current(self.day_plan) or not thirty_of(now) <= span.start_dt <= now
@@ -920,12 +921,14 @@ class PlanTools:
             return notes
         span.actual_start = span.actual_start or now
         self._persist(span)
-        return [n for n in notes if not n.startswith("alongside ")] + self._make_room(span)
+        return notes
 
     def doing_now(self, item: Any, until: Any = None, duration: Any = None, by_itself: Any = False, **_: Any) -> str:
-        """What the user is doing now (started.py): in the current block, started now, and what was planned in its
-        time moves after it. Never a done. Up before the day's plan begins, it's still recorded now, on today
-        (day_edges.py)."""
+        """What the user is doing now (started.py): the real start is recorded, and that is all. An item already on
+        the plan keeps its place and nothing moves; a new one is added in the current block with nothing moved for
+        it; the user asks for a replan if they want one. Never a done. Up before the day's plan begins, it's still
+        recorded now, on today (day_edges.py). Rests are different: one they ask for claims its stretch
+        of the day, and whatever sat there goes after it."""
         plan, now = self.day_plan, self._now()
         # --- up before the plan begins: recorded this morning, in its block (day_edges.py) ---
         from thirties_core.day_edges import before_the_plan
@@ -948,6 +951,20 @@ class PlanTools:
             from thirties_core.duplicates import planned_copy
             span = planned_copy(self, item)
             # --- end given by its list line's id ---
+        if span is not None and (span.actual_start is not None or span.time_source in ("running", "auto_done")):
+            # already under way: saying so again only notes it, and a refusal from that is the answer; nothing
+            # moves and its start stays (in_progress.py), unless their words give another start
+            from thirties_core.in_progress import still_doing
+            from thirties_core.relative_times import begun_at
+            said_start = begun_at(self, span.title)
+            noted = still_doing(self, span.id, until=until, length=duration)
+            if said_start is not None:
+                span.actual_start = said_start
+                self._persist(span)
+            return noted
+        if span is not None:  # on the plan, not begun: its start is recorded, its place and every other item stay
+            from thirties_core.in_progress import start_now
+            return start_now(self, span, until=until, length=duration, auto_done=False)
         if span is None and self.assistant is not None:
             self.assistant.refuse_routine_as_item(str(item))
         title = span.title if span is not None else self._words_for(str(item).strip())[0]
@@ -987,14 +1004,17 @@ class PlanTools:
         self._persist(span)
         from thirties_core.turn_guards import after_add
         after_add(self, span)
-        notes = [] if _as_bool(by_itself) else self._make_room(span)
+        from thirties_core.started import is_rest  # a rest they ask for takes its time: what was planned there moves
+        gap = added and is_rest(title) and span.category not in (SpanCategory.WORK, SpanCategory.SLEEP) \
+            and not _as_bool(by_itself)
+        notes = self._make_room(span) if gap else []
         self._save_plan_after_change()
         if added and self.assistant is not None:
             listed = self.assistant.list_today(span)
             notes += [listed.strip("()")] if listed else []
         from thirties_core.under_way import RECORDED  # the minute is for the record, the block is shown
         said = (f"{self._title(span)} started at {format_clock(began)} ({RECORDED})" + ("" if _as_bool(by_itself)
-                else f", on the plan {format_clock(start)} – {format_clock(end)}"))
+                else f", on the plan {format_clock(start)} – {format_clock(end)}" + ("" if gap else "; nothing else moved")))
         if early:  # this morning, before the plan begins: on today's record, the plan's start unchanged
             said += f" (this morning, before today's plan begins at {format_clock(plan.day_start)}; on today's record)"
         return (f"{said}; not done yet." + (f" ({'; '.join(notes)})" if notes else "")
@@ -2119,7 +2139,8 @@ class PlanTools:
         if s.status.value != "planned":
             flags.append(s.status.value)
         elif s.time_source in ("running", "auto_done"):  # in progress, not done (in_progress.py)
-            flags.append("in progress" + (", done by itself at its end" if s.time_source == "auto_done" else ""))
+            flags.append("in progress" + (", done by itself at " + format_clock(s.expected_end or s.end_dt)
+                                          if s.time_source == "auto_done" else ""))
         from thirties_core.under_way import recorded  # under way: when it began, for the record (under_way.py)
         if recorded(s):
             flags.append(f"under way, {recorded(s)}")

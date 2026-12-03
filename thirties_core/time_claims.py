@@ -28,7 +28,7 @@ _CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}\b|\b\d{1,2}\s*[ap]\.?m\b|\bnoon\b", re.
 # a refusal because the item already had those times
 _NOTHING_RE = re.compile(r"\bNothing to change\b")
 # the tools that change an item's time
-_CHANGING = {"update_event", "add_event", "put_routine", "swap_events", "push_back", "doing_now", "still_doing"}
+_CHANGING = {"update_event", "add_event", "put_routine", "swap_events", "push_back", "doing_now"}
 
 
 def _refused_items(brain: "FrontierBrain", turn_start: int) -> Dict[str, str]:

@@ -131,6 +131,11 @@ class EventSpan:
     # picks is never kept here, and once the item moves the kept time no longer matches and stops counting.
     given_start: Optional[datetime] = None
     given_end: Optional[datetime] = None
+    # Saying an item is still going only records the fact: the last time the user said it was going (a known time
+    # the activity was occurring), and the end they expect when they said one (what a done-by-itself item is logged
+    # at). Neither moves or stretches anything (in_progress.py).
+    last_going: Optional[datetime] = None
+    expected_end: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         if self.start_dt.timestamp() >= self.end_dt.timestamp():
@@ -180,6 +185,8 @@ class EventSpan:
             "planned_end": self.planned_end.isoformat() if self.planned_end else None,
             "given_start": self.given_start.isoformat() if self.given_start else None,
             "given_end": self.given_end.isoformat() if self.given_end else None,
+            "last_going": self.last_going.isoformat() if self.last_going else None,
+            "expected_end": self.expected_end.isoformat() if self.expected_end else None,
         }
 
     @classmethod
@@ -207,6 +214,8 @@ class EventSpan:
             planned_end=datetime.fromisoformat(data["planned_end"]) if data.get("planned_end") else None,
             given_start=datetime.fromisoformat(data["given_start"]) if data.get("given_start") else None,
             given_end=datetime.fromisoformat(data["given_end"]) if data.get("given_end") else None,
+            last_going=datetime.fromisoformat(data["last_going"]) if data.get("last_going") else None,
+            expected_end=datetime.fromisoformat(data["expected_end"]) if data.get("expected_end") else None,
         )
 
 
