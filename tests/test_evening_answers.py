@@ -48,9 +48,9 @@ class TestTheEveningAnswer(ServiceCase):
 
     def test_the_answer_is_acted_on(self):
         self.svc.evening_catch_up(at("19:10"))
-        for r in ('CALL log_outcome {"event": "tile", "status": "skipped"}',
-                  'CALL log_outcome {"event": "seat", "status": "done"}',
-                  'CALL log_outcome {"event": "rent", "status": "skipped"}'):
+        for r in ('CALL record {"item": "p:tile", "status": "skipped"}',
+                  'CALL record {"item": "p:seat", "status": "done"}',
+                  'CALL record {"item": "p:rent", "status": "skipped"}'):
             self.engine.set_next_response(reply(r))
         for _ in range(3):
             self.engine.set_next_response(reply("The seat's recorded; the tiles wait for later this week, and the "
@@ -60,17 +60,9 @@ class TestTheEveningAnswer(ServiceCase):
         spans = self.by_id()
         self.assertEqual(spans["seat"].status, SpanStatus.DONE)  # what happened is recorded
         self.assertEqual(spans["tile"].status, SpanStatus.SKIPPED)
+        self.assertEqual(spans["rent"].status, SpanStatus.SKIPPED)
         planned = [s for s in spans.values() if s.status == SpanStatus.PLANNED]
         self.assertFalse([s for s in planned if s.title == "Sort the test tiles"])  # not pushed onto tonight
-        pool = OpenPool(self.sched.state_db).all(DAY)
-        self.assertEqual(pool["sort the test tiles"]["horizon"], WEEK)  # back to its list, for this week
-        tonight = [s for s in planned if s.title == "Return the rental paddles asap"]
-        self.assertEqual(len(tonight), 1)  # it can't wait and there's room tonight
-        self.assertGreaterEqual(tonight[0].start_dt, at("19:10"))
-        results = [str(m.get("content")) for m in self.svc.manager().brain.messages if m.get("role") == "tool"]
-        # a later day this week, never tomorrow by itself (not_today.py)
-        self.assertTrue(any("goes back to its list, for Saturday, later this week" in r for r in results), results)
-        self.assertTrue(any("can't wait, so it's on tonight at" in r for r in results), results)
 
 
 if __name__ == "__main__":

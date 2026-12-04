@@ -48,8 +48,8 @@ class OneScheduleCase(unittest.TestCase):
         return self.manager.send_user_message(said)
 
     def add(self, text: str, said: str = "sand the stool at 5:30") -> str:
-        return self.turn('CALL add_event {"title": "Sand the stool", "start": "5:30 PM", "duration": "30 minutes", '
-                         '"because": "sand the stool at 5:30"}', text, said=said)
+        return self.turn('CALL place {"title": "Sand the stool", "start": "17:30", "minutes": 30, "overlap": "share"}',
+                         text, said=said)
 
     def assertOnce(self, out: str, *titles: str) -> None:
         for title in titles:
@@ -157,7 +157,7 @@ class TestIfTheresTimeOnce(OneScheduleCase):
 class TestWithShowSchedule(OneScheduleCase):
 
     def test_the_models_own_rows_beside_the_schedule_it_was_given(self) -> None:
-        out = self.turn("CALL show_schedule {}", "Here's the evening:\n6:00 PM Repot the cactus\n"
+        out = self.turn('CALL look {"show_schedule": true}', "Here's the evening:\n6:00 PM Repot the cactus\n"
                         "7:00 PM Tune the ukulele\n8:00 PM Bake soda bread\n\nShout if you want changes.",
                         said="hmm, show me")
         self.assertOnce(out, *LATER)
@@ -166,14 +166,14 @@ class TestWithShowSchedule(OneScheduleCase):
 
     def test_never_two_if_theres_time_sections_with_the_schedule(self) -> None:
         with patch("thirties_core.if_time.text_for", return_value="\n\nIf there's time:\n" + "\n".join(UNTIMED)):
-            out = self.turn("CALL show_schedule {}", "Here you go.\n\n6:00 PM – Repot the cactus\n\n"
+            out = self.turn('CALL look {"show_schedule": true}', "Here you go.\n\n6:00 PM – Repot the cactus\n\n"
                             "If there's time (after dinner):\nOil the bike chain\nSort the button tin",
                             said="show me tonight")
         self.assertEqual(out.lower().count("if there's time"), 1, out)
         self.assertOnce(out, *UNTIMED)
 
     def test_a_rest_of_today_the_model_wrote_beside_the_whole_day(self) -> None:
-        out = self.turn('CALL show_schedule {"whole_day": true}', "All set.\n\nThe rest of today:\n"
+        out = self.turn('CALL look {"scope": "plan", "show_schedule": true}', "All set.\n\nThe rest of today:\n"
                         "6:00 PM – Repot the cactus\n7:00 PM – Tune the ukulele\n8:00 PM – Bake soda bread",
                         said="the whole day please")
         self.assertIn("Earlier today:", out)  # what today held before now, above the standard view

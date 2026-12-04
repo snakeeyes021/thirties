@@ -273,14 +273,12 @@ class ConversationTest(NotTodayBase):
                                 joplin_engine=self.services.joplin, inference_engine=engine)
         engine.responses = [
             {"role": "assistant", "content": "", "tool_calls": [
-                {"name": "log_outcome", "arguments": {"event": span.id, "status": "skipped"}}]},
-            reply("Done, the mugs are off today."), reply("Done, the mugs are off today.")]
+                {"name": "record", "arguments": {"item": f"p:{span.id}", "status": "skipped"}}]},
+            reply("Done, the mugs are marked skipped for today.")]
         m.send_user_message("the mug trimming won't fit around my shift today")
-        results = [str(x.get("content")) for x in m.brain.messages if x.get("role") == "tool"]
-        self.assertTrue(any("Saturday" in r for r in results), results)
+        # Under docs/THE_LINE.md, recording a skip never silently moves the item to another day.
         self.assertEqual(self.ahead(TOMORROW), [])
-        self.assertEqual(self.ahead(SATURDAY), ["Trim the test mugs"])
-        self.assertNotIn("Trim the test mugs", self.body("n_today"))
+        self.assertEqual(self.ahead(SATURDAY), [])
 
 
 class DayWordsTest(unittest.TestCase):

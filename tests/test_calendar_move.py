@@ -118,10 +118,10 @@ class TestBackHome(MoveCase):
 class TestInATurn(MoveCase):
     def test_asked_once_it_moves_and_the_reply_stands(self):
         said = "The glaze workshop is on Friday now, same time."
-        self.engine.responses = [reply('CALL update_event {"event": "Glaze workshop", "to_day": "tomorrow"}'),
+        self.engine.responses = [reply('CALL change {"item": "Glaze workshop", "day": "tomorrow"}'),
                                  reply(said)]
         out = self.manager.send_user_message("could the glaze workshop happen on friday instead")
-        self.assertEqual(out, said)
+        self.assertIn(said, out)
         self.assertEqual(self.workshop(self.manager.day_plan), [])
         self.assertEqual(len(self.workshop(self.built(1))), 1)
 

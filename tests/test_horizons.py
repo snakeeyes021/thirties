@@ -613,11 +613,10 @@ class TestTools(PlannerCase):
         from thirties_core.brains.frontier import FrontierBrain
         self.hp.pin(self.tasks[0], parse_period("Saturday", DAY))
         self.hp.pin(self.tasks[2], parse_period("November", DAY))
-        text = FrontierBrain(self.t, None, tasks=self.tasks, active_notes=[]).build_backlog_summary()
-        self.assertIn("PLANS FOR THE WEEK, MONTH AND YEAR", text)
-        line_with(text, "This week", "none done yet", LEFT)
-        line_with(text, "Fix the door", "Saturday", "id=door")
-        self.assertNotIn("Clean the gutters", text.split("PLANS FOR")[1].split("\n\n")[0])  # November isn't now
+        text = FrontierBrain(self.t, None, tasks=self.tasks, active_notes=[]).build_system_prompt()
+        self.assertIn("This week (pinned):", text)
+        self.assertIn("Fix the door", text)
+        self.assertNotIn("Clean the gutters", text)  # November isn't this week
 
 
 class TestSessions(PlannerCase):

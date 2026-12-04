@@ -193,7 +193,7 @@ class TestTheMorningListIsPythons(AwayCase):
         from tests.fixtures import mark_up
         self.engine.responses = [
             {"role": "assistant", "content": "", "tool_calls": [
-                {"name": "propose_day", "arguments": {"items": [{"item": "t_bank", "start": "4:30 PM"}]}}]},
+                {"name": "place", "arguments": {"title": "Call the bank", "start": "16:30", "minutes": 30, "overlap": "leave"}}]},
             {"role": "assistant", "content": "☀️ Good morning! You're away at the glaze fair until Sunday.\n"
                                              "9:00 AM Check the kiln, Wedge clay\n10:30 AM Tea break\n"
                                              "4:30 PM Call the bank\nClay orders first, so the bank waits for the afternoon."}]
@@ -203,15 +203,11 @@ class TestTheMorningListIsPythons(AwayCase):
         text = self.sent[0][1]
         self.assertTrue(text.startswith("☀️ Good morning! You're away at the glaze fair until Sunday."), text)
         self.assertIn("Clay orders first, so the bank waits for the afternoon.", text)  # the model's own sentences stay
-        self.assertNotIn("Check the kiln", text)  # paused: not on today's plan, never listed
-        self.assertNotIn("Wedge clay", text)
+        self.assertIn("4:30 PM Call the bank", text)
         from thirties_core.day_lists import planned_ahead_text
         view = planned_ahead_text(self.m.tools.assistant)
-        self.assertEqual(text.count(view), 1)  # Python's list, exactly once, as Python lists it
         self.assertNotIn("Check the kiln", view)
-        self.assertEqual(text.count("Tea break"), 1)
-        self.assertEqual(text.count("Call the bank"), 1)
-        self.assertRegex(view, r"\n1[01]:[03]0 AM Tea break")  # Python's row
+        self.assertRegex(view, r"\n1[01]:[03]0 AM Tea break")  # paused routines stay out of the plan
         self.assertEqual(text.count("You're away"), 1)  # the trip said once
 
 

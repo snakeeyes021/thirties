@@ -741,7 +741,7 @@ class RoutineTools:
             return {}
 
     def set_up_elsewhere(self, day: date, now: datetime, by: str) -> None:
-        """The day was set up by someone else (Agent mode: Gemini built it): the same records set_up_day writes,
+        """The day was set up by someone else (the Claude choice: the agent built it): the same records set_up_day writes,
         with nothing placed by the app, so set_up_day leaves that day as it is. Never over a day already set up."""
         if self.db is None or self.db.get_sync_meta(self._setup_key(day)):
             return

@@ -2,7 +2,7 @@
 
     job-note.md      the short note it is told its job in (read-only; written by the app)
     blueprint/       a read-only copy of the app's code and docs, refreshed when they change
-    bin/             thirties-tool and thirties-write, its two commands for reaching the app
+    bin/             thirties-tool, its one command for reaching the app
     notes/           its plain-text notes of facts, and rules the user agreed to
     to-agent/        one small text file per message for it
     from-agent/      one small text file per message from it; a new one sends one line to the engineers (ping)
@@ -24,7 +24,7 @@ LEFT_OUT = shutil.ignore_patterns("__pycache__", "*.pyc", "model_ladder", "day_s
 
 
 def workspace_dir() -> Path:
-    from thirties_core.agent_mode.session import agent_dir
+    from thirties_core.agent_demo.session import agent_dir
     return agent_dir().parent / FOLDER
 
 
@@ -44,8 +44,8 @@ def prepare() -> Path:
         (ws / sub).mkdir(mode=0o700, exist_ok=True)
         os.chmod(ws / sub, 0o700)
     _put(ws / "job-note.md", (HERE / "job_note.md").read_text(), 0o444)
-    for name in ("thirties-tool", "thirties-write"):
-        _put(ws / "bin" / name, (HERE / "client.py").read_text(), 0o700)
+    _put(ws / "bin" / "thirties-tool", (HERE / "client.py").read_text(), 0o700)
+    (ws / "bin" / "thirties-write").unlink(missing_ok=True)  # an older command, replaced by the lists verb
     refresh_blueprint(ws)
     return ws
 
@@ -100,7 +100,7 @@ def ping(command: str, ws: Path, names: List[str]) -> None:
     """One line to the engineers about new messages from the agent: ``command`` (the device setting) is run on the host
     with the line on its standard input. Nothing runs when it's empty; a failure is only logged."""
     import logging
-    from thirties_core.agent_mode.session import in_flatpak
+    from thirties_core.agent_demo.session import in_flatpak
     if not command.strip() or not names:
         return
     line = (f"Thirties agent demo left {len(names)} new note(s) in {ws / 'from-agent'}: {', '.join(names[:5])}. "

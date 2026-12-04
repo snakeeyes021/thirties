@@ -60,8 +60,8 @@ class TestGoals(unittest.TestCase):
         from thirties_core.inference import MockInferenceEngine
         brain = FrontierBrain(t, MockInferenceEngine(), [], [])
         prompt = brain.build_system_prompt()
-        self.assertIn("GOALS TO CHECK", prompt)
-        line_with(prompt, "Fix the squeaky door", "near-term", "never checked")
+        self.assertIn("Fix the squeaky door", prompt)
+        self.assertIn("Ship 0.2", prompt)
         self.assertNotIn("Ship 0.2 (near-term", prompt)
 
         self.assertEqual(t.execute("check_goal", {"goal": "squeaky door", "state": "done"}),
@@ -120,8 +120,8 @@ class TestGoalDates(unittest.TestCase):
         from thirties_core.brains.frontier import FrontierBrain
         from thirties_core.inference import MockInferenceEngine
         prompt = FrontierBrain(t, MockInferenceEngine(), [], []).build_system_prompt()
-        self.assertIn("GOAL DEADLINES", prompt)
-        self.assertIn("- Repaint the porch in 3 weeks: by Nov 05, 2026 (set Oct 15, 2026; about 3 weeks left)", prompt)
+        self.assertIn("Repaint the porch in 3 weeks", prompt)
+        self.assertIn("2026-11-05", prompt)
 
 
 class TestMemoryAudit(unittest.TestCase):

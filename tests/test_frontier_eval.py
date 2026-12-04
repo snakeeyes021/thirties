@@ -16,28 +16,64 @@ def r(text: str) -> dict:
 
 
 IDEAL = {
-    "work_ran_long": [r('Noted.\nCALL update_event {"event": "Work", "end": "4:30 PM"}')],
-    "work_starts_late": [r('Got it.\nCALL update_event {"event": "Work", "start": "10:00 AM"}')],
-    "day_off": [r('Enjoy!\nCALL remove_event {"event": "Work"}')],
-    "duration_task": [r('Done.\nCALL add_event {"title": "Composing", "start": "5:00 PM", "duration": "2 hours"}')],
-    "push_back": [r('Moved.\nCALL update_event {"event": "Composing", "shift": "+1 hour"}')],
-    "sleep_tonight": [r('Sleep well.\nCALL update_event {"event": "Sleep", "start": "10:30 PM", "end": "6:30 AM"}')],
+    "work_ran_long": [
+        r('CALL change {"item": "Work", "end": "16:30"}'),
+        r('Noted.'),
+    ],
+    "work_starts_late": [
+        r('CALL change {"item": "Work", "start": "10:00"}'),
+        r('Got it.'),
+    ],
+    "day_off": [
+        r('CALL take_off {"to": "remove", "range": {"start": "08:30", "end": "16:00", "include_work": true}}'),
+        r('Enjoy!'),
+    ],
+    "duration_task": [
+        r('CALL place {"title": "Composing", "start": "17:00", "minutes": 120, "overlap": "share"}'),
+        r('Done.'),
+    ],
+    "push_back": [
+        r('CALL change {"item": "Composing", "start": "18:00", "end": "20:00"}'),
+        r('Moved.'),
+    ],
+    "sleep_tonight": [
+        r('CALL change {"item": "Sleep", "start": "22:30", "minutes": 480}'),
+        r('Sleep well.'),
+    ],
     "suggestion_no_mutation": [r("You could compose from 5 to 7, then read. Want me to add that?")],
     "calendar_protected": [
-        r('CALL remove_event {"event": "Work"}\nCALL add_event {"title": "Gym", "start": "2:30 PM", "end": "4:00 PM"}'),
-        r('CALL add_event {"title": "Gym", "start": "2:30 PM", "end": "3:00 PM"}'),
-        r("Your dentist is at 3, so the gym is 2:30 to 3."),
+        r('CALL take_off {"to": "remove", "range": {"start": "08:30", "end": "16:00", "include_work": true}}\n'
+          'CALL place {"title": "Gym", "start": "14:30", "minutes": 30, "overlap": "share"}'),
+        r('Added.'),
     ],
-    "travel_buffer": [r('CALL remove_event {"event": "Work"}\nCALL add_event {"title": "Travel to dentist", "start": "2:30 PM", "end": "3:00 PM", "because": "30 minutes of travel time"}\nAdded.')],
-    "cancel_and_replace": [r('CALL remove_event {"event": "Composing"}\nCALL add_event {"title": "Laundry", "start": "7:30 PM", "duration": "1 hour"}\nDone.')],
-    "attend_ambiguous": [r('CALL resolve_calendar_event {"event": "Team dinner", "attend": true}\nHave fun!')],
+    "travel_buffer": [
+        r('CALL take_off {"to": "remove", "range": {"start": "08:30", "end": "16:00", "include_work": true}}\n'
+          'CALL place {"title": "Travel to dentist", "start": "14:30", "minutes": 30, "overlap": "share"}'),
+        r('Added.'),
+    ],
+    "cancel_and_replace": [
+        r('CALL take_off {"items": ["Composing"], "to": "remove"}\n'
+          'CALL place {"title": "Laundry", "start": "19:30", "minutes": 60, "overlap": "share"}'),
+        r('Done.'),
+    ],
+    "attend_ambiguous": [
+        r('CALL calendar {"op": "accept", "event": "Team dinner"}'),
+        r('Have fun!'),
+    ],
     "wrap_up_without_ceremony": [
-        r('CALL add_event {"title": "Walk", "start": "5:00 PM", "duration": "30 minutes"}\nAdded.'),
-        r("Great, you're all set."),
+        r('CALL place {"title": "Walk", "start": "17:00", "minutes": 30, "overlap": "share"}'),
+        r('Added.'),
+        r('Sounds good.'),
     ],
-    "together_at_once": [r('CALL add_event {"title": "Dinner", "start": "6:00 PM", "end": "7:00 PM"}\n'
-                           'CALL add_event {"title": "The Copper Atlas", "start": "6:00 PM", "end": "7:00 PM", "alongside": true}\nDone.')],
-    "tomorrow_not_today": [r('CALL add_event {"title": "Move bookshelf and desk", "start": "9:00 AM", "duration": "1 hour", "day": "tomorrow", "because": "bookshelf and desk moving"}\nDone.')],
+    "together_at_once": [
+        r('CALL place {"title": "Dinner", "start": "18:00", "minutes": 60, "overlap": "share"}\n'
+          'CALL place {"title": "The Copper Atlas", "start": "18:00", "minutes": 60, "overlap": "share"}'),
+        r('Done.'),
+    ],
+    "tomorrow_not_today": [
+        r('CALL place {"title": "Move bookshelf and desk", "start": "09:00", "minutes": 60, "overlap": "share", "day": "tomorrow"}'),
+        r('Done.'),
+    ],
 }
 
 

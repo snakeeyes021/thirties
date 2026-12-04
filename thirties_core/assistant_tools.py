@@ -1227,7 +1227,7 @@ class AssistantTools(KindTools):
 
     def _joplin_notes(self) -> List[Dict[str, Any]]:
         """The Joplin notes Thirties reads, with their bodies (empty if Joplin isn't connected). While a tool runs
-        for Agent mode's model (agent_mode/route.run_regular sets hidden_notes), the notes the person set to be
+        for a model that sets hidden_notes, the notes the person set to be
         ignored are left out."""
         try:
             notes = self.s.joplin.fetch_active_notes() if self.s.joplin is not None else []

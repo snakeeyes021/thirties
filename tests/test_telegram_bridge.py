@@ -386,7 +386,7 @@ class TestEditsAndRestarts(BridgeCase):
     def test_an_edit_to_an_answered_message_starts_no_turn(self):
         from tests.test_conversation import reply
         from thirties_core.telegram_bridge import EDIT_NOTICE
-        self.mock_inference.responses = [reply("Added the bike tune-up at 5.")]
+        self.mock_inference.responses = [reply("Sounds good for 5.")]
         self.bridge.handle_updates([self.msg(1, 40, "add bike tune-up at 5")])
         self.bridge.handle_updates([self.msg(2, 40, "add bike tune-up at 6", edited=True)])
         self.assertEqual(len(self.mock_inference.call_history), 1)  # the edit ran nothing

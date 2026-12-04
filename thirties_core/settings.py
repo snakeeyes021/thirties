@@ -74,9 +74,9 @@ _ALL = [
     # about this machine
     Setting("assistant.brain", "device"),
     Setting("assistant.slm_model", "device"),  # the smaller model on a device where the bigger one doesn't fit (fit.py)
-    Setting("assistant.agent_mode", "device"),  # the developer switch for Agent mode (agent_mode/)
-    Setting("assistant.agent_demo", "device"),  # Agent mode runs a plain `claude` instead (agent_demo/)
+    Setting("assistant.agent_mode", "device"),  # the Assistant choice "Claude" (agent_demo/)
     Setting("assistant.agent_demo_shield", "device"),  # the privacy shield on that path (off)
+    Setting("assistant.agent_cli_profile", "device"),  # the folder Claude's account lives in (never ~/.claude)
     Setting("assistant.agent_demo_ping", "device"),  # the host command that gets the one line for the engineers
     Setting("general.latitude", "device"),
     Setting("general.longitude", "device"),
@@ -182,8 +182,8 @@ class Settings:
             self.db.set_shared_setting(key, json.dumps(value), _now())
         else:
             self.db.set_setting(key, json.dumps(value))
-        if key == "assistant.agent_mode":  # Agent mode keeps its reading of this switch for a moment: drop it
-            from thirties_core.agent_mode import forget_choice
+        if key == "assistant.agent_mode":  # the agent path keeps its reading of this switch for a moment: drop it
+            from thirties_core.agent_demo import forget_choice
             forget_choice()
 
     def is_set(self, key: str) -> bool:

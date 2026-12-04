@@ -184,9 +184,9 @@ class OthersLeftOutTest(unittest.TestCase):
         sched.config.calendar.modes = {"riverside players": "ask"}
         plan, pending = sched.build_day_plan(DAY)
         m = ConversationManager(plan, [], pending, sched, inference_engine=MockInferenceEngine(), active_notes=[])
-        prompt = m.messages[0]["content"]
-        self.assertIn("Table read, 6:00 PM – 8:00 PM", prompt)
-        self.assertIn("on the Riverside Players calendar", prompt)
+        prompt = m.brain.build_system_prompt()
+        self.assertIn("Pending invites:", prompt)
+        self.assertIn("Table read (18:00–20:00)", prompt)
 
     def test_attending_a_left_out_series_puts_it_on_the_day(self):
         sched = make_scheduler([partners("pottery", "19:00", "21:00")])

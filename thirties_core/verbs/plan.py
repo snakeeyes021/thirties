@@ -28,6 +28,7 @@ from thirties_core.verbs.envelope import (
     ERR_BAD_ARGS,
     ERR_DUPLICATE,
     ERR_NEEDS_CONFIRMATION,
+    ERR_NOT_ALLOWED,
     ERR_UNKNOWN_ID,
     ERR_UNSUPPORTED,
     VerbContext,
@@ -770,10 +771,6 @@ def describe_stretches(plan: DayPlan, lo: datetime, hi: datetime) -> List[Dict[s
             for a, b in ops.open_stretches(plan, lo, hi)]
 
 
-def round_up_half_hour(dt: datetime) -> datetime:
-    return thirty_ceil(dt)
-
-
 def _persist(ctx: VerbContext, span: EventSpan) -> None:
     if span.source == "calendar":
         return
@@ -939,7 +936,7 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
         if args.get("after"):
             lo = parse_time(args["after"], plan.day_start)
         elif day == today and plan.day_start <= now < plan.day_end:
-            lo = max(round_up_half_hour(now), plan.day_start)
+            lo = max(thirty_ceil(now), plan.day_start)
         else:
             lo = plan.day_start
         hi = parse_time(args["before"], plan.day_start) if args.get("before") else sleep_start
@@ -1035,9 +1032,13 @@ def v_change(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
     index = NoteIndex(ctx)
     notes: List[str] = []
     span, src_plan = find_span(ctx, args["item"], plans)
+    if span.is_envelope and ctx.message:
+        from thirties_core.plan_tools import ENVELOPE_WORDS_RE  # noqa: PLC0415
+        if not ENVELOPE_WORDS_RE.search(ctx.message):
+            raise VerbError(ERR_NOT_ALLOWED,
+                            f"{span.title} only changes when the user talks about it; "
+                            f"leave {span.title} as it is and fit everything around it.")
     src_day = src_plan.target_date
-    if is_calendar(span):
-        raise VerbError(ERR_UNSUPPORTED, f"{span.title} is a calendar event; its time comes from the calendar.")
     followers = args.get("followers") or "stay"
     placed_by = args.get("placed_by")
     old_start, old_end = span.start_dt, span.end_dt
@@ -1090,6 +1091,33 @@ def v_change(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
             span.given_end = new_end
     span.source = "user" if span.source != "calendar" else span.source
     moved_day = bool(dest_day and dest_day != src_day)
+    if is_calendar(span):
+        from thirties_core.calendar_move import MOVED as _CAL_MOVED
+        from thirties_core.calendar_times import CalendarOwnTimes
+        db = ctx.scheduler.state_db
+        if moved_day and span.source_event_id and not span.shown_only and not span.tentative:
+            copy = EventSpan(new_span_id(), span.title, new_start, new_end, SpanCategory.ACTIVITY,
+                             source="user", source_event_id=span.source_event_id, notes=span.notes)
+            copy.given_start, copy.given_end = new_start, new_end
+            dest_plan = plans[dest_day]
+            src_plan.spans = [s for s in src_plan.spans if s.id != span.id]
+            dest_plan.spans.append(copy)
+            dest_plan.spans.sort(key=lambda s: s.start_dt)
+            db.upsert_span(copy, updated_at=stamp_of(ctx))
+            db.set_event_decision(span.source_event_id, _CAL_MOVED)
+            return {"notes": notes}
+        else:
+            new_s = new_start if explicit_start else None
+            new_e = new_end if (args.get("end") or args.get("minutes")) else None
+            if new_s is not None or new_e is not None:
+                CalendarOwnTimes(db).set(span, new_s, new_e)
+                if new_s is not None:
+                    span.start_dt = span.given_start = new_s
+                if new_e is not None:
+                    span.end_dt = span.given_end = new_e
+                return {"notes": notes}
+            raise VerbError(ERR_UNSUPPORTED,
+                            f"{span.title} is a calendar event; its time comes from the calendar.")
     if moved_day:
         src_plan.spans = [s for s in src_plan.spans if s.id != span.id]
         dest_plan = plans[dest_day]
@@ -1331,7 +1359,7 @@ def v_replan(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
     notes: List[str] = []
     live_day = day == today and plan.day_start <= now < plan.day_end
     lo = (parse_time(args["from"], plan.day_start) if args.get("from")
-          else (max(round_up_half_hour(now), plan.day_start) if live_day else plan.day_start))
+          else (max(thirty_ceil(now), plan.day_start) if live_day else plan.day_start))
     hi = parse_time(args["until"], plan.day_start) if args.get("until") else ops.sleep_start_of(plan)
     if hi <= lo:
         raise bad("until must be after from.")

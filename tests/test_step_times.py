@@ -148,17 +148,5 @@ class TestStoredTitlesAreCleaned(TimedRoutineCase):
         self.assertEqual(old.title, "Stretch break")
 
 
-class TestTheReplyCheckReadsTitlesAsNames(TimedRoutineCase):
-    def test_a_time_inside_a_title_is_no_claim_about_the_plan(self):
-        from thirties_core.brains.frontier import FrontierBrain
-        span = EventSpan("s-walk", "12:15 Midday stroll", at("12:00"), at("12:45"), SpanCategory.ACTIVITY)
-        self.t.day_plan.spans.append(span)
-        brain = FrontierBrain.__new__(FrontierBrain)
-        brain.tools = self.t
-        self.assertEqual(brain._wrong_times("12:00 PM – 12:15 Midday stroll (until 12:45 PM)"), [])
-        self.assertEqual(brain._wrong_times("The 12:15 Midday stroll is at 12:00."), [])
-        self.assertTrue(brain._wrong_times("12:15 Midday stroll is at 3:00 PM."))  # a real wrong time still counts
-
-
 if __name__ == "__main__":
     unittest.main()

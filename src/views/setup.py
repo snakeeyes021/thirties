@@ -119,7 +119,7 @@ class SetupWindow(Adw.ApplicationWindow):
 
         pages = [
             _page("Your Day", "", [rows.location_group, rows.schedule_group], ctx),
-            _page("Assistant", "", [rows.brain_group, rows.gemini_group], ctx),
+            _page("Assistant", "", [rows.brain_group, rows.gemini_group, rows.claude_group], ctx),
             _page("Tasks", "", [rows.joplin_group, rows.wishlists_group], ctx),
             _lists_page(core),
             _page("Sync", "", [rows.sync_group], ctx),

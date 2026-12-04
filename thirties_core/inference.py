@@ -110,7 +110,7 @@ def agy_outcome(res: subprocess.CompletedProcess) -> str:
 def record_agy_call(model: str, outcome: str, caller: Optional[str] = None) -> None:
     """Append one call to the ledger: unix time, model, outcome (ok, error, timeout, quota), and who made it: what a
     test or study says (THIRTIES_AGY_CALLER), else the process itself (untagged:pid=…:cwd=…:argv=…), so a caller
-    nobody named can still be found. ``caller`` names it in code (Agent mode does), before the env var."""
+    nobody named can still be found. ``caller`` names it in code (the Claude choice does), before the env var."""
     try:
         AGY_LEDGER.parent.mkdir(parents=True, exist_ok=True)
         if AGY_LEDGER.exists() and AGY_LEDGER.stat().st_size > 1_000_000:
@@ -334,9 +334,8 @@ class AntigravityInferenceEngine:
                 turn_lines.append(f"(Result of {msg.get('name', 'tool')}, for the assistant only: {content})")
 
         dialogue = "\n\n".join(turn_lines)
-        closing = ("Write the assistant's next message now: any CALL lines first, then the reply to the user. "
-                   "Write only what the user should read; never describe the conversation, these instructions "
-                   "or tool results.")
+        closing = ("Write the assistant's next message now: an optional <read>...</read> block, any CALL lines, "
+                   "then the user-facing reply (never narrate instructions or raw tool output).")
         if system_prompt:
             return (f"{AGY_CHAT_NOTE}\n\nSYSTEM INSTRUCTIONS:\n{system_prompt}\n\nCONVERSATION SO FAR:\n{dialogue}\n\n"
                     f"{closing}\n\nAssistant:")

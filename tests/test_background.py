@@ -382,13 +382,13 @@ class TestTurnsInTheBackground(unittest.TestCase):
         timeout = {"role": "assistant", "content": "The Antigravity assistant timed out waiting.", "tool_calls": []}
         self.engine.responses = [timeout] * 3
         self.svc.manager().send_user_message("fish are fed", via="telegram")
-        self.engine.responses = [reply("Logged: fish fed.")]
+        self.engine.responses = [reply("Got it, fish are fed.")]
         self.svc._fixed_now = True
         self.svc.answer_lost_turns(at("09:01"))  # not yet: the first retry waits two minutes
         self.assertEqual(self.desktop, [])
         self.svc.answer_lost_turns(at("09:03"))
-        self.assertEqual(self.desktop, [("reply", "Logged: fish fed.")])
-        self.svc.bridge.broadcast.assert_called_once_with("Logged: fish fed.")
+        self.assertEqual(self.desktop, [("reply", "Got it, fish are fed.")])
+        self.svc.bridge.broadcast.assert_called_once_with("Got it, fish are fed.")
         self.svc.answer_lost_turns(at("09:10"))
         self.assertEqual(len(self.desktop), 1)
 

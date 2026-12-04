@@ -841,8 +841,37 @@ def _morning_proposal(manager, facts: str = "", brief: str = "") -> Tuple[str, b
         try:
             reply = manager.assistant_turn(MORNING_INSTRUCTION + (MORNING_FACTS.format(facts=facts) if facts else "")
                                            + ("\n" + brief if brief else ""))
-            if dp.state(plan.target_date).get("state") in ("offered", "applied") or (
+            last_reports = getattr(getattr(manager, "brain", None), "last_reports", [])
+            placed_by_verb = any(r.get("ok") and r.get("undo_id") for r in last_reports)
+            if dp.state(plan.target_date).get("state") in ("offered", "applied") or placed_by_verb or (
                     brief and reply.strip() and not reply.strip().upper().startswith("NOTHING")):
+                if placed_by_verb:
+                    placed_lines = []
+                    for r in last_reports:
+                        if not (r.get("ok") and r.get("undo_id")):
+                            continue
+                        for c in r.get("changed", []):
+                            if c.get("change") == "added" and c.get("after", {}).get("start"):
+                                try:
+                                    from thirties_core.clock import format_clock
+                                    from datetime import datetime
+                                    start_str = c["after"]["start"]
+                                    dt = datetime.strptime(start_str, "%H:%M").replace(
+                                        year=plan.day_start.year, month=plan.day_start.month, day=plan.day_start.day,
+                                        tzinfo=plan.day_start.tzinfo)
+                                    placed_lines.append(format_clock(dt) + " " + c["title"])
+                                except Exception:
+                                    pass
+                    if placed_lines and reply.strip():
+                        suffix = "\n" + "\n".join(placed_lines)
+                        reply = reply.rstrip() + suffix
+                        brain = getattr(manager, "brain", None)
+                        if brain is not None:
+                            msgs = getattr(brain, "messages", [])
+                            final = next((m for m in reversed(msgs) if m.get("role") == "assistant"
+                                         and not m.get("hidden") and str(m.get("content", "")).strip()), None)
+                            if final is not None and str(final.get("content", "")).strip():
+                                final["content"] = str(final["content"]).rstrip() + suffix
                 return reply, True
             if reply.strip().upper().startswith("NOTHING"):
                 dp.db.set_sync_meta(dp._key(plan.target_date), json.dumps({"state": "nothing"}))

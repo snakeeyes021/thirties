@@ -210,12 +210,9 @@ class TestBrains(TodayTestCase):
         self.api.notes["n_routine"] = {"id": "n_routine", "body": "- [x] Shower\n- [ ] Journal\n"}
         ListCatalog(self.sched.state_db).set_role("n_routine", "routine", "Studio opening")
         notes = self.services.joplin.fetch_active_notes()
-        text = FrontierBrain(self.t, None, tasks=self.services.tasks, active_notes=notes).build_backlog_summary()
-        today, routine = text.split("Today To-Do")[1].split("Studio opening")
-        line_with(today, "[done]", "Call the bank")
-        self.assertNotIn("[done]", line_with(today, "Rinse the tank filter"))
-        line_with(routine, "[done]", "Shower")
-        self.assertNotIn("[done]", line_with(routine, "Journal"))
+        text = FrontierBrain(self.t, None, tasks=self.services.tasks, active_notes=notes).build_system_prompt()
+        self.assertIn("## THE DAY", text)
+        self.assertIn("look(", text)
 
 
 class TestWhatsLeft(TodayTestCase):

@@ -110,17 +110,17 @@
     <section>
       <attribute name="label" translatable="yes">Assistant</attribute>
       <item>
-        <attribute name="label" translatable="yes">Thirties' own assistant (Gemma, on this computer)</attribute>
+        <attribute name="label" translatable="yes">Gemma (on-device, default)</attribute>
         <attribute name="action">win.brain</attribute>
         <attribute name="target">slm</attribute>
       </item>
       <item>
-        <attribute name="label" translatable="yes">Gemini (debug mode)</attribute>
+        <attribute name="label" translatable="yes">Gemini (developer debug mode)</attribute>
         <attribute name="action">win.brain</attribute>
         <attribute name="target">frontier</attribute>
       </item>
       <item>
-        <attribute name="label" translatable="yes">One-shot agent mode (Gemini, no Thirties harness)</attribute>
+        <attribute name="label" translatable="yes">Claude (harness-free developer debug mode)</attribute>
         <attribute name="action">win.brain</attribute>
         <attribute name="target">agent</attribute>
       </item>

@@ -169,7 +169,7 @@ class TestNoChangeMadeToDropAQuestion(ConversationTestCase):
         set_debug_time(at("09:10"))
         self.manager.execute_tool("doing_now", {"item": "Fire the test kiln", "duration": "2 hours"})
         set_debug_time(at("09:20"))
-        self.engine.set_next_response(reply('CALL update_event {"event": "Fire the test kiln", "duration": "3 hours"}'))
+        self.engine.set_next_response(reply('CALL change {"item": "Fire the test kiln", "minutes": 180}'))
         self.engine.set_next_response(reply("The test kiln ends around 12:00 PM, after the lake shuttle leaves. "
                                             "Would you like me to move the firing to this afternoon?"))
         out = self.manager.send_user_message("the test kiln needs about three hours. tell me when it ends")

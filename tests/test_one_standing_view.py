@@ -66,7 +66,7 @@ class StandingCase(unittest.TestCase):
 class TestAfterAChange(StandingCase):
 
     def test_the_word_schedule_in_the_message_doesnt_keep_the_view_away(self):
-        out = self.turn('CALL add_event {"title": "Pump check", "start": "6:40 PM", "duration": "30 minutes"}',
+        out = self.turn('CALL place {"title": "Pump check", "start": "18:40", "minutes": 30, "overlap": "share"}',
                         "Pump check is on at 6:40.", said="schedule a pump check for 6:40 please")
         self.assertTrue(out.startswith("Pump check is on at 6:40."), out)
         self.assertOneView(out)
@@ -74,7 +74,7 @@ class TestAfterAChange(StandingCase):
         self.assertTrue(any("Pump check" in line for line in self.section(out, "The rest of today:")), out)
 
     def test_a_list_the_model_wrote_itself_goes(self):
-        out = self.turn('CALL add_event {"title": "Pump check", "start": "6:40 PM", "duration": "30 minutes"}',
+        out = self.turn('CALL place {"title": "Pump check", "start": "18:40", "minutes": 30, "overlap": "share"}',
                         "Done.\n\nNow: Sort the spoke bin\n\nNot marked yet:\n4:00 PM – True the wheel rims\n"
                         "4:30 PM – Restock brake pads", said="pump check at 6:40")
         self.assertOneView(out)
@@ -91,21 +91,21 @@ class TestShowSchedule(StandingCase):
     def test_placed_under_the_reply_once_even_when_the_model_copied_it(self):
         view = self.manager.tools.execute("show_schedule", {}).split("\n\n", 1)[1]
         self.manager.tools.shown_schedule = None
-        out = self.turn("CALL show_schedule {}", "Here's where things stand:\n\n" + view, said="what's left?")
+        out = self.turn('CALL look {"show_schedule": true}', "Here's where things stand:\n\n" + view, said="what's left?")
         self.assertOneView(out)
         self.assertTrue(out.rstrip().endswith("Restock brake pads"), out)  # the view is the last thing
 
     def test_the_model_writing_a_layout_of_its_own(self):
-        out = self.turn("CALL show_schedule {}",
+        out = self.turn('CALL look {"show_schedule": true}',
                         "You're in the 5:30 PM block: Sort the spoke bin.\nNow: Sort the spoke bin\n"
                         "7:00 PM – Print the volunteer rota\n9:30 PM – Lock up the tool wall\n\nNow: Sort the spoke bin",
                         said="what's next?")
         self.assertOneView(out)
 
     def test_earlier_today_only_with_whole_day(self):
-        out = self.turn("CALL show_schedule {}", "Here you go.", said="what's left?")
+        out = self.turn('CALL look {"show_schedule": true}', "Here you go.", said="what's left?")
         self.assertNotIn("Earlier today:", out)
-        out = self.turn('CALL show_schedule {"whole_day": true}', "Here's the day.", said="and before now?")
+        out = self.turn('CALL look {"scope": "plan", "show_schedule": true}', "Here's the day.", said="and before now?")
         earlier = self.section(out, "Earlier today:")
         self.assertTrue(any("True the wheel rims" in line for line in earlier), out)
         self.assertFalse(any("Print the volunteer rota" in line for line in earlier), out)
@@ -119,7 +119,7 @@ class TestUntimed(StandingCase):
         self.manager.tools.assistant = self.manager.tools.assistant or MagicMock()
         with patch("thirties_core.day_lists.pencilled_in", return_value=["Oil the chain tool"]), \
                 patch("thirties_core.if_time.open_items", return_value=["Sweep the bench"]):
-            out = self.turn("CALL show_schedule {}",
+            out = self.turn('CALL look {"show_schedule": true}',
                             "Here you go.\n\nOn today's list, no time yet:\nOil the chain tool", said="what's left?")
         self.assertOneView(out)
         self.assertNotIn("no time yet", out)
@@ -129,7 +129,7 @@ class TestUntimed(StandingCase):
         self.assertTrue(out.rstrip().endswith("If there's time:\nSweep the bench"), out)  # last
 
     def test_no_if_theres_time_part_when_its_empty(self):
-        out = self.turn("CALL show_schedule {}", "Here you go.", said="what's left?")
+        out = self.turn('CALL look {"show_schedule": true}', "Here you go.", said="what's left?")
         self.assertNotIn("If there's time", out)
 
 
@@ -137,13 +137,13 @@ class TestNowIsAlwaysSaid(StandingCase):
 
     def test_between_items_now_says_free_until_the_next_one(self):
         set_debug_time(at("18:40"))
-        out = self.turn("CALL show_schedule {}", "Here you go.", said="what's left?")
+        out = self.turn('CALL look {"show_schedule": true}', "Here you go.", said="what's left?")
         self.assertIn("Now: free until 7:00 PM", out)
         self.assertFalse(any(line.startswith("Free until") for line in out.splitlines()), out)
 
     def test_before_the_days_first_block(self):
         set_debug_time(at("07:40"))
-        out = self.turn("CALL show_schedule {}", "Morning.", said="what's on?")
+        out = self.turn('CALL look {"show_schedule": true}', "Morning.", said="what's on?")
         self.assertIn("Now: free until 8:30 AM", out)  # Work starts the day
 
 
@@ -153,7 +153,7 @@ class TestHandTick(StandingCase):
         self.manager.execute_tool("log_outcome", {"event": "pads", "status": "done"})
         span = next(s for s in self.manager.day_plan.spans if s.id == "pads")
         self.assertEqual((span.start_dt, span.end_dt), (at("16:40"), at("17:10")))
-        out = self.turn("CALL show_schedule {}", "Here you go.", said="what's left?")
+        out = self.turn('CALL look {"show_schedule": true}', "Here you go.", said="what's left?")
         self.assertNotIn("Restock brake pads", "\n".join(self.section(out, "The rest of today:")), out)
 
 

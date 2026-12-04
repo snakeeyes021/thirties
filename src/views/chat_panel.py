@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 import threading
 from gi.repository import Gtk, Adw, Pango, GLib, Gdk
 
@@ -89,12 +89,16 @@ class ChatMessageWidget(Gtk.Box):
         on_action_click: Optional[Callable[[str], None]] = None,
         offer_actions: bool = True,
         time_text: str = "",
+        undo_ids: Optional[List[str]] = None,
+        on_undo: Optional[Callable[[str, Callable[[dict], None]], None]] = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.role = role
         self.text = text
         self.time_text = time_text  # soak friction 2: times on chat messages
         self.on_action_click = on_action_click if offer_actions else None
+        self.undo_ids = list(undo_ids or [])  # the changes this reply made: one tap takes each back
+        self.on_undo = on_undo
 
         self.set_margin_top(6)
         self.set_margin_bottom(6)
@@ -191,9 +195,54 @@ class ChatMessageWidget(Gtk.Box):
                     action_row.append(pills_box)
 
             text_col.append(action_row)
+            if self.undo_ids and self.on_undo:
+                text_col.append(self._build_undo_row())
             bubble_box.append(text_col)
 
         self.append(bubble_box)
+
+    def _build_undo_row(self) -> Gtk.Box:
+        """A quiet "Undo" under a reply that changed something: one flat pill per change (one change: just
+        "Undo"). Tapping it takes that change back and says what happened in its place."""
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.set_halign(Gtk.Align.START)
+        row.set_margin_top(2)
+        many = len(self.undo_ids) > 1
+        for n, undo_id in enumerate(self.undo_ids, start=1):
+            btn = Gtk.Button(label=f"Undo {n}" if many else "Undo")
+            btn.add_css_class("flat")
+            btn.add_css_class("pill")
+            btn.add_css_class("caption")
+            btn.set_tooltip_text("Take this change back")
+            btn.connect("clicked", self._on_undo_clicked, undo_id, row)
+            row.append(btn)
+        return row
+
+    def _on_undo_clicked(self, btn: Gtk.Button, undo_id: str, row: Gtk.Box) -> None:
+        btn.set_sensitive(False)
+        btn.set_label("Undoing…")
+
+        def done(report: dict) -> None:
+            if report.get("ok"):
+                btn.set_label("Undone")
+                btn.set_tooltip_text(str(report.get("summary") or "Taken back."))
+                note = str(report.get("summary") or "").strip()
+            else:
+                err = report.get("error") or {}
+                note = str(err.get("message") or "That couldn't be undone.").strip()
+                btn.set_label("Undo")
+                btn.set_sensitive(True)
+            if note:
+                label = Gtk.Label(label=note)
+                label.set_wrap(True)
+                label.set_xalign(0.0)
+                label.set_max_width_chars(48)
+                label.add_css_class("caption")
+                label.add_css_class("dim-label")
+                label.set_valign(Gtk.Align.CENTER)
+                row.append(label)
+
+        self.on_undo(undo_id, done)
 
     def _append_time(self, row: Gtk.Box) -> None:
         if not self.time_text:
@@ -634,10 +683,12 @@ class ChatPanel(Gtk.Box):
         while child := self.messages_box.get_first_child():
             self.messages_box.remove(child)
 
+        undo_by_row = self._undo_ids_by_row(manager, history)
         for i, msg in enumerate(history):
             self._append_bubble(msg["role"], msg["content"], offer_actions=(i == len(history) - 1),
                                 time_text=message_time(msg.get("at", ""), tz)
-                                + (" · not delivered to your phone" if msg.get("undelivered") else ""))
+                                + (" · not delivered to your phone" if msg.get("undelivered") else ""),
+                                undo_ids=undo_by_row.get(i))
         for owner, text, at in self._pending:  # sent, not answered yet
             if owner is manager:
                 self._append_bubble("user", text, time_text=message_time(at, tz))
@@ -646,7 +697,7 @@ class ChatPanel(Gtk.Box):
         self._scroll_to_bottom()
 
     def _append_bubble(self, role: str, text: str, offer_actions: bool = False, record: bool = True,
-                       time_text: str = "") -> None:
+                       time_text: str = "", undo_ids: Optional[List[str]] = None) -> None:
         if record:
             self.chat_history.append((role, text))
         self.messages_box.append(ChatMessageWidget(
@@ -655,7 +706,86 @@ class ChatPanel(Gtk.Box):
             on_action_click=self.send_user_text,
             offer_actions=offer_actions,
             time_text=time_text,
+            undo_ids=undo_ids,
+            on_undo=self._run_undo if undo_ids else None,
         ))
+
+    # --- one-tap Undo under a reply that changed something ---
+
+    def _undo_ids_by_row(self, manager: ConversationManager, history: list) -> dict:
+        """The undo ids each shown reply carries, by its row in ``history``. They live on the stored message
+        (``undo_ids``); a history that passes them through is read first. Ids already taken back are left out."""
+        raw = [m for m in getattr(getattr(manager, "brain", None), "messages", [])
+               if m.get("role") in ("user", "assistant") and str(m.get("content", "")).strip()
+               and not m.get("hidden") and not str(m.get("content", "")).startswith("[System check")]
+        aligned = len(raw) == len(history)  # the same filter the transcript uses: row i is raw[i]
+        found = {}
+        for i, msg in enumerate(history):
+            if msg.get("role") != "assistant":
+                continue
+            ids = list(msg.get("undo_ids") or (raw[i].get("undo_ids") if aligned else None) or [])
+            if ids:
+                found[i] = ids
+        if not found:
+            return found
+        standing = self._standing_undo_ids(manager, [u for ids in found.values() for u in ids])
+        return {i: [u for u in ids if u in standing] for i, ids in found.items() if any(u in standing for u in ids)}
+
+    @staticmethod
+    def _standing_undo_ids(manager: ConversationManager, ids: List[str]) -> set:
+        """Which of these changes are still in place (not taken back since)."""
+        scheduler = getattr(manager, "scheduler", None)
+        if scheduler is None:
+            return set(ids)
+        try:
+            marks = ",".join("?" for _ in ids)
+            with scheduler.state_db._get_connection() as conn:
+                gone = {r["undo_id"] for r in conn.execute(
+                    f"SELECT undo_id FROM verb_calls WHERE undo_id IN ({marks}) AND undone_by IS NOT NULL", ids)}
+            return set(ids) - gone
+        except Exception:  # journal table absent: nothing undoable yet
+            logger.debug("Couldn't read the undo journal", exc_info=True)
+            return set(ids)
+
+    def _run_undo(self, undo_id: str, done: Callable[[dict], None]) -> None:
+        """Take one change back (the same call as the typed undo command, as the user's own) and refresh the day."""
+        manager = self.conversation_manager
+        if manager is None:
+            done({"ok": False, "error": {"message": "There's no conversation open."}})
+            return
+
+        def worker() -> None:
+            try:
+                from thirties_core import verbs
+                tools = manager.tools
+                services = getattr(tools, "services", None)
+                assistant = getattr(tools, "assistant", None)
+                ctx = verbs.VerbContext(
+                    scheduler=manager.scheduler,
+                    joplin_engine=getattr(services, "joplin", None),
+                    writer_factory=getattr(assistant, "_writer", None),
+                    origin="user_command",
+                    message="Undo button",
+                    plan_tools=tools,
+                    assistant_tools=assistant,
+                    services=services,
+                )
+                with manager.turn_lock:  # not in the middle of a reply
+                    report = verbs.run("undo", {"id": undo_id}, ctx)
+                    if report.get("ok"):
+                        manager.refresh()
+            except Exception as e:
+                logger.exception("Undo failed")
+                report = {"ok": False, "error": {"message": str(e) or e.__class__.__name__}}
+            GLib.idle_add(self._on_undo_finished, manager, report, done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_undo_finished(self, manager: ConversationManager, report: dict, done: Callable[[dict], None]) -> bool:
+        done(report)
+        if report.get("ok") and self.on_plan_updated:
+            self.on_plan_updated(manager.day_plan)  # the day view shows the change taken back
+        return False
 
     def _append_thinking(self) -> None:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)

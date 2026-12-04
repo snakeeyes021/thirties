@@ -240,22 +240,76 @@ def _refused(brain: Any, turn_start: int, name: str) -> bool:
     from thirties_core.plan_tools import NOT_DONE
     outs = [str(m.get("content") or "") for m in brain.messages[turn_start:]
             if m.get("role") == "tool" and m.get("name") == name]
-    return bool(outs) and all(o.startswith(NOT_DONE) for o in outs)
+    return bool(outs) and all(o.startswith(NOT_DONE) or _is_failed_json(o) for o in outs)
+
+
+def _is_failed_json(content: str) -> bool:
+    """True when the content is a JSON verb report with ok=false (new verb system failure)."""
+    import json
+    try:
+        d = json.loads(content)
+        return isinstance(d, dict) and d.get("ok") is False
+    except (ValueError, TypeError):
+        return False
+
+
+def _extras_called(brain: Any, turn_start: int) -> bool:
+    """True when settings with reply_extras key (or the old set_reply_extras) was called and succeeded this turn."""
+    import json
+    from thirties_core.plan_tools import NOT_DONE
+    for m in brain.messages[turn_start:]:
+        if m.get("role") != "tool":
+            continue
+        name = m.get("name") or ""
+        content = str(m.get("content") or "")
+        if name == "settings":
+            if content.startswith(NOT_DONE) or _is_failed_json(content):
+                continue
+            try:
+                raw = json.loads(content)
+                if isinstance(raw, dict) and raw.get("ok") is True:
+                    args = m.get("arguments") or {}
+                    if isinstance(args, dict) and args.get("key") == "reply_extras":
+                        return True
+            except (ValueError, TypeError):
+                pass
+        elif name == "set_reply_extras" and not content.startswith(NOT_DONE):
+            return True
+    return False
+
+
+def _extras_refused(brain: Any, turn_start: int) -> bool:
+    """True when settings reply_extras (or old set_reply_extras) was called this turn but every call was refused."""
+    import json
+    from thirties_core.plan_tools import NOT_DONE
+    calls = []
+    for m in brain.messages[turn_start:]:
+        if m.get("role") != "tool":
+            continue
+        name = m.get("name") or ""
+        content = str(m.get("content") or "")
+        if name == "settings":
+            args = m.get("arguments") or {}
+            if isinstance(args, dict) and args.get("key") == "reply_extras":
+                calls.append(content.startswith(NOT_DONE) or _is_failed_json(content))
+        elif name == "set_reply_extras":
+            calls.append(content.startswith(NOT_DONE) or _is_failed_json(content))
+    return bool(calls) and all(calls)
 
 
 def unkept_promises(brain: Any, turn_start: int, reply: str) -> List[str]:
     """Sentences promising what Thirties will or won't do from now on that no call this turn recorded: one about what
-    Python adds to replies needs set_reply_extras; any other needs a call that records it (a mute, a note). The
+    Python adds to replies needs settings reply_extras; any other needs a call that records it (a mute, a note). The
     model writing less never changes what Python sends, so a promise with no call behind it is a false claim."""
     from thirties_core.plan_tools import NOT_DONE
     went = {m.get("name") for m in brain.messages[turn_start:] if m.get("role") == "tool"
-            and not str(m.get("content") or "").startswith(NOT_DONE)}
+            and not str(m.get("content") or "").startswith(NOT_DONE) and not _is_failed_json(str(m.get("content") or ""))}
     out = []
     for s in _sentences(reply):
         if s.rstrip().endswith("?"):
             continue
         if EXTRAS_RE.search(s):
-            if "set_reply_extras" not in went:
+            if not _extras_called(brain, turn_start):
                 out.append(s.strip())
         elif PROMISE_RE.search(s) and not (went & set(RECORDING_TOOLS)):
             out.append(s.strip())
@@ -266,13 +320,13 @@ def promise_checks(promised: List[str], brain: Any = None, turn_start: int = 0) 
     """What the rewrite is told about each kind of unkept promise (with the turn, a refused call is named as one)."""
     out = []
     if any(EXTRAS_RE.search(s) for s in promised):
-        if brain is not None and _refused(brain, turn_start, "set_reply_extras"):
+        if brain is not None and _extras_refused(brain, turn_start):
             out.append("something Python adds to replies (what's next, Not marked yet, or the block line) changed, "
-                       "but set_reply_extras was refused this turn, so nothing changed: leave that claim out, and "
+                       "but settings was refused this turn, so nothing changed: leave that claim out, and "
                        "answer only what the user asked")
         else:
             out.append("something Python adds to replies (what's next, Not marked yet, or the block line) will stop "
-                       "or change, but set_reply_extras wasn't called this turn, so it won't: call set_reply_extras "
+                       "or change, but settings wasn't called this turn, so it won't: call settings "
                        "now, or leave the promise out")
     if any(not EXTRAS_RE.search(s) for s in promised):
         out.append("later replies or messages will change, but no call recorded it, so nothing will change: make "
@@ -284,7 +338,7 @@ def promise_tools() -> str:
     """The recording calls this build has, for the rewrite's instruction."""
     from thirties_core.plan_tools import TOOL_SPECS
     have = {spec["name"] for spec in TOOL_SPECS}
-    named = [t for t in ("set_reply_extras", "mute_checkins", "remember") if t in have]
+    named = [t for t in ("settings", "mute_checkins", "remember") if t in have]
     return ", ".join(named) or "the tool that records it"
 
 

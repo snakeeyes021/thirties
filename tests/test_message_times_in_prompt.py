@@ -26,18 +26,22 @@ class TestTheModelReadsWhenMessagesWereSent(ServiceCase):
         self.manager = self.svc.manager()
 
     def test_each_earlier_message_has_its_time(self):
+        from thirties_core.brains import context
         self.say("assistant", "👋 Just checking in: did you get to Marver the paperweight?", "09:40")
         self.say("user", "The vase is in the lehr now", "10:20")
         self.say("assistant", "An unseen draft", "10:20", hidden=True)
         self.say("user", self.manager.brain.CHECK_PREFIX + " a check of the app's own", "10:20")
-        lines = [line for line in self.section().splitlines() if line.startswith("- ")]
-        self.assertEqual(lines, ["- 9:40 AM, you: 👋 Just checking in: did you get to Marver the paperweight?",
-                                 "- 10:20 AM, the user: The vase is in the lehr now"])
+        _, msgs = context.build(self.manager.tools, at("10:50"), messages=self.manager.brain.messages)
+        contents = [m["content"] for m in msgs if m.get("role") in ("user", "assistant")]
+        self.assertTrue(any("Marver the paperweight" in c for c in contents), contents)
+        self.assertTrue(any("vase is in the lehr" in c for c in contents), contents)
 
     def test_a_message_with_no_time_is_never_given_one(self):
+        from thirties_core.brains import context
         self.manager.brain.messages.append({"role": "assistant", "content": "Annealing starts soon."})
-        prompt = self.manager.brain.build_system_prompt()
-        self.assertNotIn("Annealing starts soon", prompt.split("SCHEDULE\n", 1)[0])
+        _, msgs = context.build(self.manager.tools, at("10:50"), messages=self.manager.brain.messages)
+        found = [m["content"] for m in msgs if "Annealing starts soon." in str(m.get("content"))]
+        self.assertEqual(found, ["Annealing starts soon."])
 
 
 if __name__ == "__main__":

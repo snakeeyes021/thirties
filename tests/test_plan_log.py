@@ -82,8 +82,8 @@ class TestRecording(PlanLogCase):
 
     def test_the_turns_message_is_the_cause_through_the_conversation(self):
         plan, pending = self.sched.build_day_plan(DAY)
-        engine = MockInferenceEngine([reply('Moved.\nCALL update_event {"event": "Walk", "start": "1:00 PM"}'),
-                                      reply("Moved.")])
+        engine = MockInferenceEngine([reply('CALL change {"item": "Walk", "start": "13:00"}'),
+                                      reply("Walk is at 1:00 PM.")])
         manager = ConversationManager(plan, [], pending, self.sched, inference_engine=engine, active_notes=[])
         manager.send_user_message("walk at 1 instead")
         row = self.rows("walk")[-1]

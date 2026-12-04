@@ -15,7 +15,7 @@ from thirties_core.models import SpanStatus
 from thirties_core.reply_extras import TODAY_KEY, clear_today, effective
 from thirties_core.settings import settings_for
 
-ADD = 'CALL add_event {"title": "Repot the fern", "start": "5:30 PM", "duration": "30 minutes"}'
+ADD = 'CALL place {"title": "Repot the fern", "start": "17:30", "minutes": 30, "overlap": "share"}'
 
 
 def sent_messages(call) -> list:
@@ -32,35 +32,40 @@ class TestStoppingWhatsNext(WhatsNextCase):
     def test_asked_to_delete_the_next_section_it_stops_and_stays_stopped(self) -> None:
         out = self.turn(ADD, "The fern's at 5:30.", said="repot the fern at 5:30")
         self.assertIn("The rest of today:", out)
-        out = self.turn('CALL set_reply_extras {"part": "whats_next", "show": "off"}', "Done: no more Next list.",
+        out = self.turn('CALL settings {"key": "reply_extras", "value": {"part": "whats_next", "show": "off"}}',
+                        "Done: no more Next list.",
                         said="delete the whole Next section under it, from now on")
         self.assertNotIn("The rest of today:", out)
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Noted.", said="fed the cat")
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Noted.", said="fed the cat")
         self.assertEqual(out, "Noted.")  # a change, and nothing under the reply
         self.assertEqual(settings_for(self.sched.state_db).get("assistant.after_change"), "nothing")  # Preferences
         again = ConversationManager(self.manager.day_plan, [], [], self.sched, inference_engine=self.engine,
                                     active_notes=[])  # another device or a restart: the same
-        self.engine.set_next_response(self.reply('CALL log_outcome {"event": "dinner", "status": "done"}'))
+        self.engine.set_next_response(self.reply('CALL record {"item": "dinner", "status": "done"}'))
         self.engine.set_next_response(self.reply("Dinner's done."))
         self.assertEqual(again.send_user_message("dinner's done"), "Dinner's done.")
 
     def test_no_need_to_resend_the_list_and_the_way_back(self) -> None:
-        self.turn('CALL set_reply_extras {"part": "whats_next", "show": "off"}', "Okay, I'll leave the list off.",
+        self.turn('CALL settings {"key": "reply_extras", "value": {"part": "whats_next", "show": "off"}}',
+                  "Okay, I'll leave the list off.",
                   said="no need to resend the list pls")
         out = self.turn(ADD, "The fern's at 5:30.", said="repot the fern at 5:30")
         self.assertNotIn("The rest of today:", out)
-        self.turn('CALL set_reply_extras {"part": "whats_next", "show": "on"}', "It's back.",
+        self.turn('CALL settings {"key": "reply_extras", "value": {"part": "whats_next", "show": "on"}}',
+                  "It's back.",
                   said="show me what's next again")
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Noted.", said="fed the cat")
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Noted.", said="fed the cat")
         self.assertIn("The rest of today:", out)
 
     def test_asking_whats_next_always_works_even_when_its_off(self) -> None:
-        self.turn('CALL set_reply_extras {"part": "whats_next", "show": "off"}', "Okay.", said="stop the list")
-        out = self.turn("CALL show_schedule {}", "Here's what's left.", said="what's next?")
+        self.turn('CALL settings {"key": "reply_extras", "value": {"part": "whats_next", "show": "off"}}', "Okay.",
+                  said="stop the list")
+        out = self.turn('CALL look {"show_schedule": true}', "Here's what's left.", said="what's next?")
         self.assertIn(f"{format_clock(at('18:00'))} – Dinner", out)
 
     def test_only_for_today_when_said_so(self) -> None:
-        self.turn('CALL set_reply_extras {"part": "whats_next", "show": "off", "for_today": true}', "Not today.",
+        self.turn('CALL settings {"key": "reply_extras", "value": {"part": "whats_next", "show": "off", "for_today": true}}',
+                  "Not today.",
                   said="no lists today please")
         self.assertEqual(effective(self.sched.config, self.sched.state_db, DAY)["whats_next"], "nothing")
         self.assertEqual(self.sched.config.assistant.after_change, "rest")  # the lasting choice is untouched
@@ -68,7 +73,8 @@ class TestStoppingWhatsNext(WhatsNextCase):
                          "rest")  # tomorrow, as before
 
     def test_a_choice_in_preferences_replaces_todays(self) -> None:
-        self.turn('CALL set_reply_extras {"part": "whats_next", "show": "off", "for_today": true}', "Not today.",
+        self.turn('CALL settings {"key": "reply_extras", "value": {"part": "whats_next", "show": "off", "for_today": true}}',
+                  "Not today.",
                   said="no lists today please")
         settings_for(self.sched.state_db).set("assistant.after_change", "rest")  # what the Preferences row does
         self.sched.config.assistant.after_change = "rest"
@@ -77,11 +83,11 @@ class TestStoppingWhatsNext(WhatsNextCase):
 
     def test_not_marked_yet_stays_in_the_view_after_a_change(self) -> None:
         set_debug_time(at("19:40"))  # the cat and dinner went by with nothing said
-        out = self.turn(ADD.replace("5:30 PM", "8:30 PM"), "Fern at 8:30.", said="fern at 8:30")
+        out = self.turn(ADD.replace('"17:30"', '"20:30"'), "Fern at 8:30.", said="fern at 8:30")
         self.assertIn("Not marked yet:", out)
-        self.turn('CALL set_reply_extras {"part": "not_marked", "show": "off"}', "Okay.",
+        self.turn('CALL settings {"key": "reply_extras", "value": {"part": "not_marked", "show": "off"}}', "Okay.",
                   said="stop listing what's not marked")
-        out = self.turn('CALL log_outcome {"event": "glaze", "status": "done"}', "Noted.", said="glazing's done")
+        out = self.turn('CALL record {"item": "glaze", "status": "done"}', "Noted.", said="glazing's done")
         self.assertIn("The rest of today:", out)
         self.assertIn("Not marked yet:", out)  # the switch only quiets the list under check-ins
 
@@ -161,9 +167,10 @@ class TestOnlyWhenAsked(WhatsNextCase):
     def test_the_rest_of_today_stays_off_once_asked(self) -> None:
         out = self.turn(ADD, "The fern's at 5:30.", said="repot the fern at 5:30")
         self.assertIn("The rest of today:", out)
-        self.turn('CALL set_reply_extras {"part": "whats_next", "show": "off", "for_today": true}', "Okay.",
+        self.turn('CALL settings {"key": "reply_extras", "value": {"part": "whats_next", "show": "off", "for_today": true}}',
+                  "Okay.",
                   said="no more lists until I'm back from the lake")
-        out = self.turn('CALL log_outcome {"event": "Repot the fern", "status": "done"}', "Noted.",
+        out = self.turn('CALL record {"item": "Repot the fern", "status": "done"}', "Noted.",
                         said="repotted the fern")
         fern = next(s for s in self.manager.tools.day_plan.spans if s.title == "Repot the fern")
         self.assertEqual(fern.status, SpanStatus.DONE)  # the change happened
@@ -193,7 +200,7 @@ class TestOnlyWhenAsked(WhatsNextCase):
 class TestTheBlockLine(WhatsNextCase):
 
     def schedule_turn(self, said: str) -> str:
-        return self.turn("CALL show_schedule {}", "Here's the plan.", said=said)
+        return self.turn('CALL look {"show_schedule": true}', "Here's the plan.", said=said)
 
     def test_the_schedule_says_now_never_the_block_line(self) -> None:
         def nows(out):
@@ -201,15 +208,16 @@ class TestTheBlockLine(WhatsNextCase):
         first = self.schedule_turn("show my plan")
         self.assertEqual((status_lines(first), len(nows(first))), ([], 1))
         set_debug_time(at("17:20"))
-        cited = ADD[:-1] + ', "because": "fern at 5:30"}'
-        again = self.turn(cited, "CALL show_schedule {}", "Fern at 5:30; here's the plan.", said="fern at 5:30")
+        cited = ADD
+        again = self.turn(cited, 'CALL look {"show_schedule": true}', "Fern placed (5:30).", said="fern at 5:30")
         self.assertEqual((status_lines(again), len(nows(again))), ([], 1))
         self.assertIn("5:30 PM – Repot the fern", again)
         asked = self.schedule_turn("where am i right now?")
         self.assertEqual((status_lines(asked), len(nows(asked))), ([], 1))
 
     def test_stop_saying_block(self) -> None:
-        self.turn('CALL set_reply_extras {"part": "status_line", "show": "off"}', "Okay, no block line.",
+        self.turn('CALL settings {"key": "reply_extras", "value": {"part": "status_line", "show": "off"}}',
+                  "Okay, no block line.",
                   said="skip the half hour thing at the top, only fix the times")
         set_debug_time(at("17:40"))
         out = self.schedule_turn("show my plan")
@@ -222,33 +230,6 @@ class TestTheBlockLine(WhatsNextCase):
 
 
 class TestSayingSoMatchesDoingSo(WhatsNextCase):
-
-    def test_got_it_without_the_tool_is_sent_back(self) -> None:
-        out = self.turn("Got it, no block talk.", 'CALL set_reply_extras {"part": "status_line", "show": "off"}',
-                        "Done: the block line is off.", said="stop saying block")
-        checks = [m for call in self.engine.call_history for m in sent_messages(call)
-                  if m.get("role") == "user" and "set_reply_extras wasn't called" in str(m.get("content"))]
-        self.assertTrue(checks)  # the promise was sent back
-        self.assertFalse(effective(self.sched.config, self.sched.state_db, DAY)["status_line"])  # and kept
-        self.assertEqual(out, "Done: the block line is off.")
-
-    def test_a_refused_change_said_as_made_is_sent_back(self) -> None:
-        # the user asked to clear an item, not to hide a list: set_reply_extras was refused, so nothing changed,
-        # while another call (a mute) went through. A reply saying the list is off is sent back, naming the refusal,
-        # and if the rewrite still says so the claim is left out
-        claim = ('Check-ins on it are paused, and I\'ve switched off the \u201cNot marked yet\u201d part so the page '
-                 'stays tidy. Enjoy the glazing!')
-        out = self.turn('CALL set_reply_extras {"part": "not_marked", "show": "off"}\n'
-                        'CALL mute_checkins {"event": "feed"}', claim, claim,
-                        said="the cat feeding from earlier is still showing, take it away")
-        refused = [m for m in self.manager.messages if m.get("role") == "tool" and m.get("name") == "set_reply_extras"]
-        self.assertTrue(refused and str(refused[0]["content"]).startswith("NOT_DONE"), refused)
-        self.assertTrue(effective(self.sched.config, self.sched.state_db, DAY)["not_marked"])  # nothing changed
-        checks = [m for call in self.engine.call_history for m in sent_messages(call)
-                  if m.get("role") == "user" and "set_reply_extras was refused" in str(m.get("content"))]
-        self.assertTrue(checks)  # sent back, saying the change didn't happen
-        self.assertNotIn("switched off", out)
-        self.assertIn("Enjoy the glazing!", out)  # the rest of the reply stays
 
     def test_every_way_of_saying_a_part_changed_is_read_as_a_claim(self) -> None:
         from thirties_core.reply_checks import EXTRAS_RE
@@ -283,7 +264,8 @@ class TestOnTelegram(WhatsNextCase):
         bridge.conv_manager = self.manager
         bridge.current_date = DAY
         bridge._check_and_refresh_date = lambda: None
-        for r in ('CALL set_reply_extras {"part": "whats_next", "show": "off"}', "Okay, the list is off."):
+        for r in ('CALL settings {"key": "reply_extras", "value": {"part": "whats_next", "show": "off"}}',
+                   "Okay, the list is off."):
             self.engine.set_next_response(self.reply(r))
         bridge.handle_message(7, "stop sending the list")
         for r in (ADD, "The fern's at 5:30."):

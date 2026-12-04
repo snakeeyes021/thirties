@@ -299,8 +299,7 @@ def timeline_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
 
 # --- the assistant ---
 
-NOT_READY = ("Thirties' own assistant runs privately on this computer, but it isn't ready yet. Until it is, "
-             "Thirties runs in debug mode on Gemini, in Google's cloud (Developer options, below).")
+NOT_READY = "Gemma runs locally on this machine. Gemini and Claude use cloud models (developer debugging)."
 
 
 ASSISTANT_TITLE = "Assistant"
@@ -459,7 +458,7 @@ SMALL_MODEL_BACK = "Switch back"
 
 def gemini_group(ctx: SettingsContext, on_change=None) -> Adw.PreferencesGroup:
     from thirties_core.inference import gemini_sources_status
-    group = Adw.PreferencesGroup(title="Developer options",
+    group = Adw.PreferencesGroup(title="Gemini",
                                  description="Gemini runs in Google's cloud. It needs the Antigravity CLI (installed as "
                                              "`agy` and signed in) and/or a Gemini API key.")
     cfg = ctx.config()
@@ -496,22 +495,55 @@ def gemini_group(ctx: SettingsContext, on_change=None) -> Adw.PreferencesGroup:
     for row in (agy, key, api, first):
         group.add(row)
     first.set_sensitive(agy.get_active() and api.get_active())
-    for setting, title, subtitle in (
-            ("assistant.agent_demo", "Agent demo (Claude)",
-             "With One-shot agent mode chosen above, Claude runs the app directly: no Thirties rules, your real lists."),
-            ("assistant.agent_demo_shield", "Hide private details from the agent demo",
-             "Off by default: the agent demo sees your private lists as they are. When on, it hides private "
-             "details in chat and tool traffic only; the agent can still read your data directly.")):
-        demo = Adw.SwitchRow(title=title, subtitle=subtitle, active=bool(ctx.get(setting, False)))
-        demo.connect("notify::active", lambda row, _p, key=setting: ctx.set(key, row.get_active()))
-        group.add(demo)
+    return group
+
+
+CLAUDE_FOLDER_REFUSED = "That folder can't be used: give a full path that isn't your own ~/.claude folder."
+
+
+def claude_group(ctx: SettingsContext, on_change=None) -> Adw.PreferencesGroup:
+    """Claude's developer options: the privacy switch (off by default) and the folder its account lives in."""
+    from thirties_core.agent_demo.claude import chosen_profile
+    group = Adw.PreferencesGroup(title="Claude",
+                                 description="Claude runs in the cloud. It needs the Claude command-line program "
+                                             "installed on this computer, and a folder of its own for its sign-in.")
+    shield = Adw.SwitchRow(
+        title="Hide private details from Claude",
+        subtitle="Off by default: Claude sees your private lists as they are. When on, it hides private "
+                 "details in chat and tool traffic only; Claude can still read your data directly.",
+        active=bool(ctx.get("assistant.agent_demo_shield", False)))
+    shield.connect("notify::active", lambda row, _p: ctx.set("assistant.agent_demo_shield", row.get_active()))
+    group.add(shield)
+
+    saved = str(getattr(ctx.config().assistant, "agent_cli_profile", "") or "")
+    folder_subtitle = "Folder holding your Claude login (never ~/.claude)"
+    folder = Adw.ActionRow(title="Claude account folder", subtitle=folder_subtitle)
+    entry = Gtk.Entry(text=saved, valign=Gtk.Align.CENTER, width_chars=28, placeholder_text="Full folder path")
+    folder.add_suffix(entry)
+    folder.set_activatable_widget(entry)
+
+    def save_folder(value):
+        if value and not chosen_profile(value):  # ~/.claude (however written) or a path that isn't absolute: refused
+            folder.set_subtitle(CLAUDE_FOLDER_REFUSED)
+            entry.add_css_class("error")
+            return
+        folder.set_subtitle(folder_subtitle)
+        entry.remove_css_class("error")
+        if value != str(getattr(ctx.config().assistant, "agent_cli_profile", "") or ""):
+            ctx.set("assistant.agent_cli_profile", value)
+            if on_change:
+                on_change()
+
+    save_as_you_type(entry, save_folder)
+    group.add(folder)
+    group.shield_row, group.folder_row, group.folder_entry, group.save_folder = shield, folder, entry, save_folder  # tests
     return group
 
 
 def agent_mode_hint() -> str:
-    """What one-shot agent mode does, under the Assistant pulldown while it's chosen."""
-    from thirties_core.agent_mode import UNDO_COMMAND
-    return (f"Each message goes to Gemini, which changes your lists and plan itself. Send {UNDO_COMMAND} to take "
+    """What the Claude choice does, under the Assistant pulldown while it's chosen."""
+    from thirties_core.agent_demo import UNDO_COMMAND
+    return (f"Each message goes to Claude, which changes your lists and plan itself. Send {UNDO_COMMAND} to take "
             "back its last change.")
 
 

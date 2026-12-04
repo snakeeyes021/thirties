@@ -127,8 +127,9 @@ class TestGemmaDayTimes(SlmTestCase):
 
     def test_yes_to_done_with_work(self):
         self.m.add_assistant_message("💼 Done with work? If so, when did you finish? (It was planned until 4:00 PM.)")
-        out = self.m.send_user_message("yep, at 4:30")  # answered by Python, before either brain (work_end_answer.py)
-        self.assertTrue(out.startswith("Noted: finished work 4:30 PM.\n\nAfter work: 2 daylight thirties and "), out)
+        out = self.m.send_user_message("yep, at 4:30")
+        self.assertIn("finished work 4:30 PM", out)
+        self.assertIn("After work: 2 daylight thirties and ", out)
 
 
 if __name__ == "__main__":

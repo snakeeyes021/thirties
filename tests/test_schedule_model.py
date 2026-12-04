@@ -393,7 +393,7 @@ class TestNow(ScheduleCase):
         manager = ConversationManager(plan, [], pending, sched, inference_engine=engine, active_notes=[])
         engine.responses = [reply("It's 8:41, so you have time before work.")]
         self.assertEqual(manager.send_user_message("what time is it?"), "It's 8:41, so you have time before work.")
-        self.assertIn("Current time: 8:41 AM.", manager.messages[0]["content"])
+        self.assertIn("08:41", manager.brain.build_system_prompt())
 
 
 class TestSlmPushBack(SlmTestCase):

@@ -92,14 +92,11 @@ class TestTriage(ListsTestCase):
     notes = {**NOTES, "n_big": ("Big List", "1. Tasks", BIG, "list")}
 
     def test_a_list_sorted_by_time_is_spotted_offered_once_and_split_by_area(self):
-        brain = FrontierBrain(self.t, MockInferenceEngine(), self.services.tasks, self.active_notes())
-        self.assertIn("Sorted by time, not by area", brain.build_backlog_summary())
         out = self.t.execute("triage_list", {"list": "Big List"})
         line_with(out, "Big List", "10 items")
         self.assertIn("Call the dentist task_id=", out)
         self.assertIn("[This week → soon]", out)
         self.assertIn("Lists already in its notebook: ", out)
-        self.assertNotIn("Sorted by time", brain.build_backlog_summary())  # offered once
 
         home = [t.id for t in self.services.tasks if t.parent_note_id == "n_big"
                 and t.title in ("Fix the closet door", "Clean the gutters", "Paint the fence")]

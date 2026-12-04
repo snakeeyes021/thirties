@@ -76,7 +76,7 @@ class EveningCase(unittest.TestCase):
 class TestEveryRowAfterAChange(EveningCase):
 
     def test_twelve_upcoming_rows_all_listed_after_a_change(self) -> None:
-        out = self.turn('CALL log_outcome {"event": "ev0", "status": "done"}', "Nice, chisels done.",
+        out = self.turn('CALL record {"item": "ev0", "status": "done"}', "Nice, chisels done.",
                         said="sharpened the chisels")
         self.assertEqual(rows_of(out), TWELVE)  # every row to the end of the day, none cut
         self.assertNotIn("Next:", out)
@@ -84,7 +84,7 @@ class TestEveryRowAfterAChange(EveningCase):
         self.assertFalse(any(line.startswith("- ") for line in out.splitlines()))  # plain lines
 
     def test_the_block_it_is_in_is_marked_now(self) -> None:
-        out = self.turn('CALL add_event {"title": "Fold the tarp", "start": "10:30 PM", "duration": "30 minutes"}',
+        out = self.turn('CALL place {"title": "Fold the tarp", "start": "22:30", "minutes": 30, "overlap": "share"}',
                         "Added the tarp.", said="fold the tarp at 10:30")
         self.assertIn("Now: Sharpen the chisels", out.splitlines())
         self.assertEqual(rows_of(out), TWELVE + [f"{format_clock(at('22:30'))} – Fold the tarp"])
@@ -92,7 +92,7 @@ class TestEveryRowAfterAChange(EveningCase):
     def test_a_setting_kept_by_earlier_versions_shows_it_whole_too(self) -> None:
         settings_for(self.sched.state_db).set("assistant.after_change", "next")  # their stored default
         settings_for(self.sched.state_db).apply(self.sched.config)
-        out = self.turn('CALL log_outcome {"event": "ev0", "status": "done"}', "Noted.", said="chisels done")
+        out = self.turn('CALL record {"item": "ev0", "status": "done"}', "Noted.", said="chisels done")
         self.assertEqual(rows_of(out), TWELVE)
 
 
@@ -142,12 +142,12 @@ class TestAskingForLess(EveningCase):
         out = self.extras("just the next few things after each change from now on", "few")
         self.assertFalse(out.startswith("NOT_DONE"), out)
         self.assertEqual(settings_for(self.sched.state_db).get("assistant.after_change"), "few")
-        out = self.turn('CALL log_outcome {"event": "ev0", "status": "done"}', "Noted.", said="chisels done")
+        out = self.turn('CALL record {"item": "ev0", "status": "done"}', "Noted.", said="chisels done")
         self.assertEqual(rows_of(out, "Next:"), TWELVE[:3])
         self.extras("show me the whole rest of the day after each change again, from now on", "rest")
         self.assertEqual(settings_for(self.sched.state_db).get("assistant.after_change"), "rest")
         self.svc.manager().tools.user_message = None
-        out = self.turn('CALL log_outcome {"event": "ev1", "status": "done"}', "Noted.", said="jars labelled")
+        out = self.turn('CALL record {"item": "ev1", "status": "done"}', "Noted.", said="jars labelled")
         self.assertEqual([r for r in rows_of(out) if not r.startswith("Free")], TWELVE[1:])
 
     def test_a_complaint_trims_nothing(self) -> None:

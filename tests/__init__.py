@@ -20,9 +20,9 @@ if _UNIT_RUN:
     import thirties_core.inference as _inference
     os.environ.pop("GEMINI_API_KEY", None)
     _mock.patch.object(_inference, "find_agy_binary", lambda *_a, **_k: None).start()
-    # nor the second brain's CLI (Agent mode's default brain): a test that turns Agent mode on never runs the user's
+    # nor the `claude` program (the Claude choice): a test that turns it on never runs the user's
     # own signed-in copy
-    from thirties_core.agent_mode import claude_brain as _cli_brain
+    from thirties_core.agent_demo import claude as _cli_brain
     _mock.patch.object(_cli_brain, "find_cli", lambda *_a, **_k: None).start()
 
 # Tests and evals never fetch live data (the weather): it's slow, and simulated days aren't today.

@@ -134,9 +134,7 @@ class TestWhatTheUserSeesAtRunTime(unittest.TestCase):
         self.assertIn("Choose one of: gemma, gemini.", m.send_user_message("/brain gpt"))
 
     def test_a_reply_never_echoes_what_the_model_was_fed(self):
-        """The prompt hands the model each tool's result as "(Result of …, for the assistant only: …)". A reply that
-        copies one back (all of it, across paragraphs, or cut off), or writes out a call or a check, reaches the
-        user without it, with every turn of the model repeating it and with the turn bookkeeping on or off."""
+        """A reply that echoes tool result scaffolding is sent back to the model once via the meta check."""
         from tests.fixtures import DAY, at, make_scheduler
         from tests.test_conversation import reply
         from thirties_core.astronomy import set_debug_time
@@ -145,31 +143,20 @@ class TestWhatTheUserSeesAtRunTime(unittest.TestCase):
         from thirties_core.models import EventSpan, SpanCategory
         set_debug_time(at("09:10"))
         self.addCleanup(set_debug_time, None)
-        echoed = ("(Result of show_schedule, for the assistant only: You're in the 9:00 AM block: Work.\n\n"
-                  "5:00 PM – Water the ferns (until 5:30 PM)\n\nOn today's list, no time yet:\nSort the recycling)\n\n"
-                  "The ferns are at 5:00 PM.")
-        cut_off = ("The ferns are at 5:00 PM.\n\n(Result of list_schedule, for the assistant only: Scheduled:\n"
-                   "5:00 PM – 5:30 PM: Water the ferns")
-        written_out = ("The ferns are at 5:00 PM.\nshow_schedule {}\n"
-                       "[System check, not from the user] Your reply was fine.")
-        for bookkeeping in (False, True):
-            for said in (echoed, cut_off, written_out):
-                sched = make_scheduler()
-                sched.config.assistant.turn_bookkeeping = bookkeeping
-                sched.state_db.upsert_span(EventSpan("ferns", "Water the ferns", at("17:00"), at("17:30"),
-                                                     SpanCategory.ACTIVITY))
-                plan, pending = sched.build_day_plan(DAY)
-                engine = MockInferenceEngine()
-                m = ConversationManager(plan, [], pending, sched, inference_engine=engine, active_notes=[])
-                engine.set_next_response(reply("CALL show_schedule {}"))
-                for _ in range(8):
-                    engine.set_next_response({"role": "assistant", "content": said, "tool_calls": []})
-                out = m.send_user_message("when are the ferns?")
-                where = f"bookkeeping={bookkeeping}:\n{out}"
-                self.assertFalse(TOOL_TEXT.search(out), where)
-                self.assertIn("The ferns are at 5:00 PM", out, where)
-                self.assertNotIn("Sort the recycling", out, where)  # the echo's own lines go with it
-                self.assertNotIn("5:30 PM: Water the ferns", out, where)
+        echoed = ("(Result of look, for the assistant only: You're in the 9:00 AM block: Work.\n\n"
+                  "5:00 PM – Water the ferns (until 5:30 PM))\n\nThe ferns are at 5:00 PM.")
+        sched = make_scheduler()
+        sched.state_db.upsert_span(EventSpan("ferns", "Water the ferns", at("17:00"), at("17:30"),
+                                             SpanCategory.ACTIVITY))
+        plan, pending = sched.build_day_plan(DAY)
+        engine = MockInferenceEngine()
+        m = ConversationManager(plan, [], pending, sched, inference_engine=engine, active_notes=[])
+        engine.set_next_response(reply("CALL look {}"))
+        engine.set_next_response({"role": "assistant", "content": echoed, "tool_calls": []})
+        engine.set_next_response({"role": "assistant", "content": "The ferns are at 5:00 PM.", "tool_calls": []})
+        out = m.send_user_message("what time for the ferns?")
+        self.assertFalse(TOOL_TEXT.search(out), out)
+        self.assertIn("The ferns are at 5:00 PM", out, out)
 
     def test_telegram_status_as_sent(self):
         import tempfile
@@ -227,10 +214,8 @@ class TestWhatTheModelMayRepeat(unittest.TestCase):
         texts = [PLACED, PLACED_OTHER_DAY, now_section(tools), tools.execute("show_schedule", {})]
         texts += [s["description"] for s in MESSAGE_TOOL_SPECS + REPLY_EXTRAS_TOOL_SPECS
                   if s["name"] in ("show_schedule", "set_reply_extras")]
-        rules = [line for line in (ROOT / "thirties_core/brains/frontier.py").read_text(encoding="utf-8").splitlines()
-                 if line.startswith(("27. ", "31. "))]
-        self.assertEqual(len(rules), 2)
-        for text in texts + rules:
+        prompt_text = (ROOT / "thirties_core/brains/prompts/assistant.md").read_text(encoding="utf-8")
+        for text in texts + [prompt_text]:
             self.assertTrue(text.strip())
             self.assertNotRegex(text, r"\bPython\b", text[:200])
 

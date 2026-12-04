@@ -8,8 +8,10 @@ from tests.test_today import TodayTestCase
 from thirties_core.astronomy import set_debug_time
 
 KEEP = ["Recut the mat board", "Sort the ink drawer"]
-CALL = {"name": "add_to_today", "arguments": {"items": KEEP, "only_if_time": True,
-                                              "because": "recut the mat board and sort the ink drawer"}}
+CALLS = [
+    {"name": "place", "arguments": {"title": KEEP[0], "when": "if_time", "overlap": "leave"}},
+    {"name": "place", "arguments": {"title": KEEP[1], "when": "if_time", "overlap": "leave"}},
+]
 SAID = "recut the mat board and sort the ink drawer, both only if there's time"
 
 
@@ -35,9 +37,9 @@ class IfTimeInTheView(TodayTestCase):
         self.assertEqual(out.count("If there's time:"), 1, out)
 
     def check(self):
-        out = self.turn(SAID, [CALL], "Both are on the list, no set time.")
+        out = self.turn(SAID, CALLS, "Both sit under if-there's-time.")
         self.assertEndsWithTheSection(out)
-        out = self.turn("what's left today?", [{"name": "show_schedule", "arguments": {}}], "Here you go.")
+        out = self.turn("what's left today?", [{"name": "look", "arguments": {"show_schedule": True}}], "Here you go.")
         self.assertEndsWithTheSection(out)
 
     def test_with_joplin_open(self):

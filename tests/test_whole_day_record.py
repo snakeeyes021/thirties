@@ -67,7 +67,7 @@ class TestWholeDayLines(RecordCase):
         self.assertEqual(bare_times(text), [])
 
     def test_the_reply_keeps_the_record_as_laid_out(self) -> None:
-        out = self.turn('CALL show_schedule {"whole_day": true}', "Here's your whole day.",
+        out = self.turn('CALL look {"scope": "plan", "show_schedule": true}', "Here's your whole day.",
                         said="show me the whole day")
         self.assertIn("3:00 PM – 6:30 PM Shelf build (done) + Radio play (until 4:00 PM)", out.splitlines())
         self.assertIn("9:00 AM – 9:30 AM Mist the ferns (done), Sketch a kite", out.splitlines())  # done stays
@@ -83,7 +83,7 @@ class TestWholeDayLines(RecordCase):
 class TestEveryTimeWithAmPm(RecordCase):
 
     def test_a_schedule_reply_keeps_am_pm_on_every_time(self) -> None:
-        out = self.turn("CALL show_schedule {}", "Here's the rest of today.", said="what's left today?")
+        out = self.turn('CALL look {"show_schedule": true}', "Remaining plan below.", said="remaining today?")
         self.assertIn("9:00 PM – Read", out.splitlines())
         self.assertEqual(bare_times(out), [])
 

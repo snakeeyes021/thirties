@@ -142,7 +142,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         self.add_action(toggle)
 
         from thirties_core import assistant_choice
-        brain = Gio.SimpleAction.new_stateful(  # Main menu → Assistant: Gemma, Gemini or one-shot agent mode
+        brain = Gio.SimpleAction.new_stateful(  # Main menu → Assistant: Gemma, Gemini or Claude
             "brain", GLib.VariantType.new("s"),
             GLib.Variant("s", assistant_choice.current(self.config, self.scheduler.state_db)))
         brain.connect("change-state", self._on_brain_change)
@@ -164,7 +164,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         self.toast_overlay.add_toast(Adw.Toast(title=text, timeout=4))
 
     def _on_brain_change(self, action, value) -> None:
-        """Main menu → Assistant: Thirties' own assistant (Gemma), Gemini, or one-shot agent mode, on this device;
+        """Main menu → Assistant: Gemma, Gemini or Claude, on this device;
         the conversation carries on."""
         from thirties_core import assistant_choice
         choice = value.get_string()
@@ -188,7 +188,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             self.conv_manager.set_brain(name)
         action.set_state(value)
         if choice == assistant_choice.AGENT:
-            self._toast("Now using one-shot agent mode.")
+            self._toast("Now using Claude.")
         else:
             self._toast(f"Now using {BRAINS[name]}" + (". It takes a few seconds to load." if name == "slm" else "."))
 

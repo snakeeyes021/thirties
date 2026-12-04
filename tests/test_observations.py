@@ -48,11 +48,12 @@ class InTheProfileTest(unittest.TestCase):
     def test_written_once_a_week_and_shown_in_the_prompt(self):
         from thirties_core.brains.frontier import FrontierBrain
         from thirties_core.inference import MockInferenceEngine
+        self.assertTrue(refresh_if_due(self.pt.assistant, DAY))
         prompt = FrontierBrain(self.pt, MockInferenceEngine(), [], []).build_system_prompt()
         section = self.pt.services.profile.sections()["Observations"]
         self.assertIn("'ironing' usually takes about 2.0x the planned time", section)
         self.assertIn("(from the statistics, 2026-10-15)", section)
-        self.assertIn("'ironing' usually takes about 2.0x", prompt.split("USER PROFILE")[1])  # the same turn
+        self.assertIn("'ironing' usually takes about 2.0x", prompt.split("## THEIR WAYS")[1])  # the same turn
         self.pt.services.profile.set_section("Observations", "- Prefers ironing with a podcast")
         self.assertFalse(refresh_if_due(self.pt.assistant, DAY + timedelta(days=3)))  # not again within the week
         self.assertEqual(self.pt.services.profile.sections()["Observations"], "- Prefers ironing with a podcast")

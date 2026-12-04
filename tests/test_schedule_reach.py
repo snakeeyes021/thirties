@@ -314,7 +314,7 @@ class TestRepliesEndWithIt(WhatsNextCase):
         with patch("thirties_core.whats_next.untimed_for",
                    return_value=[("On today's list, no time yet:", ["Return the drill", "Buy stamps"]),
                                  ("If there's time:", ["Sort the photos"])]):
-            out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Noted.", said="fed the cat")
+            out = self.turn('CALL record {"item": "feed", "status": "done"}', "Noted.", said="fed the cat")
         text = out.split("\n\n", 1)[1]
         self.assertIn("On today's list, no time yet:\nReturn the drill\nBuy stamps", text)
         self.assertIn("If there's time:\nSort the photos", text)

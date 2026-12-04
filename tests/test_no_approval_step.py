@@ -29,7 +29,7 @@ class TestNoLeaveAsked(ConversationTestCase):
         return any(t.startswith("[System check") and not t.startswith(FACTS) for t in last)  # facts send nothing back
 
     def test_would_you_like_me_to_reaches_the_user(self):
-        self.engine.set_next_response(reply('CALL update_event {"event": "Wax the canoe hull", "start": "6:00 PM"}'))
+        self.engine.set_next_response(reply('CALL change {"item": "Wax the canoe hull", "start": "18:00"}'))
         self.engine.set_next_response(reply("The hull waxing is at 6 now. Would you like me to move it to tomorrow "
                                             "instead?"))
         out = self.manager.send_user_message("wax the canoe hull at 6, the clay delivery comes at 5")

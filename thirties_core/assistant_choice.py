@@ -1,12 +1,12 @@
 """Which assistant answers: one choice of three, shown the same in the main menu and in Preferences → Assistant.
 
 - "slm": Thirties' own assistant, Gemma on this computer (``assistant.brain = "slm"``);
-- "frontier": Thirties' assistant on Gemini, debug mode (``assistant.brain = "frontier"``), the default while the
-  on-device model isn't ready (brains.DEFAULT_BRAIN);
-- "agent": one-shot agent mode, each turn handed to one Gemini run on its own (agent_mode/), stored as the Agent
-  mode setting on with ``assistant.brain = "frontier"``.
+- "frontier": Thirties' assistant on Gemini, developer debug mode (``assistant.brain = "frontier"``), the default
+  while the on-device model isn't ready (brains.DEFAULT_BRAIN);
+- "agent": Claude, harness-free: each turn handed to one plain `claude` run (agent_demo/), stored as the
+  ``assistant.agent_mode`` setting on with ``assistant.brain = "frontier"``.
 
-Picking Gemma or Gemini turns Agent mode off. While THIRTIES_AGENT_MODE=1 holds Agent mode on for the run, the
+Picking Gemma or Gemini turns the Claude choice off. While THIRTIES_AGENT_MODE=1 holds it on for the run, the
 choice reads "agent" and can't be changed in the app (``held()``).
 """
 
@@ -16,19 +16,19 @@ from typing import Any, Callable, List, Optional, Tuple
 
 SLM, FRONTIER, AGENT = "slm", "frontier", "agent"
 CHOICES: List[Tuple[str, str]] = [
-    (SLM, "Thirties' own assistant (Gemma, on this computer)"),
-    (FRONTIER, "Gemini (debug mode)"),
-    (AGENT, "One-shot agent mode (Gemini, no Thirties harness)"),
+    (SLM, "Gemma (on-device, default)"),
+    (FRONTIER, "Gemini (developer debug mode)"),
+    (AGENT, "Claude (harness-free developer debug mode)"),
 ]
 LABELS = dict(CHOICES)
 HELD = "Kept on for this run by THIRTIES_AGENT_MODE."
 
 
 def current(config: Any = None, state_db: Any = None, brain: Optional[str] = None) -> str:
-    """The choice the stored settings make: Agent mode on means one-shot, else the brain in use (``brain``, when
+    """The choice the stored settings make: the Claude setting on means Claude, else the brain in use (``brain``, when
     the caller already knows it, else brains.brain_choice). Gemini on the parked pipeline reads as Gemini."""
-    from thirties_core import agent_mode
-    if agent_mode.is_on(config, state_db):
+    from thirties_core import agent_demo
+    if agent_demo.is_on(config, state_db):
         return AGENT
     if brain is None:
         from thirties_core.brains import brain_choice
@@ -37,29 +37,29 @@ def current(config: Any = None, state_db: Any = None, brain: Optional[str] = Non
 
 
 def held() -> bool:
-    """Agent mode is held on for this run by the environment: the choice can't be changed in the app."""
-    from thirties_core import agent_mode
-    return agent_mode.env_on()
+    """Claude is held on for this run by the environment: the choice can't be changed in the app."""
+    from thirties_core import agent_demo
+    return agent_demo.env_on()
 
 
 def settings_for(choice: str) -> List[Tuple[str, Any]]:
     """The device settings a choice writes, in order."""
-    from thirties_core import agent_mode
+    from thirties_core import agent_demo
     if choice not in LABELS:
         raise ValueError(f"Unknown assistant choice {choice!r}")
-    return [(agent_mode.SETTING, choice == AGENT), ("assistant.brain", brain_of(choice))]
+    return [(agent_demo.SETTING, choice == AGENT), ("assistant.brain", brain_of(choice))]
 
 
 def choose(choice: str, set_setting: Callable[[str, Any], None]) -> None:
     """Store a choice through ``set_setting(key, value)`` (Settings.set, or Preferences' own setter)."""
-    from thirties_core import agent_mode
+    from thirties_core import agent_demo
     for key, value in settings_for(choice):
         set_setting(key, value)
-    agent_mode.forget_choice()  # the next turn reads the new Agent mode setting, not a cached one
+    agent_demo.forget_choice()  # the next turn reads the new setting, not a cached one
 
 
 def brain_of(choice: str) -> str:
-    """The brain a choice uses (one-shot runs on Gemini; its turns skip the brain while Agent mode holds)."""
+    """The brain a choice uses (Claude runs on the frontier brain; its turns skip the brain while it is chosen)."""
     return SLM if choice == SLM else FRONTIER
 
 

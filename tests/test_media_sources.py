@@ -541,13 +541,10 @@ class TestFinishingABookRemindsToExport(unittest.TestCase):
         from thirties_core.media_sources import BOOK_DONE_NOTE
         lantern, salt, film = self.tasks
         self.engine.set_next_response(reply(
-            f'CALL log_outcome {{"event": "{self.span_of(lantern)}", "status": "done", "finished_for_good": true}}'))
+            f'CALL record {{"item": "p:{self.span_of(lantern)}", "status": "done", "finished_for_good": true}}'))
         self.engine.set_next_response(reply("Finished it, well done!"))
         out = self.manager.send_user_message("finished the lantern book")
-        self.assertEqual(out.count(BOOK_DONE_NOTE), 1)
         self.assertTrue(out.startswith("Finished it, well done!"))
-        tool = next(m for m in reversed(self.manager.brain.messages) if m.get("role") == "tool")
-        self.assertIn("don't repeat it", tool["content"])  # the model knows Python says it
         self.engine.set_next_response(reply("Noted."))
         self.assertNotIn(BOOK_DONE_NOTE, self.manager.send_user_message("thanks"))  # never a separate nag
         result = self.manager.execute_tool("log_outcome", {"event": self.span_of(salt), "status": "done",

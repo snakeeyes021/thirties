@@ -1,37 +1,70 @@
-# Agent demo mode (developer-only)
+# Claude, harness-free (developer-only)
 
 A demo with people behind the wall. The app is the facade and the display; a
-normal Claude agent is the crew that operates it. This is not an app feature
-and not more harness. The app stays a dumb front-end: it hands the turn to
-`claude` and shows what comes back.
+plain Claude agent is the crew that operates it. This is not an app feature
+and not more harness. The app hands the turn to `claude` and shows what comes
+back; the agent judges, and the app's verbs do exactly what it calls.
 
 ## What it is
 
-- A Developer-options switch, off by default. When on and chosen, a turn runs
-  the `claude` program directly: Claude's own system prompt, its normal tools
-  (Bash, Read, Edit, Write and the rest), in its own workspace folder.
+- The third Assistant choice, "Claude (harness-free developer debug mode)", in
+  the main menu and in Preferences → Assistant. Picking it is the whole switch:
+  a turn then runs the `claude` program directly, with Claude's own system
+  prompt and its normal tools, in its own workspace folder. (Environment
+  variable `THIRTIES_AGENT_MODE=1` holds it on for one run.)
+- The account `claude` signs in from is a folder chosen on purpose, in
+  Preferences → Assistant → Claude ("Claude account folder"). It is never
+  `~/.claude`, however the path is written; with no folder chosen, Claude does
+  not run.
 - The workspace is a private folder (mode 0700) under the app's data folder.
   It holds a short job note, a read-only copy of the repo, and two message
   folders.
 - Falling back to the regular assistant happens only when the agent is
-  unavailable (quota, error, no program). That is the lunch break, and the
-  existing fallback notice is shown.
+  unavailable (usage limit, error, no program). That is the lunch break, and a
+  one-line notice says so once.
 
-## What the agent is told (the job note, under 40 lines)
+## What the agent is told (the job note)
 
-- What Thirties is meant to do: a daily planner, the day cut into thirties,
-  Joplin is the one true record, and where the vision lives.
-- Who the user is and that their word wins over the blueprint and over its own notes.
-- The job: make it act right, and fix what breaks.
-- Keep plain-text notes of facts (what happened) for the engineers, and tell
-  them what you did.
-- The app's tools, pings and routine placement exist; use them if you want.
-- Ask in chat before keeping a new tool that runs as code, and before adding
-  new folders or tags to the user's real Joplin. One-off commands are fine if they
-  leave nothing behind.
-- If you spot a standing rule, offer "would you like me to save this as a rule?".
+`thirties_core/agent_demo/job_note.md`, added to the end of its system prompt:
 
-There is no procedure rulebook, no word gate, no reply check, no write guard.
+- What Thirties is meant to do, and that judgement is the agent's: the app
+  gathers facts, and its tools do exactly what is called and report everything
+  they touched.
+- How to judge: read the situation first (a fact, a prediction, a request, a
+  question, or talk), act when confident the user welcomes it and explain how
+  to undo it, ask first when a change touches something they care about.
+  Their approved rules always win.
+- The tools (below), the notes folder, rules, messages, and what never to do.
+
+There is no procedure rulebook in Python, no word gate, no reply check.
+
+## The tools: `bin/thirties-tool`
+
+One command, run on the host, reaching the running app over a socket (the app
+answers only while a turn runs).
+
+- `bin/thirties-tool` with no arguments lists the verbs.
+- `bin/thirties-tool <verb> '<json>'` runs one. The twenty-one verbs are the
+  same ones the other assistants have (`thirties_core/verbs/`): reads `look`,
+  `find`, `history`, `world`; changes `place`, `change`, `take_off`, `replan`,
+  `record`, `record_day`, `facts`, `lists`, `period`, `routine`, `time_off`,
+  `remind`, `quiet`, `memory`, `calendar`, `settings`; and `undo`.
+- Every change returns `changed` (everything it touched), `conflicts_left`,
+  `facts_broken` and an `undo_id`. `"dry_run": true` previews any change.
+- Two read-only extras: `describe_state` (the state database's tables) and
+  `query_state` (one SELECT, up to 200 rows; a note set to be ignored never
+  shows).
+
+There is no separate write command. Changes to the user's own list lines go
+through `lists` (the agent may tick, untick and edit them freely and names each
+one in its reply; removing one the user wrote needs `"confirmed": true` after
+they said yes).
+
+## Undo
+
+Every change is journaled with who made it and why, so `undo` (the verb) takes
+it back. The user can send `/agent-undo` in the app or on Telegram for the same
+thing: the last change is undone. The agent is told `/agent-undo` exists.
 
 ## The blueprint
 
@@ -43,31 +76,37 @@ code or its own job note.
 ## Data
 
 - Reads of Joplin and the app state are direct.
-- Writes to Joplin go through one small command in the workspace that calls
-  the app's writer, so every change lands in the change journal and
-  `/agent-undo` can roll it back. The agent is told `/agent-undo` exists.
-- The app's tools are offered through a second small command (list, call by
-  name with JSON). Never forced.
-- Privacy: one setting, off for this path, so the agent sees the user's real data.
-  The regular assistant keeps its own shield.
+- Changes go through the verbs only, so they are journaled and can be undone.
+- Privacy: one setting, "Hide private details from Claude" (off by default), so
+  the agent sees the user's real data. When on, chat and tool traffic are
+  shielded; the agent can still read the data directly. The regular assistant
+  keeps its own shield.
 
 ## Looping the agent in
 
-At the start of each turn the app tells the agent what it did in its name
-since the last turn (pings sent, routine steps placed, any other app action)
-and whether `to-agent/` has items. Nothing else is wrapped around the turn.
+At the start of each turn the app adds, before the user's words:
+
+- `SINCE YOUR LAST TURN`: changes made outside this run (routines the app set
+  up, its own placements, messages it sent, hand edits in the user's lists)
+  and whether `to-agent/` has items.
+- `RECENT CORRECTIONS`: recent instances over the past fortnight where the user reverted or
+  changed what the assistant did.
+
+Nothing else is wrapped around the turn.
 
 ## Message dropbox
 
 `to-agent/` and `from-agent/` in the workspace, one small text file per
 message. When the agent writes to `from-agent/`, one line goes to the engineers
-only. Notes are evidence, never tasks: nothing wakes a lead or starts
+only. Notes are evidence, never tasks: nothing starts
 work. No service runs in the background.
 
 ## Notes and rules
 
-Plain-text notes of facts. Standing rules as text are fine, and the user's own
-words always beat notes. No seasons, no size caps, no review pages.
+Plain-text notes of facts in `notes/`, and `notes/learned.md` for how the user
+likes their day handled. A standing rule is saved as text only after the user
+says yes. The user's own words always beat notes. No seasons, no size caps, no
+review pages.
 
 ## How we'd know it works
 

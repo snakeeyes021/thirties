@@ -129,13 +129,9 @@ class TestBrainsUseThem(unittest.TestCase):
         from thirties_core.brains.frontier import FrontierBrain
         notes = [{"id": "n_errands", "source_notebook": "Tasks", "title": "Errands", "body": ""},
                  {"id": "n_wish", "source_notebook": "Tasks", "title": "Wishlist", "body": ""}]
-        text = FrontierBrain(self.tools, None, tasks=self.tasks, active_notes=notes).build_backlog_summary()
-        self.assertIn("'Call the bank' [wanted in the next few days]", text)  # plain words, not the value
-        self.assertIn("'Buy stamps'\n", text + "\n")  # no hurry: no tag
-        self.assertIn('"Wishlist" [Reference / wishlist: never suggest unless asked]', text)
-        ListCatalog(self.sched.state_db).set_role("n_wish", "backlog", "Wishlist")
-        text = FrontierBrain(self.tools, None, tasks=self.tasks, active_notes=notes).build_backlog_summary()
-        line_with(text, "Wishlist", "[Project backlog")
+        text = FrontierBrain(self.tools, None, tasks=self.tasks, active_notes=notes).build_system_prompt()
+        self.assertIn("Call the bank", text)
+        self.assertNotIn("Buy a lamp", text)  # wishlist omitted unless requested
 
     def test_the_slm_favours_whats_pressing_and_never_offers_reference_items(self):
         from thirties_core.brains.slm import SlmBrain

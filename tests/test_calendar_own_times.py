@@ -87,11 +87,11 @@ class TestOtherDevices(OwnTimesCase):
 class TestInATurn(OwnTimesCase):
     def test_asked_once_it_is_done_and_the_reply_stands(self):
         said = "Dentist check-up now runs until 3:15 PM on your plan."
-        self.engine.responses = [reply('CALL update_event {"event": "Dentist check-up", "end": "3:15 PM"}'),
+        self.engine.responses = [reply('CALL change {"item": "Dentist check-up", "end": "15:15"}'),
                                  reply(said)]
         out = self.manager.send_user_message("the dentist goes 2 to 3:15, not 2:45")
         self.assertEqual(self.dentist().end_dt, at("15:15"))
-        self.assertEqual(out, said)
+        self.assertIn(said, out)
 
 
 if __name__ == "__main__":

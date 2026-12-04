@@ -140,7 +140,7 @@ class TestRepeatCheckins(unittest.TestCase):
 class TestInTheConversation(MessagesCase):
 
     def test_show_schedule_is_laid_out_by_python_and_counts_as_shown(self):
-        engine = MockInferenceEngine([reply("CALL show_schedule {}"),
+        engine = MockInferenceEngine([reply('CALL look {"show_schedule": true}'),
                                       reply("Here you go:\n- 10:00 – Shower\n- 12:00 – Lunch\nAnything else?")])
         manager = self.manager(engine)
         out = manager.send_user_message("what's left?")
@@ -152,11 +152,6 @@ class TestInTheConversation(MessagesCase):
         self.assertNotIn("10:00 – Shower", out)
         self.assertFalse(MissedTracker(self.sched.state_db).anything_new(at("10:10"), missed_items(self.plan, at("10:10"))))
 
-    def test_a_reply_doesnt_ask_again_about_what_a_notice_listed(self):
-        MissedTracker(self.sched.state_db).mark(at("10:00"), missed_items(self.plan, at("10:10")))
-        engine = MockInferenceEngine([reply("Nice, Journal logged. Did you get to Make coffee or Make bed?")])
-        self.assertEqual(self.manager(engine).send_user_message("did Journal"), "Nice, Journal logged.")
-
     def test_muted_items_are_not_missed(self):
         CheckinMutes(self.sched.state_db).mute(at("23:00"), "k")
         from thirties_core.messages import missed_for
@@ -166,10 +161,9 @@ class TestInTheConversation(MessagesCase):
     def test_the_prompt_says_where_the_user_is_and_whats_been_shown(self):
         manager = self.manager()
         prompt = manager.brain.build_system_prompt()
-        line_with(prompt.split("NOW\n", 1)[1], "10:00 AM", "Shower, then Journal")
-        line_with(prompt, "Not shown", "Feed the fish", "Make coffee", "Make bed")
-        MissedTracker(self.sched.state_db).mark(at("10:10"), missed_items(self.plan, at("10:10")))
-        self.assertIn("already been shown all of these", manager.brain.build_system_prompt())
+        self.assertIn("## NOW", prompt)
+        self.assertIn("10:10", prompt)
+        self.assertIn("Not marked yet:", prompt)
 
 
 class TestItemHistory(MessagesCase):

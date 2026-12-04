@@ -243,7 +243,7 @@ class PreferencesLaneTests(unittest.TestCase):
         for group in groups:
             walk(group)
         self.assertNotIn("Notes to the engineers", titles)
-        self.assertIn("Developer options", titles)  # the Assistant page was built and read
+        self.assertIn("Gemini", titles)  # the Assistant page was built and read
 
 
 @unittest.skipUnless(GTK, "GTK 4 / libadwaita or a display is not available")

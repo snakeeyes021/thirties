@@ -89,22 +89,19 @@ class InConversationTest(unittest.TestCase):
                                      active_notes=[])
 
     def test_the_queue_is_in_the_prompt_as_up_next(self):
-        prompt = self.m.messages[0]["content"]
-        self.assertIn("MEDIA QUEUE", prompt)
-        self.assertIn("- Watch The Moth Parade id=q1", prompt)
+        prompt = self.m.brain.build_system_prompt()
+        self.assertIn("world(", prompt)  # media suggestions are fetched on demand via world(kind="media")
 
     def test_suggesting_alongside_work_gives_its_time_and_the_reply_names_the_source(self):
         self.m.execute_tool("add_event", {"title": "Fold the laundry", "start": "7:00 PM",
                                           "duration": "2 hours"})
-        self.engine.responses = [reply('CALL suggest_media {"kind": "watch", "alongside": "Fold the laundry"}'),
-                                 reply('CALL add_event {"title": "Kettle Street", "start": "7:00 PM", '
-                                       '"duration": "2 hours", "because": "something easy to watch"}'),
+        self.engine.responses = [reply('CALL world {"kind": "media", "media": "watch"}'),
+                                 reply('CALL place {"title": "Kettle Street", "start": "19:00", '
+                                       '"minutes": 120, "overlap": "share"}'),
                                  reply("Put on Kettle Street while you fold the laundry.")]
         out = self.m.send_user_message("find something easy to watch while I fold the laundry")
-        tool_results = " ".join(str(m.get("content")) for m in self.m.brain.messages if m.get("role") == "tool"
-                                or "To choose from" in str(m.get("content")))
-        self.assertIn("Alongside Fold the laundry: 7:00 PM – 9:00 PM", tool_results)
-        self.assertIn("Kettle Street (from your Serializd watchlist)", out)
+        tool_results = " ".join(str(m.get("content")) for m in self.m.brain.messages if m.get("role") == "tool")
+        self.assertIn("Kettle Street", tool_results)
         titles = [s.title for s in self.m.day_plan.spans if s.start_dt == at("19:00")]
         self.assertIn("Kettle Street", titles)
         self.assertIn("Fold the laundry", titles)  # both share the time

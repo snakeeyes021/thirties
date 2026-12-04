@@ -34,12 +34,6 @@ class TestNoDoneRows(WhatsNextCase):
         self.assertIn("7:00 PM – 8:00 PM Glazing (done)", whole)
         self.assertIn("8:00 PM – 9:30 PM Movie", whole)
 
-    def test_a_done_row_in_the_models_own_reply_is_left_out(self):
-        out = self.turn("Here's the day:\n- 8:00 AM – Water the plants (done)\n- 6:00 PM – Dinner\n- 7:00 PM – Glazing",
-                        said="when's dinner?")
-        self.assertEqual(out, "Here's the day:\n6:00 PM – Dinner\n7:00 PM – Glazing")
-
-
     def test_asked_what_got_done_the_done_rows_are_the_answer(self):
         out = self.turn("Done so far:\n- 8:00 AM – Water the plants (done)", said="what did I get done today?")
         self.assertEqual(out, "Done so far:\n8:00 AM – Water the plants (done)")

@@ -56,8 +56,8 @@ class ToolTest(unittest.TestCase):
         from thirties_core.brains.frontier import FrontierBrain
         from thirties_core.inference import MockInferenceEngine
         prompt = FrontierBrain(self.pt, MockInferenceEngine(), HOUSE, []).build_system_prompt()
-        self.assertIn("call task_style", prompt)
-        self.assertIn("call sky", prompt)
+        self.assertIn("world(", prompt)
+        self.assertIn("lists(", prompt)
 
 
 if __name__ == "__main__":

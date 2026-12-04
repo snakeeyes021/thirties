@@ -1,23 +1,18 @@
 #!/usr/bin/env python3
-"""The agent's two commands, one file (the standard library only; it runs on the host, outside the app).
+"""The agent's command (the standard library only; it runs on the host, outside the app).
 
-    thirties-tool                      list the app's tools
-    thirties-tool <name> ['<json>']    run one (read_lists, read_plan, set_plan, ...)
-    thirties-write add <note> <text> [--after N] [--nested] [--bullet]
-    thirties-write tick|untick|remove <note> <line> [--expect TEXT]
-    thirties-write edit <note> <line> <text> [--expect TEXT]
-    thirties-write --op '<json>'       one of the app's own change kinds, as the writer takes it
+    thirties-tool                      list the verbs
+    thirties-tool <verb> ['<json>']    run one: look, find, place, change, lists, undo, ... (or describe_state,
+                                       query_state)
 
-Each call goes to the running app over the socket beside bin/ (one JSON line each way). Changes to the lists land
-through the app's writer and are journaled, so /agent-undo can take the last one back.
+Each call goes to the running app over the socket beside bin/ (one JSON line each way). Every change goes through
+the app's verbs, which report everything they touched and journal it, so `undo` (or /agent-undo) can take it back.
 """
 
 import json
 import os
 import socket
 import sys
-
-VERBS = {"add": "add_line", "tick": "tick_line", "untick": "untick_line", "edit": "edit_line", "remove": "remove_line"}
 
 
 def call(tool, args):
@@ -37,53 +32,28 @@ def call(tool, args):
         reply = json.loads(data.decode() or "{}")
     except (OSError, ValueError) as e:
         sys.exit(f"Thirties isn't answering ({e}). The app answers only while a turn is running.")
-    print(reply.get("result", ""))
+    text = reply.get("result", "")
+    try:
+        shown = json.loads(text)
+    except ValueError:
+        shown = None
+    if isinstance(shown, dict) and isinstance(shown.get("tools"), str):  # bare: the verbs, as lines
+        text = shown["tools"]
+    print(text)
     return 1 if reply.get("error") else 0
-
-
-def option(rest, flag):
-    """Take ``flag VALUE`` out of the arguments; the value, or None."""
-    if flag in rest:
-        i = rest.index(flag)
-        value = rest[i + 1] if i + 1 < len(rest) else sys.exit(f"{flag} needs a value")
-        del rest[i:i + 2]
-        return value
-    return None
-
-
-def write(argv):
-    if argv[:1] == ["--op"] and len(argv) == 2:
-        return call("op", {"op": json.loads(argv[1])})
-    if not argv or argv[0] not in VERBS:
-        sys.exit(__doc__)
-    verb, rest = argv[0], list(argv[1:])
-    args = {}
-    expect, after = option(rest, "--expect"), option(rest, "--after")
-    if expect is not None:
-        args["expect"] = expect
-    if verb == "add":
-        if after is not None:
-            args["after_line"] = int(after)
-        for flag, key, value in (("--nested", "nested", True), ("--bullet", "checkbox", False)):
-            if flag in rest:
-                rest.remove(flag)
-                args[key] = value
-    fields = {"add": ("note", "text"), "edit": ("note", "line", "text")}.get(verb, ("note", "line"))
-    if len(rest) != len(fields):
-        sys.exit(__doc__)
-    args.update(dict(zip(fields, rest)))
-    if "line" in args:
-        args["line"] = int(args["line"])
-    return call(VERBS[verb], args)
 
 
 def main():
     argv = sys.argv[1:]
-    if os.path.basename(sys.argv[0]).endswith("write"):
-        return write(argv)
     if not argv:
         return call("tools", {})
-    return call(argv[0], json.loads(argv[1]) if len(argv) > 1 else {})
+    try:
+        args = json.loads(argv[1]) if len(argv) > 1 else {}
+    except ValueError as e:
+        sys.exit(f"The arguments aren't JSON ({e}). Usage: thirties-tool <verb> '<json>'")
+    if not isinstance(args, dict):
+        sys.exit("The arguments are one JSON object. Usage: thirties-tool <verb> '<json>'")
+    return call(argv[0], args)
 
 
 if __name__ == "__main__":

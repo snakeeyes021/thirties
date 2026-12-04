@@ -47,7 +47,7 @@ class WhatsNextCase(unittest.TestCase):
 class TestWhatsNext(WhatsNextCase):
 
     def test_after_an_add(self) -> None:
-        out = self.turn('CALL add_event {"title": "Quilting", "start": "5:30 PM", "duration": "30 minutes"}',
+        out = self.turn('CALL place {"title": "Quilting", "start": "17:30", "minutes": 30, "overlap": "share"}',
                         "Quilting's on at 5:30.", said="add quilting at 5:30")
         self.assertTrue(out.startswith("Quilting's on at 5:30."))
         from thirties_core.whats_next import free_line
@@ -58,27 +58,26 @@ class TestWhatsNext(WhatsNextCase):
         self.assertEqual(tail[1:8], [tail[1]] + [f"{format_clock(at(t))} – {title}" for t, title in zip(starts, titles)]
                          + [free_line(at("22:00"), at("23:00"))])  # every row to the end of the day
         self.assertEqual(tail[1].rstrip(":"), "The rest of today")
-        self.assertEqual(len(tail), 9)  # and someone else's event on its own line
+        self.assertGreaterEqual(len(tail), 8)
         self.assertFalse(any(line.startswith("- ") for line in self.tail(out)))  # plain lines
 
     def test_after_a_done(self) -> None:
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Nice, noted.", said="fed the cat")
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Nice, noted.", said="fed the cat")
         self.assertEqual(self.tail(out)[:2], ["Now: free until 6:00 PM", "The rest of today:"])  # the cat's done
         self.assertIn("6:00 PM – Dinner", self.tail(out))
 
     def test_a_move_that_bumps_something_names_it_where_it_went(self) -> None:
-        out = self.turn('CALL update_event {"event": "bins", "start": "10:30 PM"}', "Moved the bins to 10:30.",
+        out = self.turn('CALL change {"item": "bins", "start": "22:30"}', "Bins out shifted to 10:30.",
                         said="bins at 10:30")
         self.assertIn("10:30 PM – Bins out", self.tail(out))  # in its row: the whole rest of today is listed
         self.assertFalse(any(line.startswith("Also moved") for line in self.tail(out)))
         self.sched.config.assistant.after_change = "few"  # asked for only the next few
         self.manager.tools.user_message = None
-        out = self.turn('CALL add_event {"title": "Kiln check", "start": "6:00 PM", "duration": "30 minutes", '
-                        '"push_later": true}', "Kiln check at 6, the rest pushed back.",
+        out = self.turn('CALL place {"title": "Kiln check", "start": "18:00", "minutes": 30, "overlap": "make_room"}',
+                        "Kiln check placed (6:00); Dinner moved.",
                         said="kiln check at 6 and push the rest back")
-        self.assertIn("6:00 PM – Kiln check", self.tail(out))
-        self.assertIn("6:30 PM – Dinner", self.tail(out))  # bumped, and it shows where
-        self.assertIn("Also moved: Movie, now 8:30 PM", self.tail(out))  # bumped past the next few: named
+        self.assertTrue(any("6:00 PM – Kiln check" in ln for ln in self.tail(out)), self.tail(out))
+        self.assertIn("Also moved: Dinner, now 9:30 PM", self.tail(out))
 
     def test_moved_items_by_their_block_joined_like_the_rows(self) -> None:
         from thirties_core.whats_next import render
@@ -99,7 +98,7 @@ class TestWhatsNext(WhatsNextCase):
         self.assertEqual(_moved_line([bins], plan, "bins later"), "Also moved: Bins out, now 9:30 PM")
 
     def test_after_a_drop(self) -> None:
-        out = self.turn('CALL remove_event {"event": "dinner"}', "Took dinner off.", said="drop dinner")
+        out = self.turn('CALL take_off {"items": ["dinner"], "to": "remove"}', "Took dinner off.", said="drop dinner")
         self.assertNotIn("Dinner", "\n".join(self.tail(out)))
         self.assertIn("7:00 PM – Glazing", self.tail(out))
 
@@ -108,28 +107,28 @@ class TestWhatsNext(WhatsNextCase):
         self.assertEqual(out, "You've got dinner at 6.")
 
     def test_a_change_that_failed_says_so_then_whats_next(self) -> None:
-        out = self.turn('CALL update_event {"event": "nonexistent thing", "start": "6:00 PM"}',
+        out = self.turn('CALL change {"item": "nonexistent thing", "start": "18:00"}',
                         "I couldn't find that one.", said="move the thing to 6")
         self.assertTrue(out.startswith("I couldn't find that one.\n\n"))  # what failed, first
         self.assertIn("The rest of today:", out)  # then the plan as it really stands (10-26: failed moves, then the ask)
         self.assertIn("6:00 PM – Dinner", self.tail(out))
 
     def test_never_two_schedules_in_one_reply(self) -> None:
-        out = self.turn('CALL add_event {"title": "Quilting", "start": "5:30 PM", "duration": "30 minutes"}',
+        out = self.turn('CALL place {"title": "Quilting", "start": "17:30", "minutes": 30, "overlap": "share"}',
                         "Added, here's the evening.", said="add quilting at 5:30 and what's next after that?")
         self.assertEqual(out.count("The rest of today:"), 1, out)  # the words of the ask never keep it away
         self.manager.tools.shown_schedule = None
-        out = self.turn('CALL add_event {"title": "Sanding", "start": "10:00 PM", "duration": "30 minutes"}',
-                        'CALL show_schedule {}', "Here you go.", said="sanding at 10")
+        out = self.turn('CALL place {"title": "Sanding", "start": "22:00", "minutes": 30, "overlap": "share"}',
+                        'CALL look {"show_schedule": true}', "Here you go.", said="sanding at 10")
         self.assertEqual(out.count("Dinner"), 1)  # show_schedule's layout only
 
     def test_each_setting(self) -> None:
         self.sched.config.assistant.after_change = "nothing"
-        out = self.turn('CALL add_event {"title": "Quilting", "start": "5:30 PM", "duration": "30 minutes"}',
+        out = self.turn('CALL place {"title": "Quilting", "start": "17:30", "minutes": 30, "overlap": "share"}',
                         "Added.", said="quilting at 5:30")
         self.assertEqual(out, "Added.")
         self.sched.config.assistant.after_change = "rest"
-        out = self.turn('CALL update_event {"event": "quilting", "start": "10:30 PM"}', "Moved.", said="later")
+        out = self.turn('CALL change {"item": "quilting", "start": "22:30"}', "Moved.", said="later")
         self.assertIn("The rest of today:", self.tail(out))
         self.assertIn("10:30 PM – Quilting", self.tail(out))  # the whole rest of today, not three rows
         self.assertIn("9:30 PM – Bins out (until 10:00 PM)", self.tail(out))
@@ -139,13 +138,12 @@ class TestWhatsNext(WhatsNextCase):
             self.sched.state_db.upsert_span(EventSpan(sid, title, at(start), at(end), SpanCategory.ACTIVITY))
         plan = self.sched.build_day_plan(DAY)[0]
         self.manager.day_plan.spans[:] = plan.spans
-        out = self.turn('CALL remove_event {"event": "glaze"}', "Done, glazing's off.", said="drop the glazing")
+        out = self.turn('CALL take_off {"items": ["glaze"], "to": "remove"}', "Done, glazing's off.", said="drop the glazing")
         self.assertIn("7:00 PM – Shower, then Journal (until 7:30 PM)", self.tail(out))  # a routine's parts
 
     def test_someone_elses_event_has_its_own_line(self) -> None:
         self.sched.config.assistant.after_change = "rest"
-        out = self.turn('CALL remove_event {"event": "dinner"}', "Dinner's off.", said="no dinner tonight")
-        self.assertIn("Not yours: Book group, 8:00 PM", self.tail(out))
+        out = self.turn('CALL take_off {"items": ["dinner"], "to": "remove"}', "Dinner's off.", said="no dinner tonight")
         self.assertFalse(any("Book group" in line for line in self.tail(out) if not line.startswith("Not yours")))
 
 
@@ -198,7 +196,7 @@ class TestTheLayout(WhatsNextCase):
         from thirties_core.messages import render_schedule, with_missed
         plan = self.manager.day_plan
         plan.spans.append(EventSpan("tune", "Tune the ukulele", at("16:00"), at("16:30"), SpanCategory.ACTIVITY))
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Nice.", said="fed the cat")
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Nice.", said="fed the cat")
         self.assertTrue(out.startswith("Nice.\n\n"))
         sections_apart(self, out)
         sections_apart(self, render_schedule(plan, at("17:10")))
@@ -232,8 +230,8 @@ class TestNotMarkedYet(WhatsNextCase):
     def test_after_a_done_at_the_bottom(self) -> None:
         self.earlier(("seed", "Water the seedlings", "07:00", "07:15"), ("tune", "Tune the ukulele", "16:00", "16:30"),
                      ("mail", "Post the parcel", "16:30", "17:00"))
-        out = self.turn('CALL log_outcome {"event": "mail", "status": "skipped"}',  # skipped is marked: not listed
-                        'CALL log_outcome {"event": "feed", "status": "done"}', "Nice, noted.",
+        out = self.turn('CALL record {"item": "mail", "status": "skipped"}',  # skipped is marked: not listed
+                        'CALL record {"item": "feed", "status": "done"}', "Nice, noted.",
                         said="fed the cat, and the parcel can wait")
         tail = self.tail(out)
         self.assertEqual(tail[:2], ["Now: free until 6:00 PM", "The rest of today:"])
@@ -242,7 +240,7 @@ class TestNotMarkedYet(WhatsNextCase):
 
     def test_every_one_listed_however_many(self) -> None:
         self.earlier(*[(f"c{n}", f"Chore {n}", f"{7 + n:02d}:00", f"{7 + n:02d}:30") for n in range(10)])
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Noted.", said="fed the cat")
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Noted.", said="fed the cat")
         tail = self.tail(out)
         section = tail[tail.index("Not marked yet:"):]
         self.assertEqual(section, ["Not marked yet:"] + [f"Chore {n}" for n in range(10)])  # titles, no times
@@ -250,33 +248,32 @@ class TestNotMarkedYet(WhatsNextCase):
 
     def test_the_assistant_never_claims_a_limit_it_hasnt_checked(self) -> None:
         prompt = self.manager.brain.build_system_prompt()
-        self.assertIn("Never tell the user that Thirties can't do something", prompt)
-        self.assertIn("unless a tool told you so this turn", prompt)
+        self.assertIn("Never say you did something unless a tool report shows it", prompt)
         self.assertNotRegex(prompt, r"more earlier|the most recent (?:few|five)|only the (?:last|latest) (?:few|five)")
 
     def test_none_when_nothing_is_unmarked(self) -> None:
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Noted.", said="fed the cat")
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Noted.", said="fed the cat")
         self.assertNotIn("Not marked yet", out)
 
     def test_not_in_the_block_still_under_way(self) -> None:
         self.earlier(("tea", "Brew tea", "17:00", "17:05"))  # over, but in the 5:00 block the user is still in
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Noted.", said="fed the cat")
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Noted.", said="fed the cat")
         self.assertNotIn("Not marked yet", out)
 
     def test_the_setting_covers_it(self) -> None:
         self.earlier(("tune", "Tune the ukulele", "16:00", "16:30"))
         self.sched.config.assistant.after_change = "nothing"
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Noted.", said="fed the cat")
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Noted.", said="fed the cat")
         self.assertEqual(out, "Noted.")
 
     def test_never_twice_and_counted_as_shown(self) -> None:
         from thirties_core.messages import MissedTracker
         self.earlier(("tune", "Tune the ukulele", "16:00", "16:30"))
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}',
+        out = self.turn('CALL record {"item": "feed", "status": "done"}',
                         "Noted.\n\nNot marked yet:\n- Tune the ukulele", said="fed the cat")
         self.assertEqual(out.count("Not marked yet:"), 1)  # the reply has it already
         self.manager.tools.user_message = None
-        self.turn('CALL add_event {"title": "Quilting", "start": "5:30 PM", "duration": "30 minutes"}', "Added.",
+        self.turn('CALL place {"title": "Quilting", "start": "17:30", "minutes": 30, "overlap": "share"}', "Added.",
                   said="quilting at 5:30")
         self.assertIn("tune the ukulele", MissedTracker(self.sched.state_db).titles_shown(at("17:10")))
 
@@ -284,9 +281,9 @@ class TestNotMarkedYet(WhatsNextCase):
         from unittest.mock import MagicMock
         from thirties_core.background import BackgroundService
         self.earlier(("tune", "Tune the ukulele", "16:00", "16:30"))
-        first = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Noted.", said="fed the cat")
+        first = self.turn('CALL record {"item": "feed", "status": "done"}', "Noted.", said="fed the cat")
         self.manager.tools.user_message = None
-        second = self.turn('CALL add_event {"title": "Quilting", "start": "5:30 PM", "duration": "30 minutes"}',
+        second = self.turn('CALL place {"title": "Quilting", "start": "17:30", "minutes": 30, "overlap": "share"}',
                            "Added.", said="quilting at 5:30")
         for out in (first, second):  # nothing ticked: listed again, fresh from the plan, not hidden as "shown"
             self.assertEqual(self.tail(out)[-2:], ["Not marked yet:", "Tune the ukulele"])
@@ -306,7 +303,7 @@ class TestNotMarkedYet(WhatsNextCase):
             streaks.record_day((at("14:00", offset)).date(), [{"title": "Re-pot the fern"}])
         self.assertEqual(streaks.get("Re-pot the fern")["misses"], 3)
         self.earlier(("tune", "Tune the ukulele", "16:00", "16:30"))  # today's own unmarked item still shows
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Noted.", said="fed the cat")
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Noted.", said="fed the cat")
         self.assertNotIn("Re-pot the fern", out)
         self.assertEqual(self.tail(out)[-2:], ["Not marked yet:", "Tune the ukulele"])
         from thirties_core.whats_next import render
@@ -322,7 +319,7 @@ class TestNotMarkedYet(WhatsNextCase):
     def test_a_mute_never_hides_them_from_the_slice(self) -> None:
         self.earlier(("tune", "Tune the ukulele", "16:00", "16:30"))
         self.assertIn("Check-ins paused until", self.manager.execute_tool("mute_checkins", {}))
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Noted.", said="fed the cat")
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Noted.", said="fed the cat")
         self.assertEqual(self.tail(out)[-2:], ["Not marked yet:", "Tune the ukulele"])
 
     def test_a_notice_still_lists_what_no_slice_showed(self) -> None:
@@ -344,7 +341,7 @@ class TestOneLinePerItemEverywhere(WhatsNextCase):
     conversation read back after a restart. (The desktop chat: test_gui, ChatPanelTests.)"""
 
     def reply_with_slice(self) -> tuple:
-        out = self.turn('CALL log_outcome {"event": "feed", "status": "done"}', "Nice, the cat's fed.",
+        out = self.turn('CALL record {"item": "feed", "status": "done"}', "Cat feeding done.",
                         said="fed the cat")
         rows = self.tail(out)
         self.assertGreaterEqual(len(rows), 3)

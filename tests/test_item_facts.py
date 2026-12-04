@@ -168,11 +168,9 @@ class TestThePrompt(unittest.TestCase):
         plan, pending = sched.build_day_plan(DAY)
         manager = ConversationManager(plan, [], pending, sched, inference_engine=MockInferenceEngine(), active_notes=[])
         prompt = manager.brain.build_system_prompt()
-        self.assertIn("EVERY DAY (", prompt)
-        self.assertIn("- Fish food: always at 5:00 PM", prompt)
-        waiting = prompt.split("WAITING FOR AN OUTCOME", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("Dinner", waiting)
-        self.assertNotIn("Lunch", waiting)  # moot once dinner began (10-23)
+        self.assertIn("Not marked yet:", prompt)
+        unmarked = prompt.split("Not marked yet:", 1)[1].splitlines()[0]
+        self.assertIn("p:d", unmarked)
 
 
 class TestSync(unittest.TestCase):

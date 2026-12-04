@@ -248,15 +248,13 @@ class TestAMockMorning(unittest.TestCase):
         self.engine.set_next_response(reply("☀️ Good morning! The afternoon is open."))
         self.m.send_user_message("morning, I'm up")
         on_plan = [s.title for s in self.m.day_plan.spans if s.start_dt.date() == SATURDAY]
-        for title in ("Order a bag of porcelain", "Sand the spare paddle", "Mix a bucket of slip"):
+        for title in ("Order a bag of porcelain", "Sand the spare paddle", "Mix a batch of slip"):
             self.assertNotIn(title, on_plan)
         prompt = self.m.brain.build_system_prompt()
-        self.assertIn("DAY OPTIONS", prompt)
-        options = prompt.split("DAY OPTIONS", 1)[1].split("Free time:", 1)[0]
-        for title in ("Order a bag of porcelain", "Sand the spare paddle"):
-            self.assertNotIn(title, options)
-        slip = next(line for line in options.splitlines() if "Mix a bucket of slip" in line)
-        self.assertNotIn("meant for", slip)
+        self.assertIn("## THE DAY", prompt)
+        day_section = prompt.split("## THE DAY", 1)[1].split("## AHEAD", 1)[0]
+        for title in ("Order a bag of porcelain", "Sand the spare paddle", "Mix a batch of slip"):
+            self.assertNotIn(title, day_section)
         proposal = self.m.tools.assistant.proposals.default_items(self.m.day_plan)
         self.assertNotIn("Mix a bucket of slip", [p["title"] for p in proposal])
 

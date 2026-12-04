@@ -939,7 +939,7 @@ class ChatPanelTests(unittest.TestCase):
         engine = MockInferenceEngine()
         plan, pending = self.sched.build_day_plan(DAY)
         manager = ConversationManager(plan, [], pending, self.sched, inference_engine=engine, active_notes=[])
-        engine.set_next_response(reply('CALL add_event {"title": "Quilting", "start": "7:30 PM", "duration": "30 min"}'))
+        engine.set_next_response(reply('CALL place {"title": "Quilting", "start": "19:30", "minutes": 30, "overlap": "share"}'))
         engine.set_next_response(reply("Quilting's on at 7:30."))
         out = manager.send_user_message("quilting at 7:30")
         rows = out.split("\n\n")[-1].splitlines()
@@ -1196,8 +1196,8 @@ class SetupAndPreferencesTests(unittest.TestCase):
 
     def test_the_assistant_note_says_debug_mode_plainly(self):
         group = settings_rows.brain_group(settings_rows.SettingsContext(self.core))
-        self.assertEqual(group.get_description(), settings_rows.NOT_READY)  # said plainly: debug mode, on Gemini
-        self.assertIn("isn't ready", group.get_description())
+        self.assertEqual(group.get_description(), settings_rows.NOT_READY)
+        self.assertIn("Gemma", group.get_description())
         self.assertTrue(group.get_visible())
 
     def test_setup_sorts_the_lists_and_shows_its_guesses(self):

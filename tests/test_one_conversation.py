@@ -146,12 +146,12 @@ class TestEachSendPath(OneConversationCase):
         self.engine.responses = [timeout] * 3
         self.svc.manager().send_user_message("kiln is off", via="app")
         self.phone.got.clear()  # the lost turn's own note
-        self.engine.responses = [reply("Logged: kiln off.")]
+        self.engine.responses = [reply("Got it, kiln is off.")]
         self.svc._fixed_now = True
         self.svc.answer_lost_turns(at("09:03"))
-        self.assertEqual(self.phone.read(), ["🖥 You, on the desktop:\nkiln is off", "Logged: kiln off."])
-        self.assertEqual(self.said()[-1], "Logged: kiln off.")
-        self.assertEqual(self.said().count("Logged: kiln off."), 1)
+        self.assertEqual(self.phone.read(), ["🖥 You, on the desktop:\nkiln is off", "Got it, kiln is off."])
+        self.assertEqual(self.said()[-1], "Got it, kiln is off.")
+        self.assertEqual(self.said().count("Got it, kiln is off."), 1)
 
     def test_a_message_a_turn_already_stored_goes_out_as_stored(self):
         self.svc.manager().add_assistant_message("Taxes at 5:00 PM, then Oil the bike chain")

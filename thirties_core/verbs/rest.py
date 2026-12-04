@@ -571,7 +571,8 @@ class _RoutineRun:
             for other in clashes:
                 ops.record_day_share(self.db, plan.target_date, sp.id, other.id)
         elif overlap == "make_room":
-            ops.make_room_for(self.ctx, plan, sp)
+            from thirties_core.verbs import plan as v_plan
+            v_plan.make_room(self.ctx, plan, sp, v_plan.Facts(self.db, plan))
 
     def _today_group(self, note: Dict[str, Any], placed: List[EventSpan]) -> None:
         today = self.lists.today_id()
@@ -1118,10 +1119,15 @@ def v_settings(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
 
 
 def _s_reply_extras(v: Dict[str, Any], ctx: VerbContext, db: Any, undo_id: str, dry_run: bool) -> str:
-    from thirties_core.reply_extras import set_extras
+    from thirties_core.reply_extras import NotAsked, asked, set_extras
     from thirties_core.settings import settings_for
+    show = str(v.get("show") or "")
+    try:
+        for_today = asked(ctx.message, show, v.get("for_today"))
+    except NotAsked as e:
+        raise VerbError(ERR_BAD_ARGS, str(e)) from e
     return _call(set_extras, ctx.scheduler.config, settings_for(db), db, _today(ctx), str(v.get("part") or ""),
-                 str(v.get("show") or ""), bool(v.get("for_today")))
+                 show, for_today)
 
 
 def _s_sun_notices(v: Dict[str, Any], ctx: VerbContext, db: Any, undo_id: str, dry_run: bool) -> str:

@@ -321,10 +321,10 @@ class PrivateNotesFromJoplinTest(unittest.TestCase):
                   "todo_completed": 0, "tags": [], "body": "Ask about the results from the last visit"},
                  {"id": "n2", "source_notebook": "Life", "title": "Garden ideas", "is_todo": False,
                   "todo_completed": 0, "tags": [], "body": "Plant tulips along the fence"}]
-        text = FrontierBrain(PlanTools(plan, events, scheduler), None, tasks=[], active_notes=notes).build_backlog_summary()
+        # the compact context carries list lines and the day, never a note's body text
+        text = FrontierBrain(PlanTools(plan, events, scheduler), None, tasks=[], active_notes=notes).build_system_prompt()
         self.assertNotIn("results from the last visit", text)
-        self.assertIn("Clinic notes", text)
-        self.assertIn("Plant tulips along the fence", text)
+        self.assertNotIn("Plant tulips along the fence", text)
 
 
 class InstructionsPassTest(unittest.TestCase):

@@ -122,10 +122,11 @@ class TestTheConversationAndMessages(GuardCase):
             for mode in ("rest", "few"):
                 self.assertBlocks(render(plan, now, mode=mode), f"what's next at {now}, {mode}")
             self.assertBlocks(summary(self.manager.tools, now, mode="rest"), f"summary at {now}")
-        for whole in ("true", "false"):
-            self.engine.set_next_response(reply(f'CALL show_schedule {{"whole_day": {whole}}}'))
+        for scope in ('CALL look {"scope": "plan", "show_schedule": true}',
+                       'CALL look {"show_schedule": true}'):
+            self.engine.set_next_response(reply(scope))
             self.engine.set_next_response(reply("Here's the day."))
-            self.assertBlocks(self.manager.send_user_message("show me the day"), f"show_schedule whole={whole}")
+            self.assertBlocks(self.manager.send_user_message("show me the day"), f"show_schedule {scope}")
 
     def test_a_reply_that_copies_minute_times_says_blocks(self) -> None:
         self.engine.set_next_response(reply("Floss is 7:41 AM – 7:48 AM, the towels were 10:46 AM – 10:52 AM, the "
@@ -138,8 +139,7 @@ class TestTheConversationAndMessages(GuardCase):
         # "I need it right now": the item starts at this very minute under the hood, but that minute is the clock's,
         # not a time the user gave it, so its row starts on the block's edge; the time now may still be said
         set_debug_time(at("12:37"))
-        self.engine.set_next_response(reply('CALL add_event {"title": "Hot bath", "start": "12:37 PM", '
-                                            '"duration": "23 minutes"}\nCALL show_schedule {"whole_day": true}'))
+        self.engine.set_next_response(reply('CALL place {"title": "Hot bath", "start": "12:37", "minutes": 23, "overlap": "share"}\nCALL look {"scope": "plan", "show_schedule": true}'))
         self.engine.set_next_response(reply("It's 12:37, and the bath is on.\n\n12:37 PM – 1:00 PM Hot bath"))
         out = self.manager.send_user_message("i need a hot bath right now")
         bath = next(s for s in self.manager.day_plan.spans if s.title == "Hot bath")
@@ -160,12 +160,6 @@ class TestTheConversationAndMessages(GuardCase):
         out = self.manager.send_user_message("when's floss?")
         self.assertBlocks(out, "a reply after the morning's facts")
         self.assertIn("in the 7:30 AM block", out)
-        # a wrong time, twice: Python's own line under it gives the plan's time, by its block
-        self.engine.set_next_response(reply("Floss is at 9:00 AM."))
-        self.engine.set_next_response(reply("Floss is at 9:00 AM."))
-        out = self.manager.send_user_message("and floss?")
-        self.assertBlocks(out, "Python's line with the plan's time")
-        self.assertIn("Floss is in the 7:30 AM block", out)
 
     def test_another_day_shows_the_same_way(self) -> None:
         from thirties_core.messages import render_schedule

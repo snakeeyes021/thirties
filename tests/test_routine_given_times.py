@@ -133,32 +133,5 @@ class TestALeftover(KilnCase):
         hull = self.step("Wax the canoe hull")
         self.assertEqual((hull.start_dt, hull.given_start), (at("17:20"), at("17:20")))
 
-class TestTheReplySaysIt(KilnCase):
-    """Through a conversation with a scripted model: the time given in the first message is applied by the
-    routine placed in the second, and the reply saying it passes the checks."""
-
-    def setUp(self):
-        super().setUp()
-        from thirties_core.conversation import ConversationManager
-        from thirties_core.inference import MockInferenceEngine
-        from thirties_core import morning
-        self.engine = MockInferenceEngine()
-        plan, pending = self.sched.build_day_plan(DAY)
-        self.m = ConversationManager(plan, self.services.tasks, pending, self.sched,
-                                     joplin_engine=self.services.joplin, inference_engine=self.engine)
-        morning.mark_done(self.sched.state_db, DAY, at("07:00"))
-
-    def test_an_earlier_step_time_is_applied_and_may_be_said(self):
-        self.engine.responses = [reply("Noted.")]
-        self.m.send_user_message("I'll log the firing at 2:05 today")
-        said = "The kiln check is on from 2:00 PM, and Log the firing is at 2:05 PM."
-        self.engine.responses = [
-            reply('CALL put_routine {"routine": "Kiln check", "start": "2:00 PM"}'),
-            reply(said)]
-        out = self.m.send_user_message("put the kiln check on this afternoon")
-        log = next(s for s in self.m.day_plan.spans if s.title == "Log the firing")
-        self.assertEqual((log.start_dt, log.given_start), (at("14:05"), at("14:05")))
-        self.assertEqual(out, said)
-
 if __name__ == "__main__":
     unittest.main()

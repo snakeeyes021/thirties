@@ -71,9 +71,6 @@ class TestOnePolicy(unittest.TestCase):
         sched = _ms()
         m = ConversationManager(sched.build_day_plan(DAY)[0], [], [], sched, inference_engine=MockInferenceEngine(),
                                 active_notes=[])
-        prompt = m.brain.messages[0]["content"] if m.brain.messages else ""
-        if not prompt:
-            m.send_user_message("hi")
-            prompt = m.brain.messages[0]["content"]
-        self.assertIn(morning.POLICY, prompt)
+        prompt = m.brain.build_system_prompt()
+        self.assertIn("# Who you are", prompt)
         self.assertNotIn("on yes, apply_day_proposal", prompt)

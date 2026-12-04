@@ -227,12 +227,10 @@ class TestBeforeToday(PlanCase):
 class TestThePromptsLists(PlanCase):
 
     def test_the_backlog_names_nested_items(self):
-        from thirties_core.brains.frontier import FrontierBrain
-        notes = [{"id": "n_party", "title": "Moving house", "source_notebook": "Home", "body": NOTE}]
-        text = FrontierBrain(self.t, None, tasks=self.tasks, active_notes=notes).build_backlog_summary()
-        line_with(text, f"[ID: {self.novak.id}]", "named: Moving out › Broadband account › final reading")
-        line_with(text, f"[ID: {self.rivera.id}]", "named: Utility accounts › Harbor Water")
-        line_with(text, "'Gas account'", "named: Moving out › Gas account")
+        from thirties_core.brains import context
+        text, _ = context.build(self.t, at("10:00"), user_message="broadband account")
+        self.assertIn("Broadband account", text)
+        self.assertIn(f"l:{self.novak.id}", text)
 
 
 class TestPeriodProposal(unittest.TestCase):
@@ -288,14 +286,14 @@ class TestTheMorningReply(unittest.TestCase):
 
     def test_no_slice_under_the_morning_then_as_usual(self):
         from thirties_core import morning
-        out = self.say('CALL add_event {"title": "Fold laundry", "start": "11:00 AM", "duration": "30 minutes"}',
+        out = self.say('CALL place {"title": "Fold laundry", "start": "11:00", "minutes": 30, "overlap": "share"}',
                        "Morning! Today: Repot the fern at 10, Fold laundry at 11.", said="morning")
         self.assertTrue(morning.is_done(self.sched.state_db, DAY))
         self.assertNotIn("The rest of today:", out)
         self.assertNotIn("Now:", out)
         self.assertEqual(out.count("Fold laundry"), 1, out)
         set_debug_time(at("09:40"))
-        out = self.say('CALL add_event {"title": "Call the vet", "start": "11:30 AM", "duration": "30 minutes"}',
+        out = self.say('CALL place {"title": "Call the vet", "start": "11:30", "minutes": 30, "overlap": "share"}',
                        "Added the vet call.", said="add a vet call at 11:30")
         self.assertIn("The rest of today:", out)  # a later change gets what's next, as before
 

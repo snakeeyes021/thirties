@@ -76,6 +76,10 @@ class TestEveryTurnReachesModel(Case):
             "Add guitar practice at 4:00 PM.",
             "Show me the remaining afternoon blocks.",
             "Still working on the draft budget memo.",
+            "I'm in the office all day today.",
+            "Leave me alone for a few hours.",
+            "Note to the devs: spacing looks wide.",
+            "Yes",
         ]
         for msg in samples:
             with self.subTest(msg=msg):

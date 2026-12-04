@@ -178,7 +178,7 @@ class TestATimeClaimOverARefusal(ConversationTestCase):
     def test_locked_in_over_a_refused_change_is_sent_back(self):
         true = "That didn't go through: Stroll by the canal is still in the 1:00 PM block."
         self.engine.responses = [
-            reply('CALL update_event {"event": "Stroll by the canal", "start": "1:10 PM"}'),
+            reply('CALL change {"item": "Stroll by the canal", "start": "13:10"}'),
             reply("All set: Stroll by the canal is locked in at 1:10 PM."),
             reply(true)]
         out = self.manager.send_user_message("tidy up my afternoon")
@@ -187,7 +187,7 @@ class TestATimeClaimOverARefusal(ConversationTestCase):
     def test_a_true_claim_passes(self):
         said = "Stroll by the canal is locked in at 1:10 PM."
         self.engine.responses = [
-            reply('CALL update_event {"event": "Stroll by the canal", "start": "1:10 PM"}'),
+            reply('CALL change {"item": "Stroll by the canal", "start": "13:10"}'),
             reply(said)]
         out = self.manager.send_user_message("the canal stroll is 1:10, it was never 1")
         self.assertEqual(out, said)

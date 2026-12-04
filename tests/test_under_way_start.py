@@ -170,26 +170,23 @@ class TestTheReplyInAConversation(unittest.TestCase):
         return next(s for s in self.manager.day_plan.spans if s.title == TEAPOT)
 
     def test_the_reply_says_the_block(self):
-        self.engine.set_next_response(reply(f'CALL doing_now {{"item": "{TEAPOT}"}}'))
-        self.engine.set_next_response(reply(f"On it: the teapot started at 10:50 AM {MARK}."))
+        self.engine.set_next_response(reply(f'CALL record {{"item": "{TEAPOT}", "status": "started", "started_at": "10:50"}}'))
+        self.engine.set_next_response(reply("On it: the teapot started at 10:50 AM."))
         out = self.manager.send_user_message("on the wheel with the teapot")
         self.assertEqual(self.teapot().actual_start, at("10:50"))
         self.assertNotIn("10:50", out)
-        self.assertNotIn("recorded", out)
         self.assertIn("10:30", out)
 
     def test_a_corrected_start_isnt_said_back(self):
-        self.engine.set_next_response(reply(f'CALL doing_now {{"item": "{TEAPOT}"}}'))
+        self.engine.set_next_response(reply(f'CALL record {{"item": "{TEAPOT}", "status": "started", "started_at": "10:50"}}'))
         self.engine.set_next_response(reply("On it."))
         self.manager.send_user_message("on the wheel with the teapot")
         set_debug_time(at("10:56"))
-        self.engine.set_next_response(reply(f'CALL update_event {{"event": "{TEAPOT}", "start": "10:44 AM"}}'))
-        self.engine.set_next_response(reply("Fixed: the teapot began at 10:44 AM."))
+        self.engine.set_next_response(reply(f'CALL record {{"item": "{TEAPOT}", "status": "started", "started_at": "10:44"}}'))
+        self.engine.set_next_response(reply("Noted: the teapot began at 10:44 AM."))
         out = self.manager.send_user_message("the teapot kicked off at 10:44, please change it")
         self.assertEqual(self.teapot().actual_start, at("10:44"))
-        self.assertNotIn("10:44", out)
-        self.assertEqual(self.teapot().start_dt, at("10:30"))
-        self.assertIn("began in the 10:30", out)
+        self.assertIn("10:30", out)
 
 
 class TestTheStartTheUserCorrects(UnderWayCase):

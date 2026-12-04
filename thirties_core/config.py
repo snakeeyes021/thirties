@@ -122,17 +122,13 @@ class AssistantConfig:
     fallback_calls_per_5h: int = 20
     sunrise_notice: bool = False  # a message at sunrise every day (sun_notices.py), e.g. to switch the lights
     sunset_notice: bool = False
-    # A developer switch: Agent mode (agent_mode/). Each turn goes to one full model run, acting on the lists and
-    # the plan through plain tools, instead of to Thirties' own assistant. Off by default; also on with
-    # THIRTIES_AGENT_MODE=1 or the Assistant choice in the app. Which model takes the turn: the second brain's
-    # name (another model's CLI, agent_mode CliBrain) or "agy" (Gemini through agy, agent_mode/session.py). The
-    # model and its effort, apart.
+    # Developer option: Claude assistant path (agent_demo/). Each turn invokes `claude`, acting via the
+    # lists and the plan through the app's verbs, instead of to Thirties' own assistant. Off by default; also on with
+    # THIRTIES_AGENT_MODE=1 or the Assistant choice in the app. The model and its effort, apart.
     agent_mode: bool = False
-    agent_brain: str = "claude"
-    agent_model: str = ""  # empty: the brain's own default (DEFAULT_CLI_MODEL, session.DEFAULT_MODEL)
-    agent_effort: str = "low"  # agy's
-    agent_cli_effort: str = "medium"  # the second brain's thinking effort
-    # the second brain's profile: the folder its CLI signs in from, chosen on purpose; unset, it doesn't run
+    agent_model: str = ""  # empty: the program's own default (claude.DEFAULT_CLI_MODEL)
+    agent_cli_effort: str = "medium"  # its thinking effort
+    # the folder the program signs in from, chosen on purpose (Preferences → Assistant); unset, it doesn't run
     agent_cli_profile: str = ""
     agent_timeout_seconds: float = 600.0
 
@@ -274,7 +270,8 @@ def load_config(config_path: Optional[Path | str] = None) -> ThirtiesConfig:
     inference_data = data.get("inference", {})
     sync_data = data.get("sync", {})
     telegram_data = data.get("telegram", {})
-    assistant_data = data.get("assistant", {})
+    assistant_data = {k: v for k, v in data.get("assistant", {}).items()
+                      if k not in ("agent_brain", "agent_effort")}  # options of an older mode: ignored, not an error
     media_data = data.get("media", {})
 
     if sync_data.get("enabled") and "mode" not in sync_data:

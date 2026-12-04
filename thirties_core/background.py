@@ -1106,8 +1106,8 @@ class BackgroundService:
         day = manager.day_plan.target_date
         if morning.is_done(db, day):
             return
-        from thirties_core import agent_mode
-        if agent_mode.for_manager(manager):  # Agent mode: Gemini sets up the day during a chat turn
+        from thirties_core import agent_demo
+        if agent_demo.for_manager(manager):  # Claude mode: the agent sets up the day during a chat turn
             return
         if not self._up(now) or self._turn_running() or self._quiet(now):  # never while asleep or mid-turn
             return

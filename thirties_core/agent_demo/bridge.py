@@ -1,6 +1,6 @@
-"""The app's side of Gemini's tools: a Unix socket in Gemini's workspace, served while a turn runs.
+"""The app's side of the agent's tools: a Unix socket in the agent's workspace, served while a turn runs.
 
-The MCP server agy starts (tools_server.py) connects here for each tool call and sends one JSON line,
+The agent's command (bin/thirties-tool) connects here for each call and sends one JSON line,
 {"tool": name, "args": {...}}; the reply is one JSON line, {"result": text, "error": bool}. The socket is created
 mode 0600 inside the 0700 workspace, and removed when the turn ends.
 """
@@ -75,7 +75,7 @@ class ToolBridge:
                 try:
                     self._one(conn)
                 except Exception as e:
-                    logger.warning("A tool call from Gemini failed: %s", e)
+                    logger.warning("A tool call from the agent failed: %s", e)
 
     def _one(self, conn: socket.socket) -> None:
         conn.settimeout(30)

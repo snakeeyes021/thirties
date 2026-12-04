@@ -391,13 +391,9 @@ class TestWhatTheConsumersSee(ListsTestCase):
     def test_the_models_backlog(self):
         from thirties_core.brains.frontier import FrontierBrain
         tasks = self.services.tasks
-        text = FrontierBrain(self.t, None, tasks=tasks, active_notes=self.active_notes()).build_backlog_summary()
-        ask = find(tasks, "Ask sponsors for raffle prizes")
-        line = next(x for x in text.splitlines() if f"[ID: {ask.id}]" in x)
-        self.assertIn("container: 1 of 4 done", line)
-        chairs = find(tasks, "Return the spare chairs")
-        self.assertIn("left open under a finished item", next(x for x in text.splitlines() if chairs.id in x))
-        self.assertIn("HOW THE LISTS READ", text)
+        text = FrontierBrain(self.t, None, tasks=tasks, active_notes=self.active_notes()).build_system_prompt()
+        self.assertIn("## THE DAY", text)
+        self.assertIn("find(", text)  # full lists are looked up on demand via find/look rather than dumped in prompt
 
     def test_a_ticked_dropped_line_is_filed_in_dropped_not_done(self):
         from thirties_core.done_log import DoneLog
