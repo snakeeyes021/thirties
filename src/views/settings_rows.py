@@ -299,7 +299,7 @@ def timeline_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
 
 # --- the assistant ---
 
-NOT_READY = "Gemma runs locally on this machine. Gemini and Claude use cloud models (developer debugging)."
+NOT_READY = "Gemma runs privately on this computer. Gemini and Claude run in the cloud and are for developer debugging."
 
 
 ASSISTANT_TITLE = "Assistant"

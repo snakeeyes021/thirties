@@ -222,8 +222,9 @@ class TestThePreferencesPulldown(unittest.TestCase):
     def test_one_pulldown_of_three_under_the_note(self) -> None:
         group = self.group()
         self.assertEqual(group.get_description(), gui.settings_rows.NOT_READY)
-        self.assertEqual(gui.settings_rows.NOT_READY, "Gemma runs locally on this machine. Gemini and Claude use "
-                                                      "cloud models (developer debugging).")
+        self.assertEqual(gui.settings_rows.NOT_READY,
+                         "Gemma runs privately on this computer. Gemini and Claude run in the cloud and are for "
+                         "developer debugging.")
         self.assertEqual(gui.settings_rows.agent_mode_hint(),
                          "Each message goes to Claude, which changes your lists and plan itself. Send /agent-undo "
                          "to take back its last change.")
