@@ -63,6 +63,7 @@ def write_op(tools: AgentTools, op: Any) -> Dict[str, Any]:
         raise ToolError("Changing the lists is turned off on this device (Preferences, Tasks).")
     if not isinstance(op, dict) or not op.get("op"):
         raise ToolError("An --op needs a JSON object with an \"op\" kind.")
+    op = {k: v for k, v in op.items() if not str(k).startswith("_")}
     op = writer.stamp(op)
     state, msg = writer.submit(op)
     if state not in ("done", "queued"):

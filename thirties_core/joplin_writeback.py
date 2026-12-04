@@ -433,6 +433,13 @@ class JoplinWriter:
     def submit(self, op: Dict[str, Any]) -> Tuple[str, str]:
         """("done" | "queued" | "failed" | "not_allowed", message). Never blocks long. After "done",
         ``last_edits`` holds what landed: [(note_id, title, before, after)]."""
+        from thirties_core.verbs.scope import active_staging_writer, is_submitting_verb_joplin
+        verb_submit = is_submitting_verb_joplin()
+        staging = active_staging_writer()
+        if staging is not None and not verb_submit:
+            state, msg = staging.submit(op)
+            self.last_edits = list(staging.last_edits)
+            return state, msg
         self.last_edits: List[Tuple[Optional[str], str, str, str]] = []
         op = self.stamp(op)
         refused = self._refuse_id_text(op)
@@ -447,9 +454,10 @@ class JoplinWriter:
         # --- Agent mode: the person's own lines change only once they named the line or saw the change
         # (agent_mode/own_text.py); the app's own copies on Today change freely ---
         from thirties_core.agent_mode.own_text import NEXT_TURN, check as own_text_held
-        held = own_text_held(op, self.db)
-        if held:
-            return "failed", held
+        if not verb_submit:
+            held = own_text_held(op, self.db)
+            if held:
+                return "failed", held
         # --- end Agent mode ---
         if current_turn.get():  # written because of a model's turn: no placeholder may reach the user's lists
             from thirties_core.privacy import leftover_placeholder
@@ -461,7 +469,7 @@ class JoplinWriter:
                                   "wording goes; ask the user how it should read.")
         # --- the user's words have to say it: dropped for good, or done (write_guard.py); a change of their own
         # text they confirmed in a later turn, after seeing it, is their ask ---
-        if current_turn.get() and not op.get(NEXT_TURN):
+        if current_turn.get() and not op.get(NEXT_TURN) and not verb_submit:
             from thirties_core.write_guard import refused as unsaid
             why = unsaid(op, current_turn.get(), self.db)
             if why:

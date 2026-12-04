@@ -189,6 +189,10 @@ def record_span_change(db, conn, old: Optional[Dict[str, Any]], new: Optional[Di
                      (datetime.now(timezone.utc).isoformat(), str(span.get("id") or ""), str(span.get("title") or ""),
                       start[:10], change, json.dumps(before), json.dumps(after), tool, message,
                       via if via is not None else cause_via))
+        from thirties_core.verbs.journal import detect_span_correction
+        detect_span_correction(
+            conn, str(span.get("id") or ""), before, after, via if via is not None else cause_via, tool
+        )
     except Exception:  # pragma: no cover - logging is best effort
         import logging
         logging.getLogger(__name__).debug("plan change not logged", exc_info=True)

@@ -84,6 +84,12 @@ class StateDatabase:
     @contextmanager
     def _get_connection(self) -> Iterator[sqlite3.Connection]:
         """A connection that commits on success, rolls back on error, and always closes."""
+        from thirties_core.verbs.scope import active_connection
+        scoped = active_connection(self.db_path)
+        if scoped is not None:
+            with scoped.savepoint():
+                yield scoped
+            return
         conn = sqlite3.connect(self.db_path, timeout=5.0)
         conn.row_factory = sqlite3.Row
         try:

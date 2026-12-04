@@ -59,7 +59,7 @@ When an appointment runs long or life interrupts (*"oh shoot, it went til 4:30"*
 
 ## 3. Strict Division of Labor: Who Does What Lifting
 
-To ensure reliability, Thirties maintains a **strict boundary between deterministic computation and language model inference**.
+To ensure reliability, Thirties maintains a **strict boundary between deterministic computation and language model inference**. See [`docs/THE_LINE.md`](docs/THE_LINE.md) for the binding rule ("the assistant decides, the tools obey"), the allowed/forbidden list, worked examples, and the review checklist line. Every contributor must read `docs/THE_LINE.md` before changing `thirties_core/` or `src/`.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -196,6 +196,7 @@ Thirties/
 ├── AGENTS.md                          # This file: core operational compass (wins over every other doc)
 ├── README.md                          # What Thirties is and what "working" means for the user
 ├── docs/
+│   ├── THE_LINE.md                    # Binding boundary: the assistant decides, the tools obey
 │   ├── ROADMAP.md                     # The single ordered backlog
 │   ├── SLM_BRAIN.md                   # Research design for the on-device SLM brain and its evals
 │   └── archive/                       # Superseded plans; history only, never instructions
