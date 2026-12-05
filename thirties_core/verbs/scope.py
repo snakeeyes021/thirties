@@ -495,17 +495,17 @@ class VerbScope:
 
             self._raw.execute(
                 f'CREATE TEMP TRIGGER IF NOT EXISTS "cap_{tbl}_i" AFTER INSERT ON main."{tbl}" BEGIN '
-                f"INSERT INTO temp.cap(tbl, op, pk, before, after) VALUES "
+                f"INSERT INTO cap(tbl, op, pk, before, after) VALUES "
                 f"('{tbl}', 'insert', json_object({pk_new}), NULL, json_object({all_new})); END"
             )
             self._raw.execute(
                 f'CREATE TEMP TRIGGER IF NOT EXISTS "cap_{tbl}_u" AFTER UPDATE ON main."{tbl}" BEGIN '
-                f"INSERT INTO temp.cap(tbl, op, pk, before, after) VALUES "
+                f"INSERT INTO cap(tbl, op, pk, before, after) VALUES "
                 f"('{tbl}', 'update', json_object({pk_old}), json_object({all_old}), json_object({all_new})); END"
             )
             self._raw.execute(
                 f'CREATE TEMP TRIGGER IF NOT EXISTS "cap_{tbl}_d" AFTER DELETE ON main."{tbl}" BEGIN '
-                f"INSERT INTO temp.cap(tbl, op, pk, before, after) VALUES "
+                f"INSERT INTO cap(tbl, op, pk, before, after) VALUES "
                 f"('{tbl}', 'delete', json_object({pk_old}), json_object({all_old}), NULL); END"
             )
             self._attached_tables.add(tbl)
