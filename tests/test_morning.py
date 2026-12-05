@@ -59,7 +59,7 @@ class TestOneMorning(unittest.TestCase):
 
 
 class TestMorningMarkers(unittest.TestCase):
-    """Item 1: morning_build sets morning_built:{day}; morning_hello delivers hello+plan once and marks done."""
+    """The morning hello goes out alone; nothing is built until the user replies."""
 
     def setUp(self):
         set_debug_time(at("07:00"))
@@ -83,19 +83,20 @@ class TestMorningMarkers(unittest.TestCase):
             self.svc.tick(t)
             t += timedelta(minutes=5)
 
-    def test_morning_build_sets_built_marker(self):
+    def test_nothing_built_before_the_reply(self):
         self.sched.state_db.set_sync_meta("last_user_message_at", "")  # clear mark-up so not already up
         self._run_until("07:30")
-        self.assertTrue(self.sched.state_db.get_sync_meta(f"morning_built:{DAY.isoformat()}"),
-                        "morning_built not set after morning_build ran")
+        self.assertFalse(self.sched.state_db.get_sync_meta(f"morning_built:{DAY.isoformat()}"),
+                         "the day was built before the user replied")
+        self.assertFalse(self.sched.state_db.get_sync_meta(f"morning_ready:{DAY.isoformat()}"))
 
-    def test_morning_hello_delivers_plan_and_marks_done(self):
+    def test_hello_alone_and_the_day_left_for_the_reply(self):
         self.sched.state_db.set_sync_meta("last_user_message_at", "")
         self._run_until("07:30")
         morning_msgs = [b for k, b in self.sent if k == "morning"]
         self.assertEqual(len(morning_msgs), 1, f"expected 1 morning message, got {len(morning_msgs)}")
-        self.assertTrue(morning.is_done(self.sched.state_db, DAY),
-                        "done marker absent after hello")
+        self.assertFalse(morning.is_done(self.sched.state_db, DAY),
+                         "the morning must stay open so the first reply builds the day")
 
     def test_only_one_morning_message_after_wake_before_sunrise(self):
         # pre-sunrise morning_build selects the upcoming day

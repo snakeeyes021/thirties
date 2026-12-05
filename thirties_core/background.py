@@ -1430,7 +1430,9 @@ class BackgroundService:
         waits = {self.model_fit, self.heads_up, self.stretches, self.wrap_up, self.check_ins, self.starts, self.contextual,
                  self.day_times, self.dropbox, self.joplin_presence, self.panel_ticks,
                  self.evening_catch_up, self.people_nudge, self.rush_tickets}  # nothing to say before the user is up
-        for duty in (self.hold_check, self.model_fit, self.moot, self.morning_build, self.morning_hello,
+        # No morning build before the user replies: the hello goes out alone, and the day is built in the
+        # first turn after it (conversation._morning_in_turn).
+        for duty in (self.hold_check, self.model_fit, self.moot, self.morning_hello,
                      self.horizon_review, self.reminders, self.heads_up, self.stretches,
                      self.wrap_up, self.check_ins, self.starts, self.panel_ticks, self.evening_catch_up,
                      self.contextual, self.day_times, self.sun, self.today_sync, self.nightly_digest,

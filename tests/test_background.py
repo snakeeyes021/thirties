@@ -458,10 +458,10 @@ class TestBeforeTheUserIsUp(unittest.TestCase):
         kinds = [k for k, _ in self.sent]
         self.assertEqual(kinds, ["morning", "reminder"], self.sent)  # no heads-up, check-in or block notice
         first = self.sent[0][1]
-        from thirties_core.wake import FALLBACK_LATE_WITH_PLAN
+        from thirties_core.wake import FALLBACK_LATE
         line, rest = first.split("\n\n", 1)
-        # sent at 7:30 for a 7:00 wake-up (the computer was asleep): time said as past; plan was prebuilt
-        self.assertEqual(line, FALLBACK_LATE_WITH_PLAN["wake"].format(clock="7:00 AM"))
+        # sent at 7:30 for a 7:00 wake-up (the computer was asleep): time said as past; nothing built yet
+        self.assertEqual(line, FALLBACK_LATE["wake"].format(clock="7:00 AM"))
         plate = rest.split("\n\n")[0]  # plate items come before the morning plan text
         self.assertEqual(plate, "On the plate today:\nJournal\nDentist\nCall")  # one per line, no bullets, no times
         self.assertNotIn("Taxes", first)  # yesterday's leftover isn't today's by default (carry.py)
@@ -470,7 +470,8 @@ class TestBeforeTheUserIsUp(unittest.TestCase):
         mark_up(self.sched.state_db, at("10:22"))  # the reply
         self.run_until("10:30", start="10:25")
         from tests.fixtures import DAY as _DAY
-        self.assertTrue(self.sched.state_db.get_sync_meta(f"rollover_offered:{_DAY.isoformat()}"))  # built after it
+        # the background never builds the day; the first assistant turn after the reply does (_morning_in_turn)
+        self.assertFalse(self.sched.state_db.get_sync_meta(f"rollover_offered:{_DAY.isoformat()}"))
         self.assertEqual([k for k, _ in self.sent].count("morning"), 1)
 
     def test_at_the_wake_up_time_even_before_sunrise(self):
