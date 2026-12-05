@@ -17,24 +17,28 @@ import statistics
 import time
 from typing import Any, Callable, Dict, List, Optional
 
-from thirties_core.brains.slm.parse import ACTION_SCHEMA, SYSTEM_PROMPT, build_context, extract_json
+from thirties_core.brains.slm.lenses import DECIDE_SCHEMA, DECIDE_SYSTEM, READ_SCHEMA, READ_SYSTEM
+from thirties_core.brains.slm.parse import extract_json
 
 PROBE_SCHEDULE = ["Work 8:30 AM-4:00 PM", "Dinner 6:00 PM-7:00 PM", "Gardening 7:00 PM-8:30 PM",
                   "Sleep 11:00 PM-7:00 AM"]
 
-# (message, the draft reply the voice pass would rewrite): ordinary day-planning messages
+# (message, expected moment): ordinary day-planning messages
 PROBE_MESSAGES = [
-    ("push gardening back half an hour", "Gardening now runs 7:30 PM-9:00 PM."),
-    ("finished the taxes around 4", "Marked Taxes done at 4:00 PM."),
-    ("dinner at 6:30 for an hour then a 30 minute walk", "Added Dinner 6:30 PM-7:30 PM and Walk 7:30 PM-8:00 PM."),
-    ("what's on tomorrow?", "Tomorrow: Work 8:30 AM-4:00 PM, then free until Sleep at 11:00 PM."),
-    ("yes please", "Added Reading 9:00 PM-9:30 PM."),
-    ("work went til 4:45", "Work now ends at 4:45 PM."),
+    ("push gardening back half an hour", "asking_change"),
+    ("finished the taxes around 4", "telling_fact"),
+    ("supper at 18:30 for one hour then a short jog", "asking_change"),
+    ("what's on tomorrow?", "asking_info"),
+    ("yes please", "unclear"),
+    ("work went til 4:45", "telling_fact"),
 ]
 
+_PROBE_CONTEXT = "Thursday 3:00 PM. Plan: " + ", ".join(PROBE_SCHEDULE)
+
+
 def _voice_prompt() -> str:
-    from thirties_core.brains.slm.brain import VOICE_PROMPT  # lazily: the brain module is large
-    return VOICE_PROMPT
+    from thirties_core.brains.slm.lenses import SAY_SYSTEM
+    return SAY_SYSTEM
 
 
 def probe(runtime: Any, messages: Optional[List[tuple]] = None, voice: bool = True,
@@ -44,33 +48,29 @@ def probe(runtime: Any, messages: Optional[List[tuple]] = None, voice: bool = Tr
     result: Dict[str, Any] = {"load_seconds": round(float(getattr(runtime, "load_seconds", 0.0) or 0.0), 2)}
 
     start = clock()
-    parser = runtime.parser(SYSTEM_PROMPT)
-    parser.warm()
     voice_session = runtime.parser(_voice_prompt()) if voice else None
     if voice_session is not None:
         voice_session.ask('User said: "thanks"\nDRAFT:\nYou\'re welcome!')
     result["warm_seconds"] = round(clock() - start, 2)
 
     parse_times, voice_times, totals, parsed = [], [], [], 0
-    for message, draft in messages:
-        context = build_context("Thursday 3:00 PM", PROBE_SCHEDULE, "", None, [], message)
+    for message, _ in messages:
         t0 = clock()
-        raw = extract_json(parser.ask(context))
+        raw = runtime.json_call(READ_SYSTEM, _PROBE_CONTEXT + "\nMessage: " + message, READ_SCHEMA)
         t1 = clock()
-        parsed += bool(raw and "actions" in raw)
+        parsed += bool(raw and "moment" in raw)
         if voice_session is not None:
-            voice_session.ask(f'User said: "{message}"\nDRAFT:\n{draft}')
+            voice_session.ask(f'User said: "{message}"\nDRAFT:\nOk.')
         t2 = clock()
         parse_times.append(t1 - t0)
         voice_times.append(t2 - t1)
         totals.append(t2 - t0)
 
     t0 = clock()
-    constrained = runtime.json_call(SYSTEM_PROMPT, build_context("Thursday 3:00 PM", PROBE_SCHEDULE, "", None, [],
-                                                                 messages[0][0]), ACTION_SCHEMA)
+    constrained = runtime.json_call(DECIDE_SYSTEM, _PROBE_CONTEXT + "\nMessage: " + messages[0][0], DECIDE_SCHEMA)
     result["json_call_seconds"] = round(clock() - t0, 2)
-    result["json_call_ok"] = isinstance(constrained, dict) and isinstance(constrained.get("actions"), list)
-    for close in (parser.close, voice_session.close if voice_session else None):
+    result["json_call_ok"] = isinstance(constrained, dict) and "verbs" in constrained
+    for close in (voice_session.close if voice_session else None,):
         if close:
             close()
 

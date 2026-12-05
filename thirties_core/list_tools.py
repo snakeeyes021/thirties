@@ -347,13 +347,6 @@ class ListTools:
     def dropbox_review(self, **_: Any) -> str:
         return self._placement().dropbox_review()
 
-    def dropbox_offer(self, now) -> str:
-        """For the background service: the occasional offer to empty a drop box, or ''."""
-        from thirties_core.placement_lists import dropbox_offer
-        if self.a._db is None:
-            return ""
-        return dropbox_offer(self._placement(), self.a._db, now)
-
     # --- done ---
 
     def reopen_item(self, item: str, **_: Any) -> str:

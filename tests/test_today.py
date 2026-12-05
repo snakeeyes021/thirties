@@ -215,55 +215,6 @@ class TestBrains(TodayTestCase):
         self.assertIn("look(", text)
 
 
-class TestWhatsLeft(TodayTestCase):
-
-    def test_the_slm_answers_from_the_plan_and_todays_list(self):
-        from thirties_core.brains.slm import SlmBrain
-        from thirties_core.brains.slm.parse import Action
-        with as_earlier_lines():
-            self.t.execute("add_to_today", {"items": ["Call the bank", "Rinse the tank filter"]})
-        self.t.execute("add_event", {"title": "Shower", "start": "9:00 AM", "duration": "30 min"})
-        self.t.execute("add_event", {"title": "Call the bank", "start": "2:00 PM", "duration": "30 min",
-                                     "task_id": "t_bank"})
-        brain = SlmBrain(self.t)
-        brain._message = "back. what's still left for today?"
-        out, _ = brain._do_question(Action("question", {"topic": "what's still left for today"}))
-        self.assertEqual(out, "Not marked yet:\nShower\n\n"  # first, one per line, no times
-                              "Still planned today:\n2:00 PM – Call the bank")  # never a line without a time
-
-
-class TestSlmShortcuts(TodayTestCase):
-
-    def test_gemma_puts_things_on_todays_list_and_records_urgency(self):
-        from thirties_core.brains.slm import SlmBrain
-        brain = SlmBrain(self.t, tasks=self.services.tasks)
-        self.assertIn("Call the bank at ", brain.respond("add call the bank and rinse the tank filter to today's list"))
-        self.assertTrue(brain.respond("buy stamps isn't urgent").startswith("Noted: 'Buy stamps' is whenever"))
-        self.assertTrue(brain.respond("call the bank has to happen by friday").startswith(
-            "Noted: 'Call the bank' is by"))
-        self.assertIsNone(brain._list_shortcut("yeah put that on today"))  # answering the morning offer
-
-    def test_gemma_lays_out_a_list_of_things_without_times(self):
-        from thirties_core.brains.slm import SlmBrain
-        from thirties_core.brains.slm.parse import Action
-        self.api.notes["n_routine"] = {"id": "n_routine", "body": "- [ ] Feed the fish\n- [ ] Shower\n- [ ] Journal\n"}
-        ListCatalog(self.sched.state_db).set_role("n_routine", "routine", "Studio opening")
-        self.t.execute("remove_event", {"event": "Work"})  # a day off
-        brain = SlmBrain(self.t, tasks=self.services.tasks)
-        out = brain._run_actions([Action("add", {"title": "studio opening routine", "duration": "30 minutes"}),
-                                  Action("add", {"title": "Recipe app dev", "duration": "1 hour"}),
-                                  Action("add", {"title": "lunch"}), Action("add", {"title": "walk", "duration": "1 hour"})],
-                                 "lay out the studio opening routine, recipe app dev, lunch and a walk, no times")
-        self.assertTrue(out.startswith("Here's the day:"), out)
-        titles = {s.title: s for s in self.t.day_plan.spans}
-        self.assertTrue({"Feed the fish", "Shower", "Journal", "Recipe app dev", "Lunch", "Walk"} <= set(titles))  # routine as items
-        self.assertEqual(titles["Feed the fish"].start_dt.strftime("%H:%M"), "10:00")
-        self.assertEqual(titles["Journal"].start_dt.strftime("%H:%M"), "10:20")  # short things share their block, in order
-        self.assertGreaterEqual(titles["Lunch"].start_dt.hour, 11)                       # lunch at lunchtime
-        from datetime import timedelta
-        self.assertGreaterEqual(titles["Walk"].start_dt - titles["Recipe app dev"].end_dt, timedelta(minutes=30))  # room
-
-
 class TestRoutinesOnToday(TodayTestCase):
     """10-26/27: asked to put the routine on the plan, it wrote a made-up "Studio opening steps" line into the routine note and
     put only that on Today; the plan and the Today note had drifted apart."""

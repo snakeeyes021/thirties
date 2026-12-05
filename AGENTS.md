@@ -117,12 +117,12 @@ The on-device SLM (Gemma 4-E4B) is *extremely* weak. A smaller copy of the front
               ConversationManager  (thirties_core/conversation.py)
                          │
         ┌────────────────┴────────────────┐
-  FrontierBrain                       SLM brain
-  (brains/frontier.py)                (brains/slm/, parked)
-  one rich prompt, full backlog,      a scaffolded pipeline: tiny constrained
-  direct tool calls                   decisions, Python does the rest
+  FrontierBrain                       SLM brain (Design C)
+  (brains/frontier.py)                (brains/slm/pipeline.py, lenses.py)
+  one rich prompt, full backlog,      READ → LENSES → DECIDE → EMIT → SAY
+  direct tool calls                   lenses are prompts; code picks no outcome
         └────────────────┬────────────────┘
-                         │  tool calls only
+                         │  verb calls only
               PlanTools  (thirties_core/plan_tools.py)
                          │
         Deterministic core: astronomy, models, scheduler, state DB,
@@ -134,11 +134,11 @@ The on-device SLM (Gemma 4-E4B) is *extremely* weak. A smaller copy of the front
 | **Primary Mission** | Stands in so the app can be used and tested today, and shows in real use which tools the product needs. Never the goal. | The product: a private assistant running locally on the user's own hardware (a 4B SLM). Not ready yet: it can be chosen, never the default. |
 | **Model Backend** | **Gemini 3.8 Flash** (via Antigravity `agy` CLI bridge or direct API). | **Gemma 4B / 2B** (via LiteRT-LM Vulkan/GPU). |
 | **Context Window** | **1M+ tokens**: Ingests complete task hierarchies and notes without artificial truncation. | **2K–4K tokens**: Highly constrained budget requiring strict token conservation. |
-| **Backlog Strategy** | Full ingestion with taxonomy and checklist extraction. | Need to research and test various strategies, given token/context constraints of SLM. Python pre-scores; the model sees a handful of candidates. |
+| **Backlog Strategy** | Full ingestion with taxonomy and checklist extraction. | READ lens selects candidates; LENSES score and filter; model sees only what fits the budget. No Python pre-scoring of candidates. |
 | **Model's Job** | Reads the whole situation, converses, calls tools. | Makes one tiny, schema-constrained decision per call; Python handles selection, time resolution, conflicts and as much of the reply as possible. |
 | **Validation Engine**| Real daily usage, multi-turn stress dialogues, cross-device sync. | Autonomous combinatorial matrix (`run_eval_harness.py`) and stepping judge (`interactive_eval.py`), with the Frontier Brain's result on the same scenario as a reference answer. This is the real driving force of getting the SLM running correctly; for both brains, we are leveraging MASSIVE generative intelligence; for the stand-in, we do it "because we need *something* that works *now*," and for the SLM we do it to step in where a human normally would and provide mountains of qualitative data to hone the exact workings of our SLM and the division of labor across the model and hyper efficient/effective, well curated, and smartly selected deterministic helper tools. |
 
-**Status (2026-11-12):** only debug mode (the Frontier Brain on Gemini) is usable; the app's own assistant isn't ready. The first design for the on-device brain, a scaffolded pipeline, is parked after failing its studies; it stays in the code behind the developer switch (`docs/SLM_BRAIN.md`). The on-device goal stays: the next study asks how its brain layer should be built.
+**Status (2026-12-04, Design C):** the on-device brain is the lenses pipeline (`brains/slm/pipeline.py`, `lenses.py`). Design A (the scaffolded parser pipeline) lives only in the bench at tag `pre-assistant-decides`; it is not in the app. All judgement work is prompt, context, lens, and memory work — no Python pre-scoring, no regex shortcuts, no Python-decided placements. The lenses pipeline must pass the bench gate (C ≥ A on mechanical pass, correction-repeat, and graded picks at p95 ≤ 8 s) before it replaces the Frontier Brain as the default.
 
 **Gemini first (2026-11-15, overrides the order of work above):** the app is built to work the way the user wants on the Frontier Brain (Gemini) first, and the on-device brain catches up afterwards. The on-device brain is not abandoned, but it no longer holds anything up:
 - Features, fixes and releases are judged on Gemini only. No feature waits for an on-device version, and no release check runs the on-device brain.
@@ -213,7 +213,7 @@ Thirties/
 │   ├── backlog.py                     # One loader for every task source (Joplin, media wishlists)
 │   ├── brains/                        # Model-specific layer: prompts & turn logic
 │   │   ├── frontier.py                # FrontierBrain: single rich prompt for Gemini
-│   │   └── slm/                       # SlmBrain: Gemma parses, Python plans (parked behind a developer switch)
+│   │   └── slm/                       # SlmBrain: Design C lenses pipeline (pipeline.py, lenses.py, compact.py, chat_engine.py)
 │   ├── calendar_engine.py             # Calendars via EDS / GNOME Online Accounts; events -> spans
 │   ├── clock.py                       # Clock-time & duration parsing: the model says "4:30 PM", Python does the math
 │   ├── config.py                      # TOML configuration & dataclasses
@@ -225,6 +225,7 @@ Thirties/
 │   ├── legacy.py                      # Converts pre-span (block-kind) saved plans into spans
 │   ├── media_sources.py               # Goodreads / Letterboxd / Serializd wishlists (public, no login)
 │   ├── memory.py                      # Conversations (per day), user profile, memory notes, energy log
+│   ├── moments.py                     # Orchestrates background moments (morning, check-ins, wrap-up): hands each to the assistant
 │   ├── models.py                      # Solar canvas (ThirtyBlock), EventSpan, DayPlan, TaskItem
 │   ├── plan_tools.py                  # PlanTools: the shared clock-time tool API & invariants
 │   ├── runner.py                      # Host-side LiteRT runner (used from the Flatpak sandbox)

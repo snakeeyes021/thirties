@@ -310,13 +310,23 @@ class ConversationManager:
             self._save()
 
     def assistant_turn(self, instruction: str) -> str:
-        """A turn the assistant starts itself (the morning proposal, day_proposal.py): the instruction is for the
-        model only and stays out of the visible history; the reply is stored as the assistant's message."""
+        """A turn the assistant starts itself (morning, proactive moments): the instruction is for the model only
+        and stays out of the visible history; a [quiet] or transport-failure reply is hidden and returns ''."""
+        from thirties_core.inference import TRANSPORT_FAILURE_PREFIXES
         with self.turn_lock:
             reply = self.brain.respond(instruction)
             for m in self.brain.messages:
                 if m.get("role") == "user" and m.get("content") == instruction:
                     m["hidden"] = True
+            text = reply.strip() if isinstance(reply, str) else ""
+            if text == "[quiet]" or text.startswith(TRANSPORT_FAILURE_PREFIXES):
+                for m in reversed(self.brain.messages):
+                    if m.get("role") == "assistant" and m.get("content") == reply:
+                        m["hidden"] = True
+                        break
+                self._stamp(via="background")
+                self._save()
+                return ""
             self._stamp(via="background")
             self._save()
             return reply
@@ -491,24 +501,26 @@ class ConversationManager:
         return reply
 
     def _morning_in_turn(self) -> bool:
-        """The user's first message of the day (the morning not done yet): build the day now and tell the model
-        to make its reply the morning's one message. True when that's this turn's job."""
+        """The user's first message of the day (the morning not done yet): set up the day's routines/anchors and
+        hand the read-only morning facts to the model so it plans the day while answering."""
         from thirties_core import morning
         db = self.scheduler.state_db if self.scheduler is not None else None
-        self._morning_facts = ""
         if db is None or not self.tools.is_current(self.day_plan) or morning.is_done(db, self.day_plan.target_date):
             return False
         try:
-            level = getattr(self.scheduler.config.assistant, "message_level", "medium")
-            facts, brief = morning.prepare(self, level)
+            setup_summary = ""
+            if self.tools.assistant is not None:
+                self.tools.assistant.start_the_day()
+                setup_summary = self.tools.assistant.routines.set_up_day(self.day_plan) or ""
+            facts = morning.gather(self, setup_summary)
         except Exception as e:  # the background tries again later
-            logger.warning("Preparing the morning failed: %s", e)
+            logger.warning("Gathering morning facts failed: %s", e)
             return False
-        if self.brain_name != "frontier":  # the pipeline: the day is built now, and its facts go after the reply
-            self._morning_facts = facts
-            return True
-        self.brain.messages.append({"role": "user", "content": morning.in_turn_instruction(facts, brief),
-                                    "hidden": True})
+        note = "[System check, not from the user] The day hasn't been planned yet."
+        if facts:
+            note = f"{note}\n{facts}"
+        note = f"{note}\nPlan it as you judge while answering."
+        self.brain.messages.append({"role": "user", "content": note, "hidden": True})
         return True
 
     def _run_turn(self, batch: List[Incoming], via: str, attempts: int = 0) -> tuple:
@@ -567,9 +579,6 @@ class ConversationManager:
                 return self._run_turn(batch, via, attempts)
             # --- end usage limit ---
             return self._lost(batch, before, changes_before, e, via, attempts), False
-        if morning_now and getattr(self, "_morning_facts", "") and isinstance(reply, str) \
-                and not reply.startswith(("Error contacting model", "Sorry, I couldn't reach")):
-            reply = f"{reply}\n\n{self._morning_facts}"  # the pipeline's morning: what the day holds, from Python
         if morning_now:  # it went out with this reply: the background doesn't send a second one
             from thirties_core import morning
             morning.mark_done(self.scheduler.state_db, self.day_plan.target_date,

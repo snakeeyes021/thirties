@@ -72,14 +72,14 @@ class StillGoingMovesNothing(Case):
         self.assertEqual((sketching.status, sketching.time_source), (SpanStatus.PLANNED, "running"))
 
     def test_the_background_check_moves_nothing_either(self):
-        from thirties_core.planning_tick import tick
+        from thirties_core.in_progress import tick
         t = morning()
         before = plan_of(t)
         set_debug_time(at("11:50"))
         t.execute("still_doing", {"event": "Sketching"})
         for clock in ("12:10", "12:40", "13:10"):
             set_debug_time(at(clock))
-            self.assertEqual(tick(t, at(clock)), [])
+            self.assertEqual(tick(t, t.day_plan, at(clock)), [])
             self.assertEqual(plan_of(t), before, clock)
 
     def test_doing_it_now_before_its_time_moves_nothing(self):

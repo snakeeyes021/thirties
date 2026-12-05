@@ -189,28 +189,6 @@ class TestTheMorningListIsPythons(AwayCase):
         self.m.tools.execute("set_away", {"start": "today", "end": "Sunday", "place": "the glaze fair in Elmbrook"})
         self.m.tools.execute("pause_while_away", {"names": ["Kiln room"]})
 
-    def test_a_copied_listing_with_a_paused_step_is_replaced_by_pythons_once(self):
-        from tests.fixtures import mark_up
-        self.engine.responses = [
-            {"role": "assistant", "content": "", "tool_calls": [
-                {"name": "place", "arguments": {"title": "Call the bank", "start": "16:30", "minutes": 30, "overlap": "leave"}}]},
-            {"role": "assistant", "content": "☀️ Good morning! You're away at the glaze fair until Sunday.\n"
-                                             "9:00 AM Check the kiln, Wedge clay\n10:30 AM Tea break\n"
-                                             "4:30 PM Call the bank\nClay orders first, so the bank waits for the afternoon."}]
-        mark_up(self.sched.state_db, at("07:45"))  # the first message of the day
-        self.svc.rollover(at("08:00"))
-        self.assertEqual([k for k, _ in self.sent], ["rollover"])
-        text = self.sent[0][1]
-        self.assertTrue(text.startswith("☀️ Good morning! You're away at the glaze fair until Sunday."), text)
-        self.assertIn("Clay orders first, so the bank waits for the afternoon.", text)  # the model's own sentences stay
-        self.assertIn("4:30 PM Call the bank", text)
-        from thirties_core.day_lists import planned_ahead_text
-        view = planned_ahead_text(self.m.tools.assistant)
-        self.assertNotIn("Check the kiln", view)
-        self.assertRegex(view, r"\n1[01]:[03]0 AM Tea break")  # paused routines stay out of the plan
-        self.assertEqual(text.count("You're away"), 1)  # the trip said once
-
-
 class TestAPausedStep(AwayCase):
     """One step of a routine part paused for the time away: the part goes on and is listed without it everywhere,
     and the first day back it's whole again."""

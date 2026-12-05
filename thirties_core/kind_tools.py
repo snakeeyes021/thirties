@@ -172,31 +172,17 @@ class KindTools:
 
     def settle_moot(self, plan=None, now: Optional[datetime] = None,
                     ctx: Optional[Dict[str, Any]] = None) -> List[EventSpan]:
-        """Store what has gone moot with nothing said as "unknown" (not skipped, not put off), on one plan or on
-        yesterday's and today's. The background service runs this every tick; the morning before offering."""
-        from thirties_core import kinds
-        now = now or self.pt._now()
-        if plan is None:
-            today = self._today()
-            plans = [self._plan_peek(today - timedelta(days=1)), self._plan_peek(today)]
-        else:
-            plans = [plan]
-        changed: List[EventSpan] = []
-        if self.pt.is_current(self.pt.day_plan):  # what was asked to finish by itself, finishes
-            try:
-                from thirties_core.planning_tick import tick
-                tick(self.pt, now)
-            except Exception as e:
-                logger.warning("The planning check failed: %s", e)
-        for p in plans:
-            if not any(kinds.trackable(s) and s.status == SpanStatus.PLANNED and s.end_dt <= now for s in p.spans):
-                continue
-            ctx = ctx or self._kind_context()
-            changed += kinds.settle_moot(p.spans, now, p.day_end, lambda s: self.kind_of(s, ctx), self.pt._is_fixed,
-                                         self.pt._persist, self._relies)
-        if changed:
-            logger.info("Gone moot, stored as unknown: %s.", ", ".join(s.title for s in changed))
-        return changed
+        """Runs auto_done (Python-only: items the user asked to finish by themselves). No kinds.settle_moot or
+        planning_tick — those are model decisions. Returns empty list (callers that read it get nothing)."""
+        try:
+            from thirties_core import in_progress
+            pt = self.pt
+            used_plan = plan or pt.day_plan
+            if used_plan is not None and pt.assistant is not None:
+                in_progress.tick(pt, used_plan, now)
+        except Exception:
+            pass
+        return []
 
     def lasting_facts(self, title: str):
         """What holds every day for an item by name (item_facts.Lasting; empty if nothing is known)."""

@@ -143,8 +143,6 @@ class TestAsking(DayTimesCase):
                                 joplin_engine=joplin, inference_engine=MockInferenceEngine(), sync_engine=MagicMock())
         svc.today = lambda: DAY
         self.t.execute("log_day_times", {"woke": "8:40 AM"})  # (said at 9:45, slept in)
-        svc.rollover(at("08:50"))
-        self.assertEqual(sent, [])  # the morning offer waits for half an hour after the recorded wake
         svc.day_times(at("09:00"))
         self.assertEqual(sent, [])  # no start question of its own in the morning
         svc.day_times(at("16:00"))

@@ -179,17 +179,6 @@ class TestGoingMoot(KindsTestCase):
         self.assertEqual(assistant_tools._wording.cache_info().misses, words)
         self.assertEqual(titles._split_title.cache_info().misses, lines)
 
-    def test_lunch_is_moot_once_dinner_begins_and_is_stored_as_unknown(self):
-        lunch = self.add("Lunch", "12:00 PM")
-        self.add("Dinner", "6:00 PM", "1 hour")
-        self.assertFalse(self.t.assistant.is_moot(lunch, at("17:59")))
-        self.assertTrue(self.t.assistant.is_moot(lunch, at("18:00")))
-        changed = self.t.assistant.settle_moot(now=at("18:05"))
-        self.assertEqual([s.title for s in changed], ["Lunch"])
-        stored = next(s for s in self.sched.build_day_plan(DAY)[0].spans if s.id == lunch.id)
-        self.assertEqual(stored.status, SpanStatus.UNKNOWN)
-        self.assertNotIn("Lunch", self.t.execute("review_day", {}))  # never asked about again
-
     def test_a_moot_item_can_still_be_reported(self):
         lunch = self.add("Lunch", "12:00 PM")
         self.add("Dinner", "6:00 PM", "1 hour")
@@ -201,21 +190,6 @@ class TestGoingMoot(KindsTestCase):
         self.assertIn("Marked Lunch done", out)
         self.assertTrue(self.t.execute("log_outcome", {"event": lunch.id, "status": "unknown"}).startswith("NOT_DONE"))
 
-    def test_the_background_service_settles_moot_items_before_asking(self):
-        set_debug_time(at("09:00"))
-        self.sched.config.assistant.message_level = "medium"
-        joplin = MagicMock()
-        joplin.fetch_tasks.return_value, joplin.fetch_active_notes.return_value = [], []
-        sent = []
-        svc = BackgroundService(self.sched.config, lambda t, b, k: sent.append(b), scheduler=self.sched,
-                                joplin_engine=joplin, inference_engine=MockInferenceEngine(), sync_engine=MagicMock())
-        svc.today = lambda: DAY
-        self.sched.state_db.upsert_span(EventSpan("l", "Lunch", at("12:00"), at("12:30"), SpanCategory.ACTIVITY))
-        self.sched.state_db.upsert_span(EventSpan("d", "Dinner", at("18:00"), at("19:00"), SpanCategory.ACTIVITY))
-        set_debug_time(at("22:20"))
-        svc.moot(at("22:20"))
-        svc.wrap_up(at("22:20"))
-        self.assertEqual(sent, ["🌙 Before bed: did Dinner happen? Just say which (or none)."])  # not lunch (10-23)
 
 
 class TestTheMorningRollover(KindsTestCase):
@@ -233,10 +207,6 @@ class TestTheMorningRollover(KindsTestCase):
         self.t.execute("log_outcome", {"event": done.id, "status": "done", "day": Y})
         titles = [p["title"] for p in self.t.assistant.rollover_plan()]
         self.assertEqual(titles, ["Clean the garage shelves"])
-        yesterday = self.sched.build_day_plan(DAY - timedelta(days=1))[0]
-        unknown = sorted(s.title for s in yesterday.spans if s.status == SpanStatus.UNKNOWN)
-        self.assertEqual(unknown, ["Breakfast", "Dentist appointment", "Feed the fish", "Fish food", "Garden app dev",
-                                   "Journal"])  # moot, stored as unknown: not skipped, not put off
 
     def test_it_keeps_its_time_when_that_is_free(self):
         self.add("Clean the garage shelves", "9:00 PM", day=Y)

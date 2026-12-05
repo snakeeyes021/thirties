@@ -21,6 +21,19 @@ from typing import Iterable, Set
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Classic enforcement modules deleted in Stage C (Step 8). Their absence is a correctness invariant.
+DELETED_MODULES = [
+    "thirties_core/claim_parts.py",
+    "thirties_core/holding_lines.py",
+    "thirties_core/landed_moves.py",
+    "thirties_core/repeat_lines.py",
+    "thirties_core/role_times.py",
+    "thirties_core/time_claims.py",
+    "thirties_core/true_claims.py",
+    "thirties_core/why_notes.py",
+    "thirties_core/work_end_answer.py",
+]
+
 # Folders the run may leave behind or that other tools write while it runs (bytecode, build trees, editor saves).
 SKIP_DIRS = {".git", "__pycache__", ".flatpak-builder", "_flatpak_build", "_build", "build", ".venv", "venv",
              ".mypy_cache", ".ruff_cache", ".pytest_cache"}

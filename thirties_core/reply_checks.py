@@ -336,9 +336,9 @@ def promise_checks(promised: List[str], brain: Any = None, turn_start: int = 0) 
 
 def promise_tools() -> str:
     """The recording calls this build has, for the rewrite's instruction."""
-    from thirties_core.plan_tools import TOOL_SPECS
-    have = {spec["name"] for spec in TOOL_SPECS}
-    named = [t for t in ("settings", "mute_checkins", "remember") if t in have]
+    from thirties_core.verbs.specs import VERB_SPECS
+    have = {spec["name"] for spec in VERB_SPECS}
+    named = [t for t in ("settings", "memory") if t in have]
     return ", ".join(named) or "the tool that records it"
 
 

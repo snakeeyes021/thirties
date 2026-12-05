@@ -71,31 +71,10 @@ class TestBuiltLate(ClosingCase):
         set_debug_time(at(up))
         return self.t.assistant.routines.set_up_current()
 
-    def test_the_later_part_comes_next(self):
-        summary = self.set_up_late()
-        self.in_part(EARLIER, "21:30")
-        self.in_part(LATER, "22:00")
-        self.assertNotIn("10:30 PM", summary)  # never sent to its fallback by itself
-
-    def test_in_order_when_neither_had_a_fallback(self):
-        self.set_up_late(fallback="")
-        self.assertLess(self.start("Sweep the bench"), self.start("Check the glue pots"))
-        self.assertEqual(self.start("Check the glue pots"), at("22:00"))
-
     def test_the_fallback_is_shown_to_the_model_with_todays_time(self):
         self.set_up_late()
         section = self.t.assistant.routines.prompt_section()
         self.assertIn(": at 10:30 PM if it's late, 10:30 PM today)", section)
-
-    def test_a_fixed_event_right_after_puts_it_in_the_next_free_thirty(self):
-        from thirties_core.models import EventSpan, SpanCategory
-        meeting = EventSpan("cal_farrier", "Farrier visit", at("21:30"), at("22:10"), SpanCategory.CALENDAR,
-                            source="calendar")
-        meeting.is_firm = True
-        self.t.day_plan.spans.append(meeting)
-        self.set_up_late(up="20:50")
-        self.assertEqual(self.start("Check the glue pots"), at("22:30"))  # the first free thirty after the visit
-
 
 class PlacedCase(ClosingCase):
     """The closing routine on the plan: its first part at 8:10 PM, the later part at 11:20 AM, and an errand."""

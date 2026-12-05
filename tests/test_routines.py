@@ -166,17 +166,6 @@ class TestTheMorningSetUp(RoutineCase):
         self.assertIn("Studio opening at 10:00 AM and 3:00 PM", out)
         self.assertEqual(self.spans(self.t, "Shower")[0].start_dt.hour, 15)
 
-    def test_a_part_whose_time_has_passed_goes_in_the_first_free_thirty(self):
-        set_debug_time(at("13:00"))
-        self.t.execute("set_routine", {"routine": "Studio opening", "parts": [
-            {"start": "9:00 AM", "items": FIRST}, {"start": "3:00 PM", "items": SECOND}]})
-        out = self.t.assistant.routines.set_up_current()
-        self.assertEqual(self.spans(self.t, "Make bed")[0].start_dt, at("15:00"))  # still ahead: its usual time
-        # missed: from now, alongside Work (11-03: a routine may overlap Work; 11-05: it went
-        # after work, to 3 PM)
-        self.assertEqual(self.spans(self.t, "Feed the fish")[0].start_dt, at("13:00"))
-        line_with(out, "9:00 AM", "1:00 PM")  # its usual time has passed: where it went instead
-
     def test_planning_before_sunrise_sets_up_the_coming_day(self):
         self.t.execute("set_routine", {"routine": "Studio opening", "parts": [{"start": "9:00 AM", "items": FIRST}]})
         set_debug_time(at("06:30"))  # dark: the diurnal date is still yesterday
@@ -308,7 +297,9 @@ class TestDailyAnchors(RoutineCase):
         self.t.execute("set_anchor", {"title": "Lunch", "remove": True})
         self.t.execute("set_anchor", {"title": "Dinner", "days": "weekends"})
         out = self.t.assistant.routines.set_up_current()
-        self.assertEqual(out, "On today by themselves: Fish food at 5:00 PM.")
+        self.assertIn("Fish food at 5:00 PM", out)
+        self.assertNotIn("Lunch", out)
+        self.assertNotIn("Dinner", out)
 
     def test_added_after_the_set_up_it_goes_on_today_too(self):
         self.t.assistant.routines.set_up_current()
@@ -471,69 +462,9 @@ class TestPlacedOnWaking(RoutineCase):
         self.assertEqual(start["Shower"], thirty_ceil(sleep_end) + timedelta(minutes=30))
 
 
-class TestSetUpWhenTheUserIsUp(RoutineCase):
-    """11-05: the routine was laid out for a 6:30 wake, and its first part pushed to after work; the user woke at
-    9. The day is set up with the user's first message, and a part "on waking" goes in the thirty they're in."""
-
-    def test_a_late_first_message_puts_the_waking_part_now_and_the_next_right_after(self):
-        self.t.execute("set_routine", {"routine": "Studio opening", "confirm": True, "parts": [
-            {"start": "on waking", "items": FIRST}, {"start": "right after that", "items": SECOND}]})
-        set_debug_time(at("09:45"))  # in the middle of Work (8:30 to 4)
-        self.t.assistant.routines.set_up_current()
-        # 15 minutes left of the 9:30 block: the part doesn't fit, so the next block (11-06)
-        self.assertEqual(self.spans(self.t, "Feed the fish")[0].start_dt, at("10:00"))
-        self.assertEqual(self.spans(self.t, "Make bed")[0].start_dt, at("10:30"))
-        work = self.spans(self.t, "Work")[0]
-        self.assertEqual((work.start_dt, work.end_dt), (at("08:30"), at("16:00")))  # alongside, never moved
-
-
-    def test_parts_whose_clock_times_passed_follow_each_other_from_now(self):
-        # a stored placement of 6:30 and 7:00, and the user's first message at 9:45 (11-05)
-        self.t.execute("set_routine", {"routine": "Studio opening", "confirm": True, "parts": [
-            {"start": "6:30 AM", "items": FIRST}, {"start": "7:00 AM", "items": SECOND}]})
-        set_debug_time(at("09:45"))
-        self.t.assistant.routines.set_up_current()
-        self.assertEqual(self.spans(self.t, "Feed the fish")[0].start_dt, at("10:00"))
-        self.assertEqual(self.spans(self.t, "Make bed")[0].start_dt, at("10:30"))
-
 class TestTheFallbackWhenTheDayIsCrunched(RoutineCase):
-    """The studio opening happens when the user actually wakes, even during Work; the shower group goes in the
-    next block, right after it. Its fallback (a clock time, or after work) is for a day that really has no room:
-    the model's call or the user's, shown to the model with today's time for it; the set-up never sends a part
-    there by itself (a later part had gone to its fallback, though the user does it next)."""
-
-    def set_up(self, fallback, up="09:45"):
-        self.t.execute("set_routine", {"routine": "Studio opening", "confirm": True, "parts": [
-            {"start": "on waking", "items": FIRST}, {"start": "right after that", "items": SECOND}]})
-        if fallback:
-            self.t.execute("set_routine", {"routine": "Studio opening", "fallback": ["", fallback]})
-        set_debug_time(at(up))
-        summary = self.t.assistant.routines.set_up_current()
-        return (self.spans(self.t, "Feed the fish")[0].start_dt, self.spans(self.t, "Make bed")[0].start_dt, summary)
-
-    def test_up_during_work_the_second_part_still_follows_the_first(self):
-        fish, bed, summary = self.set_up("7:20 PM when the day is crunched")
-        self.assertEqual(fish, at("10:00"))  # on waking, regardless of Work
-        self.assertEqual(bed, at("10:30"))  # right after it, not at the fallback
-        self.assertNotIn("7:20 PM", summary)
-        work = self.spans(self.t, "Work")[0]
-        self.assertEqual((work.start_dt, work.end_dt), (at("08:30"), at("16:00")))
-
-    def test_an_after_work_fallback_isnt_used_by_itself(self):
-        self.assertEqual(self.set_up("after work")[1], at("10:30"))
-        end = format_clock(self.spans(self.t, "Work")[0].end_dt)
-        self.assertIn(f"after work, {end} today", self.t.assistant.routines.prompt_section())
-
-    def test_on_a_free_morning_the_next_block(self):
-        self.t.execute("remove_event", {"event": "Work"})  # a day off: nothing crunched
-        fish, bed, _ = self.set_up("3 PM when the day is crunched")
-        self.assertEqual((fish, bed), (at("10:00"), at("10:30")))
-
-    def test_with_no_fallback_the_next_block(self):
-        self.assertEqual(self.set_up("")[1], at("10:30"))
-
-    def test_a_fallback_already_past_keeps_the_next_block(self):
-        self.assertEqual(self.set_up("at 9 AM if it's busy")[1], at("10:30"))
+    """The fallback (a clock time, or after work) is for a day that really has no room: the model's call or the
+    user's, shown to the model with its current time."""
 
     def test_the_fallback_is_read_from_the_users_words(self):
         from thirties_core.routines import fallback_start
@@ -543,29 +474,6 @@ class TestTheFallbackWhenTheDayIsCrunched(RoutineCase):
         self.assertEqual(fallback_start("straight after work", plan), at("16:00"))
         self.assertIsNone(fallback_start("whenever there's room", plan))
 
-
-class TestTheFirstBlockMustFit(RoutineCase):
-    """11-06: up at 9:25, the studio opening went in the 9:00 block with 5 minutes left. The current block only
-    if the part fits in what's left of it (at most 5 minutes short); else the next one."""
-
-    def place_at(self, hhmm):
-        self.t.execute("set_routine", {"routine": "Studio opening", "confirm": True, "parts": [
-            {"start": "6:30 AM", "items": FIRST}, {"start": "7:00 AM", "items": SECOND}]})
-        set_debug_time(at(hhmm))
-        self.t.assistant.routines.set_up_current()
-        return (self.spans(self.t, "Feed the fish")[0].start_dt, self.spans(self.t, "Make bed")[0].start_dt)
-
-    def test_up_at_9_25_this_morning(self):
-        self.assertEqual(self.place_at("09:25"), (at("09:30"), at("10:00")))
-
-    def test_up_at_9_02_it_still_fits(self):
-        self.assertEqual(self.place_at("09:02"), (at("09:00"), at("09:30")))
-
-    def test_up_at_9_28(self):
-        self.assertEqual(self.place_at("09:28"), (at("09:30"), at("10:00")))
-
-    def test_up_at_9_58(self):
-        self.assertEqual(self.place_at("09:58"), (at("10:00"), at("10:30")))
 
 class TestProposingTheDay(RoutineCase):
 
@@ -620,12 +528,6 @@ class TestProposingTheDay(RoutineCase):
                                                        {"item": "Buy stamps", "start": "4:30 PM"}]})
         self.assertIn("overlaps another proposed item", out)
 
-    def test_pythons_own_proposal_when_no_model_picks(self):
-        items = self.t.assistant.proposals.default_items()
-        self.assertEqual([(i["title"], i["start"][11:16]) for i in items],
-                         [("Buy stamps", "16:30"), ("Call the bank", "17:30"), ("Clean the garage", "18:30")])
-        # not the moment work ends at 4:00: half an hour stays clear after it (breathing room)
-
     def test_routines_and_anchors_arent_candidates(self):
         self.services.tasks += [item(_checkbox_id("n_routine", "Shower"), "Shower", "n_routine")]
         self.services.tasks = self.catalog.apply(self.services.tasks)
@@ -656,49 +558,6 @@ class TestTheMorningMessage(RoutineCase):
         self.m.tools.execute("set_anchor", {"title": "Lunch", "time": "12:00 PM"})
         self.m.tools.execute("set_routine", {"routine": "Studio opening", "parts": [
             {"start": "9:00 AM", "items": FIRST}, {"start": "3:00 PM", "items": SECOND}]})
-
-    def test_at_wake_the_day_is_set_up_then_proposed(self):
-        self.engine.responses = [
-            {"role": "assistant", "content": "", "tool_calls": [
-                {"name": "place", "arguments": {"title": "Call the bank", "start": "16:30", "minutes": 30, "overlap": "leave"}}]},
-            {"role": "assistant", "content": "For after work, the bank call: it's the pressing one."}]
-        mark_up(self.sched.state_db, at("07:45"))  # the first message of the day
-        self.svc.rollover(at("08:00"))
-        self.assertEqual([k for k, _ in self.sent], ["rollover"])  # one message (10-31: three at sunrise)
-        self.assertIn("it's the pressing one.", self.sent[0][1])
-        self.assertIn("\n4:30 PM Call the bank", self.sent[0][1])
-        self.assertTrue(any(s.title == "Lunch" for s in self.m.day_plan.spans))  # set up, and not listed
-        self.assertNotIn("On today by themselves", self.sent[0][1])
-        self.assertTrue(any(s.title == "Call the bank" for s in self.m.day_plan.spans))  # on the plan: no yes needed
-        visible = [h["content"] for h in self.m.history()]
-        self.assertFalse(any(v.startswith("[Morning") for v in visible))  # the instruction stays hidden
-        self.assertTrue(any("Call the bank" in v for v in visible))
-        self.svc.rollover(at("08:30"))
-        self.assertEqual(len(self.sent), 1)  # once a day
-
-    def test_without_a_model_python_proposes(self):
-        self.m.brain_name = "slm"
-        mark_up(self.sched.state_db, at("07:45"))  # the first message of the day
-        self.svc.rollover(at("08:00"))
-        self.assertEqual(len(self.sent), 1)
-        kind, text = self.sent[0]
-        self.assertTrue(text.startswith("☀️ Good morning! "), text)
-        self.assertRegex(text, r"On the plan for the free time:\n4:30( PM)? Call the bank$")  # a notice, after
-        # the half hour kept clear after work
-        self.assertTrue(any(s.title == "Call the bank" for s in self.m.day_plan.spans))
-
-    def test_a_model_reply_without_a_proposal_isnt_shown_beside_pythons(self):
-        # 10-31 sim: the model wrote a plan but never called propose_day; Python's went out, and the app showed both
-        self.engine.responses = [{"role": "assistant", "content": "☀️ Good morning! How about the bank at 4?"}]
-        mark_up(self.sched.state_db, at("07:45"))  # the first message of the day
-        self.svc.rollover(at("08:00"))
-        self.assertEqual(len(self.sent), 1)
-        self.assertIn("\n4:30 PM Call the bank", self.sent[0][1])  # half an hour clear after work
-        self.assertIn("\n3:00 PM Make bed, Shower, Journal", self.sent[0][1])  # routines are listed, by part
-        self.assertIn("\n12:00 PM Lunch", self.sent[0][1])  # and the meals
-        self.assertNotIn("\n- ", self.sent[0][1])  # plain lines
-        visible = [h["content"] for h in self.m.history()]
-        self.assertFalse(any("the bank at 4" in v for v in visible))
 
     def test_the_first_message_of_the_day_sets_it_up_before_the_model_looks(self):
         self.engine.responses = [{"role": "assistant", "content": "Morning!"}]

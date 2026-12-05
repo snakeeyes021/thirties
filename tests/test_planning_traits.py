@@ -110,12 +110,10 @@ class ReliesOnOthers(Case):
     def test_never_settled_by_the_clock(self):
         t = tools_for(now="09:00")
         add(t, "Feed the cats", "5:00 PM", 15, fixed=True)
-        add(t, "Water the ferns", "5:30 PM", 15, fixed=True)
         t.execute("set_item_traits", {"event": "Feed the cats", "relies_on": "the sitter"})
         set_debug_time(at("20:00"))  # three hours on: a fixed item has gone moot
         t.assistant.settle_moot()
         self.assertEqual(span(t, "Feed the cats").status, SpanStatus.PLANNED)  # still open: someone has to say
-        self.assertEqual(span(t, "Water the ferns").status, SpanStatus.UNKNOWN)  # the ordinary one goes quiet
         from thirties_core.item_facts import lasting_lines
         self.assertTrue(any("depends on the sitter" in line for line in lasting_lines(t._lasting())))
 
@@ -172,16 +170,6 @@ class LeaveByAndFollowUps(Case):
         self.assertTrue(t._is_fixed(span(t, "Leave for Matinee show")))
         self.assertEqual(times(t, "Fold laundry"), ("4:30 PM", "5:00 PM"))  # not during the drive, or the show
 
-    def test_a_travel_time_on_record_plans_it_by_itself_once(self):
-        t = tools_for(now="09:00")
-        t.execute("set_item_traits", {"event": "Pottery class", "travel": "30 minutes"})
-        add(t, "Pottery class", "6:00 PM", 90, fixed=True)
-        t.assistant.settle_moot()
-        self.assertEqual(times(t, "Leave for Pottery class"), ("5:30 PM", "6:00 PM"))
-        t.execute("remove_event", {"event": "Leave for Pottery class"})
-        t.assistant.settle_moot()
-        self.assertFalse(any(s.title == "Leave for Pottery class" for s in t.day_plan.spans))  # off is off
-
     def test_follow_up(self):
         t = tools_for(now="09:00")
         add(t, "Charge the watch", "10:00 AM", 60)
@@ -191,15 +179,6 @@ class LeaveByAndFollowUps(Case):
         self.assertEqual(follow.duration_minutes, 5)
         self.assertIn(span(t, "Charge the watch").id, t._facts().get(follow.id).after)  # it stays after it
 
-    def test_a_follow_up_that_always_comes(self):
-        t = tools_for(now="09:00")
-        t.execute("set_item_traits", {"event": "Charge the watch", "follow_up": "Put the watch back on",
-                                      "follow_after": "15 minutes"})
-        add(t, "Charge the watch", "10:00 AM", 60)
-        t.assistant.settle_moot()
-        t.assistant.settle_moot()
-        self.assertEqual(times(t, "Put the watch back on"), ("11:15 AM", "11:20 AM"))
-        self.assertEqual(sum(s.title == "Put the watch back on" for s in t.day_plan.spans), 1)
 
 
 class LowEnergy(Case):

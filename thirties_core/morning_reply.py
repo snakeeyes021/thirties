@@ -15,22 +15,8 @@ logger = logging.getLogger(__name__)
 
 
 def with_week(manager: Any, reply: str) -> str:
-    """A new week's plan, made while the day was built (morning.week_line), is part of the morning reply: when the
-    reply doesn't name what went in, its line goes under it. Never a message of its own."""
-    try:
-        from thirties_core import morning
-        db = manager.scheduler.state_db if manager.scheduler is not None else None
-        line, names = morning.week_notice(db, manager.day_plan.target_date)
-        if not line:
-            return reply
-        low = (reply or "").lower()
-        if line.lower() in low or (names and all(n.split(" › ")[-1].strip().lower() in low for n in names)):
-            return reply
-        from thirties_core.messages import join_sections
-        return join_sections((reply or "").rstrip(), line)
-    except Exception as e:  # never costs the user the reply
-        logger.debug("Couldn't add the week's line to the morning: %s", e)
-        return reply
+    """Kept for callers; weekly horizon notes now come from the assistant's own horizon_week moment."""
+    return reply
 
 
 def without_slice(manager: Any, reply: str) -> str:

@@ -88,21 +88,12 @@ The first real day of use (before 2026-10-14) was about 75% usable, on the old c
   - your RSVP decides invites
   - other people's calendars need a decision
 
-### SLM brain (see `docs/SLM_BRAIN.md`)
-**Parked 11-12:** rounds 1–4 of the study comparing the scaffolded pipeline with the one-prompt brain failed their bar (round 4 held the model fixed: Gemini on both); see the study reports in `docs/eval_reports/studies/pipeline_vs_one_prompt/`. Its code remains in the repository, inert: Gemini on the pipeline is offered only behind a developer switch (`[assistant] offer_pipeline`, or `THIRTIES_OFFER_PIPELINE=1`) and isn't maintained; the on-device brain can be chosen (main menu or Preferences → Assistant) but is never the default. The on-device brain is still the goal: what's reconsidered after 0.3.0 is how its brain layer is built (salvage this pipeline or rewrite it), not whether Thirties has one. Until then Thirties runs in debug mode on the Frontier Brain. The shared-core fixes found on the way stay.
+### SLM brain — Design C lenses pipeline (see `docs/SLM_BRAIN.md`)
+**Done 12-04 (Steps 6–8):** Design C replaces the parked parser pipeline with a prompt-only lenses pipeline: READ → LENSES → DECIDE → EMIT → SAY. No regex shortcuts, no Python pre-scoring, no Python-decided placements; every outcome comes from a verb the model chose. Design A (the scaffolded pipeline) is accessible only from the bench at tag `pre-assistant-decides`. The app ships Design C once it passes the bench gate (C ≥ A on mechanical pass, correction-repeat and graded picks, p95 ≤ 8 s on the dGPU). Until then Thirties runs on the Frontier Brain.
 
-- **Gemma parses; Python does the rest.** One parse per message, in a long-lived session that reuses the KV cache: about 12 s for the first message and about 3.5 s after that in the benchmark. The context window is 8k tokens, with a safe budget and a fresh session if a call fails.
-- **Python handles:**
-  - references ("it", "the first X", "the 9 PM one")
-  - loose times ("7", "later this morning", "after work")
-  - relative placement and sliding, swaps, moves to other days
-  - conflict options
-  - a scored backlog with Gemma picking the best few
-  - dialog acts (yes/no/option N)
-  - repairing misfiled fields, retrying actions that depend on later ones
-  - guards against invented changes or unasked sleep/work changes
-  - plain-word errors
-- **A verified voice:** Gemma rewrites short replies; Python keeps every time and title.
+- **Step 6 (done):** morning and background as assistant moments. `moments.py` hands each background moment (morning build, stretch, wrap-up, dropbox) to the assistant; `[quiet]` suppresses the turn without editing the reply. The morning is precomputed 45 min before wake; offline mornings place only routines and anchors as data.
+- **Step 7 (done):** on-device lenses brain (`brains/slm/pipeline.py`, `lenses.py`, `compact.py`, `chat_engine.py`). Five-stage pipeline; each stage is a prompt, not a Python rule.
+- **Step 8 (done):** dead-module deletion, old tool layer cleanup, docs and test hygiene. Nine classic enforcement modules removed; `frontier.py` no longer re-exports `TOOL_SPECS`; `reply_checks` reads `VERB_SPECS`.
 
 ### Clients
 - **Desktop app:**

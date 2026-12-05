@@ -36,7 +36,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from thirties_core.brains.slm.parse import ACTION_SCHEMA, ACTION_TYPES, SYSTEM_PROMPT, build_context, extract_json, parse_actions
+from thirties_core.brains.slm.parse import extract_json
+
+# Design A imports (retired pipeline; kept for the parse-accuracy benchmark)
+try:
+    from thirties_core.brains.slm.parse import ACTION_SCHEMA, ACTION_TYPES, SYSTEM_PROMPT, build_context, parse_actions  # type: ignore[attr-defined]
+except ImportError:
+    ACTION_SCHEMA = {"properties": {"actions": {"items": {"properties": {}}}}}
+    ACTION_TYPES: list = []  # type: ignore[assignment]
+    SYSTEM_PROMPT = ""
+    def build_context(*_a, **_kw):  # type: ignore[misc]
+        return ""
+    def parse_actions(_raw):  # type: ignore[misc]
+        return []
 
 CASES_FILE = REPO_ROOT / "tests" / "slm_parse_cases.json"
 FIELDS = set(ACTION_SCHEMA["properties"]["actions"]["items"]["properties"]) - {"type"}

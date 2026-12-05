@@ -69,7 +69,6 @@ def is_light(candidate: Dict[str, Any]) -> bool:
     return energy.is_light(candidate)
 
 
-from thirties_core.morning import POLICY  # one written rule for proposing (A1)
 from thirties_core.horizons import GUESSED_WHY  # how an option only a guess brought reads
 
 # --- plain reasons: why an option is here, in words a person uses (never the urgency value itself: the model
@@ -90,19 +89,6 @@ def due_why(task: TaskItem, due_in: int) -> str:
 PLAIN_WHY = ("Explain a choice in plain words the user would use themselves (\"it's due tomorrow\", \"you wanted it "
              "done soon\"); never repeat an internal label (\"for now\", \"urgency\", \"horizon\", \"pool\", "
              "\"on track\", \"behind\") or a bare count (\"2 of 7\"): name the items instead of counting them.")
-
-MORNING_INSTRUCTION = (
-    "[Morning, not from the user] The user is up, and the day is being built: its routines and anchors are on the "
-    "plan. Plan the free time: pick a few concrete things from DAY OPTIONS (the options come best first; the "
-    "free-time menu comes whole, in its lists' own order, with what's on record for each item; not the whole "
-    "backlog) and call propose_day with them, with a duration for each item whose length DAY OPTIONS doesn't "
-    "know. "
-    + POLICY + " Your message holds only words of your own; "
-    "the app places the day's list under it by itself, what you put on included, so never list rows; give one line "
-    "on why you chose them. " + PLAIN_WHY + " The week's planned items may get a line too, by name. Ask nothing, "
-    "unless the facts say something doesn't fit today: then that is your one question (the day as it is, what "
-    "doesn't fit, and the options: drop it, move it to a day, or squeeze it in). If there's nothing to put on and "
-    "nothing to say, reply with only: NOTHING")
 
 
 def usual_minutes(assistant: "AssistantTools", task: Optional[TaskItem], title: str) -> int:
@@ -132,7 +118,7 @@ PROPOSAL_TOOL_SPECS: List[Dict[str, Any]] = [
     {
         "name": "propose_day",
         "description": "Plan the free time: a few concrete items (from DAY OPTIONS, or what the user named), each "
-                       "with a start. " + POLICY,
+                       "with a start.",
         "parameters": {"items": "A list of {item, start, duration}: item is a task_id or title, start a clock time "
                                 "in the free time, duration how long it gets: needed when DAY OPTIONS shows no length "
                                 "for the item (otherwise optional: how long it usually takes). A new thing not "
@@ -447,12 +433,12 @@ class DayProposal:
         plan = plan or self.pt.day_plan
         windows = [[a, b] for a, b, _ in self.slots(plan, ahead=ahead)]
         out = []
-        low = low_energy(self.a, plan)  # a low day: fewer, lighter, more room
+        low = low_energy(self.a, plan)
         cands = [c for c in self.candidates(plan) if c["title"].strip().lower() not in (skip or set())
                  and not (ahead and c.get("task") is not None and c["task"].list_role == "today")
-                 and not (c.get("unknown") and c["rank"][0] >= 2)  # Python never puts an unknown on by itself
-                 and not c.get("guessed")  # nor what only a guessed urgency or horizon brought
-                 and not c.get("pieces")]  # nor an item whose open lines are a choice (project_pieces rule 4)
+                 and not (c.get("unknown") and c["rank"][0] >= 2)
+                 and not c.get("guessed")
+                 and not c.get("pieces")]
         if low:
             from thirties_core.energy import is_due
             cands = [c for c in cands if is_light(c) or is_due(c, plan.target_date)]
@@ -462,7 +448,7 @@ class DayProposal:
             need = timedelta(minutes=c["minutes"])
             at = pencilled.get(c["title"].strip().lower())
             home = next((w for w in windows if at is not None and w[0] <= at and at + need <= w[1]), None)
-            if home is not None:  # firmed up at its pencilled time
+            if home is not None:
                 out.append({"title": c["title"], "task_id": c["task"].id if c["task"] is not None else None,
                             "start": at.isoformat(), "minutes": c["minutes"]})
                 windows.remove(home)
@@ -795,129 +781,8 @@ def _resting_out(dp: DayProposal, day: date, cands: List[Dict[str, Any]]) -> Lis
     return out
 
 
-DAY_LIST_PLACED = "The app places the day's list under your message"  # morning_day.place_day_list keys on it
-MORNING_FACTS = (
-    "\nThis is the morning's only message, so it also says, briefly and in your words, what follows (true already). "
-    "If it says what was done with what's left from before, say that as a notice in your words, not a question: "
-    "at most one plain sentence on what waits in Before today (the tab beside Today), never a tally of kept, "
-    "on-the-plan and dropped items. You may change Python's first guess with propose_leftovers (drop what has gone "
-    "moot; move what fits better elsewhere); it takes effect at once, and a drop is applied after today unless the "
-    "user says otherwise. An event (it could only happen at its own time, like a concert or a match with friends) "
-    "simply ends once its time has passed: end, kind \"event\", silently (say nothing about it). Work to finish stays open after its planned slot "
-    "goes by: a time on it was a plan, not a deadline. Neither is kept for tomorrow by itself. Something that "
-    "took place at a set time (a show, an appointment, a planetarium show at 7:30) is an event even when its name reads "
-    "like an action, and never goes in keep; only work the user can still do later is kept, with kind \"task\". "
-    "When unsure, unknown: not marked yet, asked about once. Start with \"☀️ Good "
-    "morning!\". " + DAY_LIST_PLACED + " by itself (each routine part with its steps, the "
-    "meals and other anchors, and what you put on): never write those rows yourself, only your own sentences."
-    "\n---\n{facts}\n---")
-
-
-def morning_proposal(manager, facts: str = "", brief: str = "") -> Tuple[str, bool]:
-    """The morning proposal (_morning_proposal), then the rest of the week pencilled in afresh (week_draft.py)."""
-    out = _morning_proposal(manager, facts, brief)
-    try:
-        from thirties_core.week_draft import refresh
-        refresh(manager.tools)
-    except Exception as e:  # the morning never fails for want of the week's draft
-        logger.warning("Couldn't pencil in the days ahead: %s", e)
-    return out
-
-
-def _morning_proposal(manager, facts: str = "", brief: str = "") -> Tuple[str, bool]:
-    """The morning proposal as a message: (text, already_in_the_conversation). The Frontier brain picks in a turn of
-    its own, and its message also says ``facts`` (what's planned, yesterday's leftovers: one message, 10-31);
-    otherwise (or if that fails) Python proposes the obvious few, and the caller adds the facts. ('', False) when
-    there's nothing to propose."""
-    assistant = manager.tools.assistant
-    if assistant is None:
-        return "", False
-    dp = assistant.proposals
-    plan = manager.day_plan
-    offer = dp.should_offer(plan)
-    if not offer and not brief:
-        return "", False
-    if getattr(manager, "brain_name", "") == "frontier":
-        try:
-            reply = manager.assistant_turn(MORNING_INSTRUCTION + (MORNING_FACTS.format(facts=facts) if facts else "")
-                                           + ("\n" + brief if brief else ""))
-            last_reports = getattr(getattr(manager, "brain", None), "last_reports", [])
-            placed_by_verb = any(r.get("ok") and r.get("undo_id") for r in last_reports)
-            if dp.state(plan.target_date).get("state") in ("offered", "applied") or placed_by_verb or (
-                    brief and reply.strip() and not reply.strip().upper().startswith("NOTHING")):
-                if placed_by_verb:
-                    placed_lines = []
-                    for r in last_reports:
-                        if not (r.get("ok") and r.get("undo_id")):
-                            continue
-                        for c in r.get("changed", []):
-                            if c.get("change") == "added" and c.get("after", {}).get("start"):
-                                try:
-                                    from thirties_core.clock import format_clock
-                                    from datetime import datetime
-                                    start_str = c["after"]["start"]
-                                    dt = datetime.strptime(start_str, "%H:%M").replace(
-                                        year=plan.day_start.year, month=plan.day_start.month, day=plan.day_start.day,
-                                        tzinfo=plan.day_start.tzinfo)
-                                    placed_lines.append(format_clock(dt) + " " + c["title"])
-                                except Exception:
-                                    pass
-                    if placed_lines and reply.strip():
-                        suffix = "\n" + "\n".join(placed_lines)
-                        reply = reply.rstrip() + suffix
-                        brain = getattr(manager, "brain", None)
-                        if brain is not None:
-                            msgs = getattr(brain, "messages", [])
-                            final = next((m for m in reversed(msgs) if m.get("role") == "assistant"
-                                         and not m.get("hidden") and str(m.get("content", "")).strip()), None)
-                            if final is not None and str(final.get("content", "")).strip():
-                                final["content"] = str(final["content"]).rstrip() + suffix
-                return reply, True
-            if reply.strip().upper().startswith("NOTHING"):
-                dp.db.set_sync_meta(dp._key(plan.target_date), json.dumps({"state": "nothing"}))
-                return "", True
-            _hide(manager, reply)  # no proposal behind it: Python's goes out instead, so the chat shows one
-        except Exception as e:
-            logger.warning("The morning proposal turn failed: %s", e)
-    items = dp.default_items(plan) if offer else []
-    if not items:
-        return "", False
-    saved, manager.tools.day_plan = manager.tools.day_plan, plan
-    try:
-        dp._store(items)
-        listed = "\n".join(dp._lines(items))
-        dp.apply_day_proposal()  # it IS the plan (11-06): on the plan at once
-    finally:
-        manager.tools.day_plan = saved
-    week = week_line(manager.tools)
-    return ((week + "\n" if week else "") + FREE_TIME_HEADING + "\n" + listed), False  # a notice, not a question
-
-
+DAY_LIST_PLACED = "The app places the day's list under your message"  # kept for callers
 FREE_TIME_HEADING = "On the plan for the free time:"  # copy-madlibs T3-026
 
 
-def _hide(manager, reply: str) -> None:
-    """Take the model's morning reply out of the visible chat (the model keeps it as context)."""
-    for m in manager.messages:
-        if m.get("role") == "assistant" and str(m.get("content") or "").strip() == reply.strip():
-            m["hidden"] = True
-    manager._save()
-
-
-def week_line(pt) -> str:
-    """How this week's plan stands, in a line for the morning ("This week: on track, 2 of 5 done, 4 days left."),
-    or '' when the week has no plan (on_track.py)."""
-    if getattr(pt, "scheduler", None) is None:
-        return ""
-    try:
-        from thirties_core.horizons import HorizonPlanner, period_of
-        from thirties_core.on_track import track_line
-        planner = HorizonPlanner(pt)
-        return track_line(planner, period_of("week", planner.today(), planner.week_start), "this week")
-    except Exception as e:  # the morning never fails for want of it
-        logger.warning("This week's progress couldn't be read: %s", e)
-        return ""
-
-
-__all__ = ["DayProposal", "PROPOSAL_TOOL_SPECS", "PROPOSAL_READ_ONLY", "morning_proposal", "usual_minutes",
-           "MORNING_INSTRUCTION", "week_line"]
+__all__ = ["DayProposal", "PROPOSAL_TOOL_SPECS", "PROPOSAL_READ_ONLY", "usual_minutes"]

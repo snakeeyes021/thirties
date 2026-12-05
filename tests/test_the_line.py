@@ -108,5 +108,44 @@ class TestTouchedSetDiscipline(Case):
         self.assertEqual(before, after)
 
 
+class TestTickNoVerbs(unittest.TestCase):
+    """tick() with a brain that calls no verbs must not change the day plan (except app-origin routine/anchor
+    placements and auto_done completions, which are always code-driven)."""
+
+    def test_tick_leaves_plan_unchanged_when_brain_calls_no_verbs(self):
+        from unittest.mock import MagicMock, patch
+        from tests.fixtures import at, make_scheduler, DAY
+        from thirties_core.astronomy import set_debug_time
+        from thirties_core.background import BackgroundService
+        from thirties_core.inference import MockInferenceEngine
+        from thirties_core.models import SpanStatus
+
+        set_debug_time(at("10:00"))
+        self.addCleanup(set_debug_time, None)
+        sched = make_scheduler()
+        joplin = MagicMock()
+        joplin.fetch_tasks.return_value, joplin.fetch_active_notes.return_value = [], []
+        engine = MockInferenceEngine()
+        sent = []
+        svc = BackgroundService(sched.config, lambda t, b, k: sent.append((k, b)), scheduler=sched,
+                                joplin_engine=joplin, inference_engine=engine, sync_engine=MagicMock())
+        svc.today = lambda: DAY
+
+        before = {s.id: (s.title, s.start_dt, s.status) for s in svc.manager().day_plan.spans}
+        with patch("thirties_core.verbs.run") as verbs_spy:
+            svc.tick(at("10:00"))
+            self.assertEqual(verbs_spy.call_count, 0, f"tick() called verbs.run {verbs_spy.call_count} time(s)")
+        after_plan = svc.manager().day_plan.spans
+        for s in after_plan:
+            if s.id in before:
+                orig_title, orig_start, orig_status = before[s.id]
+                self.assertEqual(s.title, orig_title)
+                if getattr(s, "origin", None) != "app":
+                    self.assertEqual(s.start_dt, orig_start,
+                                     f"tick() moved {s.title!r} without a verb call")
+                    self.assertIn(s.status, (orig_status, SpanStatus.DONE),
+                                  f"tick() changed status of {s.title!r} without a verb call")
+
+
 if __name__ == "__main__":
     unittest.main()

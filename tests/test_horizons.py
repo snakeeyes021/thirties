@@ -378,130 +378,6 @@ class TestBubblingDown(PlannerCase):
         self.assertNotIn("Mon Oct 12", text)  # past days aren't room
 
 
-class TestPullingForward(PlannerCase):
-    """The longer plans keep adjusting: when there's room, work is pulled forward, and a review runs whenever
-    something that matters changes, and lightly each week or month."""
-
-    def month_titles(self):
-        return sorted(r["title"] for r in self.hp.plan_items(parse_period("this month", DAY)))
-
-    def test_the_years_work_comes_into_this_month_when_there_is_room(self):
-        self.hp.pin(self.tasks[5], parse_period("this year", DAY))  # Paint the hall, some time this year
-        pulled = self.hp.adjust("month")
-        self.assertIn("Paint the hall", pulled)
-        self.assertIn("Paint the hall", self.month_titles())
-        said = self.hp.pulled_text()
-        self.assertTrue(said.startswith("Pulled forward into this month (October), where there was room: "), said)
-        self.assertIn("Paint the hall", said)
-
-    def test_a_full_plan_takes_nothing_more(self):
-        from thirties_core.horizons import ROOM
-        extra = [item(f"x{i}", f"Errand number {i}") for i in range(ROOM["month"])]
-        self.tasks += extra
-        self.build()
-        for t in extra:
-            self.hp.pin(t, parse_period("this month", DAY))
-        self.assertEqual(self.hp.adjust("month"), [])
-
-    def test_this_quarter_takes_the_years_work_meant_for_later(self):
-        q4 = parse_period("Q4", DAY)
-        self.hp.pin(self.tasks[2], parse_period("this year", DAY))  # Clean the gutters: the year, no quarter yet
-        self.assertIn("Clean the gutters", self.hp.adjust("quarter"))
-        self.assertIn("gutter", [r["item_id"] for r in self.hp.plan_items(q4)])
-
-    def test_an_item_with_a_budget_is_left_to_the_trickle_down(self):
-        self.hp.pin(self.tasks[5], parse_period("this year", DAY), sessions=6, minutes=60)
-        self.assertNotIn("Paint the hall", self.hp.adjust("month"))
-
-    def test_not_before_the_periods_own_planning_session(self):
-        set_debug_time(at("10:00", 18))  # Monday, Nov 2: the month's session hasn't been offered yet
-        self.build(DAY + timedelta(days=18))
-        self.hp.pin(self.tasks[5], parse_period("this year", DAY + timedelta(days=18)))
-        self.assertEqual(self.hp.adjust("month"), [])
-
-    def test_a_review_runs_when_something_changes_and_otherwise_lightly(self):
-        from unittest.mock import patch
-        calls = []
-        with patch.object(HorizonPlanner, "adjust", lambda hp, level: calls.append(level) or []):
-            self.hp.review()
-            self.assertEqual(calls, ["month", "quarter", "year", "years"])  # never reviewed yet
-            calls.clear()
-            self.hp.review()
-            self.assertEqual(calls, [])  # nothing changed, reviewed today
-            self.sched.state_db.record_task_completed("door", DAY)  # something finished: room may have opened
-            self.hp.review()
-            self.assertEqual(calls, ["month", "quarter", "year", "years"])
-            calls.clear()
-            set_debug_time(at("10:00", 7))  # a week later, nothing new: the month and quarter's light review
-            self.build(DAY + timedelta(days=7))
-            with patch.object(HorizonPlanner, "fingerprint", lambda hp: self.sched.state_db.get_sync_meta(
-                    "horizon_fingerprint")):
-                self.hp.review()
-        self.assertEqual(calls, ["month", "quarter"])
-
-
-class TestReviewCost(PlannerCase):
-    """The background reviews the longer plans every few seconds: its work must not grow with the lists."""
-
-    def work(self, n):
-        from unittest import mock
-        from thirties_core import astronomy, plan_tools
-        from thirties_core.scheduler import StateDatabase
-        self.tasks = [item(f"s{i}", f"Sample item {i}") for i in range(n)]
-        self.build()
-        reads, suns = [], []
-        real_conn, real_sun = StateDatabase._get_connection, astronomy.get_diurnal_date
-
-        def conn(db):
-            reads.append(1)
-            return real_conn(db)
-
-        def sun(*a, **k):
-            suns.append(1)
-            return real_sun(*a, **k)
-        with mock.patch.object(StateDatabase, "_get_connection", conn), \
-                mock.patch.object(plan_tools, "get_diurnal_date", sun):
-            self.hp.fingerprint()
-            self.hp.candidates(self.hp.period("next month"), limit=None)
-        return len(reads), len(suns)
-
-    def test_a_review_reads_the_database_and_the_sun_as_often_for_many_items_as_for_few(self):
-        few, many = self.work(10), self.work(300)
-        self.assertEqual(many, few)
-
-    def test_a_review_with_nothing_changed_works_out_one_fingerprint_and_writes_nothing(self):
-        from unittest import mock
-        from thirties_core.scheduler import StateDatabase
-        self.hp.review()  # the first one: every level is due
-        stored = self.sched.state_db.get_sync_meta("horizon_fingerprint")
-        prints, writes = [], []
-        real_print, real_write = HorizonPlanner.fingerprint, StateDatabase.set_sync_meta
-
-        def fingerprint(hp):
-            prints.append(1)
-            return real_print(hp)
-
-        def write(db, *args, **kwargs):
-            writes.append(args[0])
-            return real_write(db, *args, **kwargs)
-        with mock.patch.object(HorizonPlanner, "fingerprint", fingerprint), \
-                mock.patch.object(StateDatabase, "set_sync_meta", write):
-            self.assertEqual(HorizonPlanner(self.t).review(), [])
-        self.assertEqual((len(prints), writes), (1, []))
-        self.tasks.append(item("s_new", "Sample item", due="2026-10-30"))  # a new item with a deadline: reviewed
-        self.build()
-        with mock.patch.object(HorizonPlanner, "adjust", return_value=[]) as adjust:
-            self.hp.review()
-        self.assertTrue(adjust.called)
-        self.assertNotEqual(self.sched.state_db.get_sync_meta("horizon_fingerprint"), stored)
-
-    def test_a_season_the_user_gave_still_counts(self):
-        from thirties_core.item_facts import Lasting, LastingFacts
-        LastingFacts(self.sched.state_db).set(Lasting(name="Clean the gutters", months="4,5"))
-        hp = HorizonPlanner(self.t)
-        gutter = next(t for t in self.tasks if t.id == "gutter")
-        self.assertEqual(hp.months_of(gutter), {4, 5})
-        self.assertEqual(hp.months_of(next(t for t in self.tasks if t.id == "door")), set())
 
 
 LEFT, AHEAD = "4 days left", 4  # DAY is a Thursday: four days of the week to go, four to the next one
@@ -544,12 +420,6 @@ class TestOnTrack(PlannerCase):
         self.assertEqual(track_line(self.hp, parse_period("this year", DAY)), "None done yet; about 3 months left.")
         self.assertEqual(track_line(self.hp, parse_period("next week", DAY)), f"Starts in {AHEAD} days.")
 
-    def test_the_morning_mentions_the_week(self):
-        from thirties_core.day_proposal import week_line
-        self.assertEqual(week_line(self.t), "")
-        self.hp.pin(self.tasks[0], parse_period("Monday", MON))
-        self.assertEqual(week_line(self.t), "Planned for this week: Fix the door; none done yet; not done by the day "
-                                            f"it was meant for: Fix the door; {LEFT}.")
 
 
 class TestTools(PlannerCase):
@@ -623,25 +493,6 @@ class TestSessions(PlannerCase):
 
     when = at("10:00", 4)  # Monday Oct 19: a new week
 
-    def test_planned_once_on_the_weeks_first_morning_with_no_yes(self):
-        text = self.hp.offer_session()
-        self.assertTrue(text.startswith("This week: File the taxes"), text)
-        self.assertNotIn("?", text)  # a notice, never a question (the schedule just is the schedule)
-        self.assertEqual(len(text.splitlines()), 1)
-        self.assertIsNone(self.hp.offer_session())  # once
-        self.assertIsNone(self.hp.pending())  # nothing waits for a yes
-        week = period_of("week", self.when.date())
-        self.assertIn("File the taxes", [r["title"] for r in HorizonPlans(self.sched.state_db).in_period(week)])
-
-    def test_the_new_weeks_offer_says_how_last_week_went(self):
-        HorizonPlans(self.sched.state_db).put("door", "Fix the door", "n_home", "Home", period_of("week", MON),
-                                              slot=(MON + timedelta(days=3)).isoformat())
-        HorizonPlans(self.sched.state_db).put("paint", "Paint the hall", "n_home", "Home", period_of("week", MON))
-        self.sched.state_db.record_task_completed("paint", MON + timedelta(days=2))
-        text = self.hp.offer_session()
-        self.assertTrue(text.startswith("Planned for last week: Paint the hall and Fix the door; done: Paint the "
-                                        "hall; not done: Fix the door. This week: "), text)
-
     def test_a_proposal_asked_for_can_be_declined(self):
         self.hp.propose(period_of("week", self.when.date()))
         self.hp.decline()
@@ -652,62 +503,6 @@ class TestSessions(PlannerCase):
         set_debug_time(at("15:00", 4))
         self.assertIsNone(self.hp.pending())
 
-    def test_nothing_to_plan_is_silent(self):
-        self.tasks[:] = [self.tasks[3]]  # only a someday item
-        self.build()
-        self.assertIsNone(self.hp.offer_session())
-
-    def test_the_month_comes_first_and_the_week_the_next_morning(self):
-        set_debug_time(at("10:00", 17))  # Sunday Nov 1
-        self.build()
-        self.assertTrue(self.hp.offer_session().startswith("This month (November): "))
-        set_debug_time(at("10:00", 18))  # Monday Nov 2
-        self.build()
-        self.assertTrue(self.hp.offer_session().startswith("This week: "))
-
-    def test_the_background_morning_carries_it_and_sends_nothing_else(self):
-        from thirties_core.background import BackgroundService
-        from thirties_core.inference import MockInferenceEngine
-        joplin = MagicMock()
-        joplin.fetch_tasks.return_value, joplin.fetch_active_notes.return_value = list(self.tasks), []
-        ListCatalog(self.sched.state_db).set_urgency("tax", "now", date(2026, 10, 16))  # a due date lives here
-        sent = []
-        svc = BackgroundService(self.sched.config, lambda t, b, k: sent.append((k, b)), scheduler=self.sched,
-                                joplin_engine=joplin, inference_engine=MockInferenceEngine(), sync_engine=MagicMock())
-        svc.today = lambda: self.when.date()
-        svc.bridge = MagicMock()
-        from tests.fixtures import mark_up
-        mark_up(self.sched.state_db, self.when)  # the user's first message of the day
-        svc.rollover(self.when)  # the morning, when no turn built it
-        self.assertNotIn("horizon", [k for k, _ in sent])  # one morning message (never a separate week one)
-        morning = [b for k, b in sent if k == "rollover"]
-        self.assertEqual(len(morning), 1)
-        self.assertIn("This week: ", morning[0])
-
-
-class TestSlmAnswersTheOffer(unittest.TestCase):
-
-    def setUp(self):
-        from tests.test_slm_brain import TASKS, FakeRuntime
-        from thirties_core.brains.slm.brain import SlmBrain
-        from thirties_core.conversation import ConversationManager
-        set_debug_time(at("10:00", 4))
-        self.addCleanup(set_debug_time, None)
-        self.rt = FakeRuntime()
-        self.sched = make_scheduler()
-        tasks = [copy.copy(t) for t in TASKS] + [item("door", "Fix the door")]  # never the shared items
-        HorizonCatalog(self.sched.state_db).set_item("door", "week")
-        plan, pending = self.sched.build_day_plan(DAY + timedelta(days=4))
-        self.m = ConversationManager(plan, tasks, pending, self.sched, active_notes=[], brain=None,
-                                     inference_engine=None)
-        self.m.brain = SlmBrain(self.m.tools, tasks=tasks, runtime=self.rt)
-        self.m._load(None)
-        self.m.add_assistant_message("📅 " + HorizonPlanner(self.m.tools).offer_session())
-
-    def test_its_planned_with_no_yes(self):
-        self.assertIsNone(HorizonPlanner(self.m.tools).pending())  # nothing waits for an answer
-        week = period_of("week", at("10:00", 4).date())
-        self.assertIn("Fix the door", [r["title"] for r in HorizonPlans(self.sched.state_db).in_period(week)])
 
 
 class TestSorters(unittest.TestCase):

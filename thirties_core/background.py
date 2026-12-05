@@ -118,6 +118,7 @@ class BackgroundService:
     TODAY_EVERY = 120
     MOOT_EVERY = 60
     PRESENCE_EVERY = 600  # how often the Joplin app's being open is sampled (for offering the sync peer)
+    MORNING_LEAD = timedelta(minutes=45)  # how early morning_build runs before the hello time
 
     def __init__(self, config, desktop_notify: Optional[DesktopNotify] = None, *, scheduler=None, joplin_engine=None,
                  inference_engine=None, sync_engine=None) -> None:
@@ -148,6 +149,9 @@ class BackgroundService:
         self._last_today = 0.0
         self._last_moot = 0.0
         self._last_presence = 0.0
+        self._last_digest = 0.0
+        self._last_morning_build = 0.0
+        self._moment_backoffs: Dict[str, float] = {}  # per-key wall-clock time of last transport failure
         self.peer = None  # the headless Joplin sync peer's duty, when it's on (joplin_peer.py)
         self._sorting = False
         self.sort_lists_enabled = not os.environ.get("THIRTIES_OFFLINE")  # off in tests and evals
@@ -580,8 +584,13 @@ class BackgroundService:
                     self.scheduler.state_db.set_sync_meta(BELL_WAITING, a.isoformat())
                 elif not (say and self._held(now, "start")):  # a quiet the user asked for: not told yet
                     if say:
-                        self.send(f"🗓 Until {format_clock(b)}: " + ", then ".join(self._name(s) for s in items) + ".",
-                                  "start", now=now, expires=a + timedelta(minutes=30))
+                        manager = self.manager()
+                        ids_titles = "; ".join(f"{self._name(s)} ({s.id})" for s in items)
+                        facts = f"Stretch {format_clock(a)}–{format_clock(b)}: {ids_titles}."
+                        from thirties_core.moments import run_moment
+                        text = run_moment(manager, "stretch_start", facts, now)
+                        if text:
+                            self.send(text, "start", now=now, expires=a + timedelta(minutes=30))
                     started[key] = now.date().isoformat()  # told (or nothing to tell): once a stretch
                     self._remember("stretch_started", started, now)
             open_items = [s for s in items if not mutes.is_muted(s.id, now) and not once.asked(s.id)]
@@ -590,17 +599,25 @@ class BackgroundService:
                 ask_at = b - timedelta(minutes=15)  # it ends at bedtime (or a long event): ask just before
             # what the user reported meanwhile has its outcome and isn't open; while the assistant is answering, or
             # during a quiet the user asked for, the question waits (it isn't counted as asked until it goes out)
+            backoff_key = f"stretch_end:{key}"
             if (ask_at <= now < ask_at + timedelta(hours=2) and key not in asked and open_items
-                    and not self._checkins_paused() and not self._turn_running() and not self._held(now, "checkin")):
-                asked[key] = now.date().isoformat()
-                self._remember("stretch_asked", asked, now)
-                once.mark((s.id for s in open_items), now)  # asked: no other duty asks about these again today
-                titles = [s.title for s in open_items]
-                names = [self._name(s) for s in open_items]
-                listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" and {names[-1]}"
-                self._asked(now, titles)
-                self.send(self._with_next(f"👋 Since {format_clock(a)}: did you get to {listed}?", now,
-                                          asked=titles), "checkin", now=now, expires=now + timedelta(minutes=30))
+                    and not self._checkins_paused() and not self._turn_running() and not self._held(now, "checkin")
+                    and time.time() - self._moment_backoffs.get(backoff_key, 0.0) >= 15 * 60):
+                manager = self.manager()
+                ids_titles = "; ".join(f"{self._name(s)} ({s.id})" for s in open_items)
+                facts = f"Since {format_clock(a)}, open: {ids_titles}."
+                from thirties_core.moments import run_moment_result
+                text, transport_failed = run_moment_result(manager, "stretch_end", facts, now)
+                if transport_failed:
+                    self._moment_backoffs[backoff_key] = time.time()
+                else:
+                    titles = [s.title for s in open_items]
+                    asked[key] = now.date().isoformat()
+                    self._remember("stretch_asked", asked, now)
+                    once.mark((s.id for s in open_items), now)
+                    if text:
+                        self._asked(now, titles)
+                        self.send(text, "checkin", now=now, expires=now + timedelta(minutes=30))
 
     def wrap_up(self, now: datetime) -> None:
         """Medium: once a day, 45 minutes before bed, one question about whatever from today still isn't reported,
@@ -622,14 +639,17 @@ class BackgroundService:
         spans = [s for s in sorted(plan.active_spans(), key=lambda s: s.start_dt)
                  if self._unreported(s) and s.end_dt <= bed and not mutes.is_muted(s.id, now) and not once.asked(s.id)]
         open_items = [s.title for s in spans]
-        names = [self._name(s) for s in spans]
         self.scheduler.state_db.set_sync_meta(key, "1")
         if open_items:
-            once.mark((s.id for s in spans), now)
-            listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" and {names[-1]}"
-            self._asked(now, open_items)
-            self.send(f"🌙 Before bed: did {listed} happen? Just say which (or none).", "checkin", now=now,
-                      expires=bed)
+            manager = self.manager()
+            ids = "; ".join(f"{s.title} ({s.id})" for s in spans)
+            facts = f"Unmarked before bed: {ids}."
+            from thirties_core.moments import run_moment
+            text = run_moment(manager, "wrap_up", facts, now)
+            if text:
+                once.mark((s.id for s in spans), now)
+                self._asked(now, open_items)
+                self.send(text, "checkin", now=now, expires=bed)
 
     def _built_late(self, span, plan) -> bool:
         """The day was built (the user's first message) when this item's thirty was already half over: no
@@ -930,18 +950,31 @@ class BackgroundService:
         items = [s for s in catch_up.behind(tools, missed_for(tools, now))  # never meals, routines or appointments
                  if s.id not in asked  # a check-in asked about it already: once
                  and runs.get(s.id, s.end_dt) + grace <= now]  # its run's own question is still to come
+        if not items or tools._state_db is None:
+            return
         if not catch_up.due(tools, now, items):
+            return
+        backoff_key = "evening_catch_up"
+        if time.time() - self._moment_backoffs.get(backoff_key, 0.0) < 15 * 60:
+            return
+        manager = self.manager()
+        ids_titles = "; ".join(f"{s.title} ({s.id})" for s in sorted(items, key=lambda s: s.start_dt))
+        facts = f"Still running since earlier: {ids_titles}."
+        from thirties_core.moments import run_moment_result
+        text, transport_failed = run_moment_result(manager, "evening", facts, now)
+        if transport_failed:
+            self._moment_backoffs[backoff_key] = time.time()
             return
         catch_up.mark(tools, now, items)
         for s in items:
             asked[s.id] = now.date().isoformat()
         self._remember("checkins_asked", asked, now)
-        titles = [s.title for s in sorted(items, key=lambda s: s.start_dt)]
-        names = [self._name(s) for s in sorted(items, key=lambda s: s.start_dt)]
-        self._asked(now, titles)
-        from thirties_core.away import LastSentList  # the list it carried counts as sent (away.py)
-        LastSentList(self.scheduler.state_db).mark(now, items)
-        self.send(catch_up.question(names), "checkin", now=now, expires=now + timedelta(minutes=30))
+        if text:
+            titles = [s.title for s in sorted(items, key=lambda s: s.start_dt)]
+            self._asked(now, titles)
+            from thirties_core.away import LastSentList
+            LastSentList(self.scheduler.state_db).mark(now, items)
+            self.send(text, "checkin", now=now, expires=now + timedelta(minutes=30))
 
     # --- the people and tickets duties. Each runs inside the tick's own try/except, so one failing
     # never stops the service. ---
@@ -1010,21 +1043,25 @@ class BackgroundService:
             self.bridge.broadcast(reply)
 
     def moot(self, now: datetime) -> None:
-        """Before anything asks: what has gone moot with nothing said (lunch once dinner's begun, yesterday's
-        breakfast) is stored as unknown, so no check-in, wrap-up or morning offer brings it up (kinds.py; 10-23,
-        10-29)."""
+        """What the user asked to finish by itself finishes (auto_done items only). No UNKNOWN-settling or
+        travel planning from code — those are model decisions."""
         if time.time() - self._last_moot < self.MOOT_EVERY:
             return
         self._last_moot = time.time()
         manager = self.manager()
-        if manager.tools.assistant is not None:
-            with manager.turn_lock:
-                manager.tools.assistant.settle_moot(now=now)
+        if manager.tools.assistant is not None and manager.tools.is_current(manager.tools.day_plan):
+            try:
+                from thirties_core import in_progress
+                with manager.turn_lock:
+                    in_progress.tick(manager.tools, manager.tools.day_plan, now)
+            except Exception as e:
+                logger.warning("auto_done tick failed: %s", e)
 
     def morning_hello(self, now: datetime) -> None:
         """The first message of the day, once, at sunrise or the scheduled wake-up (assistant.morning_message_at):
         "let me know when you're up", with the day's items and no times if assistant.morning_message_items is on.
         Nothing is built until the user replies (wake.py)."""
+        from thirties_core import morning as _morning_mod
         from thirties_core.wake import RECENT_KEY, hello_text, hello_time, user_is_up, write_hello
         if self.level() == "off":
             return
@@ -1054,9 +1091,20 @@ class BackgroundService:
             recent = []
         from thirties_core.brains import brain_choice  # the brain actually in use
         engine = self.inference_engine if brain_choice(self.config, db) == "frontier" else None
-        line = write_hello(engine, mode, at, recent, now)  # the model writes it fresh each morning (11-05)
+        morning_ready = db.get_sync_meta(f"morning_ready:{plan.target_date.isoformat()}")
+        morning_built = db.get_sync_meta(f"morning_built:{plan.target_date.isoformat()}")
+        from thirties_core.morning import MORNING_OFFLINE as _MORNING_OFFLINE
+        plan_attached = bool(morning_ready) and morning_ready != _MORNING_OFFLINE
+        line = write_hello(engine, mode, at, recent, now, plan_attached=plan_attached)
         db.set_sync_meta(RECENT_KEY, json.dumps((recent + [line])[-5:]))
-        self.send(hello_text(line, titles), "morning", now=now, day=plan.target_date)  # in that day's conversation
+        text = hello_text(line, titles)
+        if morning_ready:
+            text = text + "\n\n" + morning_ready
+        self.send(text, "morning", now=now, day=plan.target_date)  # in that day's conversation
+        if morning_built:
+            # actual plan from model: day is planned, mark done
+            _morning_mod.mark_done(db, plan.target_date, now, "precomputed")
+        # else: offline fallback or not built yet; do NOT mark done so _morning_in_turn can still plan
 
     def _plate(self, plan) -> List[str]:
         """What's on the plate today, without times and without changing anything, every item however many: first
@@ -1096,45 +1144,86 @@ class BackgroundService:
                     and t.title.strip().lower() not in daily and offerable(t)]
         return out + picked
 
-    def rollover(self, now: datetime) -> None:
-        """The morning, if no turn did it (morning.py): normally the user's first message of the day builds the
-        day in its reply. This is the fallback (the model couldn't be reached, or the on-device brain). Marked
-        done only after it has gone out."""
+    def morning_build(self, now: datetime) -> None:
+        """45 minutes before the hello time: gather facts, run the morning moment, store the result.
+        Retries every 15 minutes while it fails (transport / brain unavailable) until the user's first message.
+        Stores MORNING_OFFLINE on failure without marking done so the in-turn path can still build it.
+        Uses the same target-day logic as morning_hello (pre-sunrise: next day's plan)."""
         from thirties_core import morning
+        from thirties_core.wake import hello_time, user_is_up
         db = self.scheduler.state_db
         manager = self.manager()
-        day = manager.day_plan.target_date
-        if morning.is_done(db, day):
+        plan = manager.day_plan
+        day = plan.target_date
+        # Same pre-sunrise adjustment as morning_hello
+        if now >= plan.day_end - timedelta(hours=3):
+            plan = manager.tools.plan_for(plan.target_date + timedelta(days=1))
+            day = plan.target_date
+        if self.level() == "off":
+            return
+        if morning.is_done(db, day) or db.get_sync_meta(f"morning_built:{day.isoformat()}"):
             return
         from thirties_core import agent_demo
-        if agent_demo.for_manager(manager):  # Claude mode: the agent sets up the day during a chat turn
+        if agent_demo.for_manager(manager):
             return
-        if not self._up(now) or self._turn_running() or self._quiet(now):  # never while asleep or mid-turn
+        history = db.get_spans_between(plan.day_start - timedelta(hours=18), plan.day_start)
+        at_time = hello_time(self.config, plan, history)
+        if at_time is None or not (at_time - self.MORNING_LEAD <= now):
             return
-        facts, brief = morning.prepare(manager, self.level())
-        self.propose_the_day(now, facts, brief)
-        morning.mark_done(db, day, now)
-
-    def propose_the_day(self, now: datetime, facts: str = "", brief: str = "") -> None:
-        """The morning's one message (10-31: three long texts at sunrise were too many): what's
-        already planned, yesterday's leftovers and the holiday note (``facts``), with one short proposal for the
-        free time (day_proposal.py), and one question."""
-        from thirties_core.day_proposal import morning_proposal
-        manager = self.manager()
+        if time.time() - self._last_morning_build < 15 * 60:
+            return
+        self._last_morning_build = time.time()
+        if self._turn_running():
+            return
+        # bookkeeping reset + routine/anchor placement (data only)
+        assistant = manager.tools.assistant
+        setup_summary = ""
+        if assistant is not None:
+            try:
+                assistant.start_the_day(day)
+            except Exception as e:
+                logger.warning("start_the_day failed during morning_build: %s", e)
+            try:
+                setup_summary = assistant.routines.set_up_day(plan) or ""
+            except Exception as e:
+                logger.warning("set_up_day failed during morning_build: %s", e)
+        saved_day_plan = manager.tools.day_plan
+        manager.tools.day_plan = plan
         try:
-            text, stored = morning_proposal(manager, facts, brief)
-        except Exception as e:
-            logger.warning("The morning proposal failed: %s", e)
-            text, stored = "", False
-        if not text and not facts:
-            return
-        if not text:  # nothing to propose: the facts alone
-            text, stored = facts, False
-        elif not stored and facts:
-            text = facts + "\n\n" + text
-        if not stored and not text.startswith("☀️"):  # the model's own message starts so (MORNING_FACTS)
-            text = "☀️ Good morning! " + text
-        self.send(text, "rollover", now=now, to_conversation=not stored)
+            facts = morning.gather(manager, setup_summary)
+            if day != saved_day_plan.target_date:
+                facts = f"Target day: {day.isoformat()}\n\n{facts}" if facts else f"Target day: {day.isoformat()}"
+            from thirties_core.moments import run_moment_result
+            before_msg_count = len(manager.brain.messages)
+            try:
+                text, transport_failed = run_moment_result(manager, "morning", facts, now)
+            except Exception as e:
+                logger.warning("morning moment failed: %s", e)
+                text, transport_failed = "", True
+        finally:
+            manager.tools.day_plan = saved_day_plan
+        if text:
+            # Hide the assistant message added by run_moment (delivered via self.send instead)
+            for m in manager.brain.messages[before_msg_count:]:
+                if m.get("role") == "assistant" and not m.get("hidden"):
+                    m["hidden"] = True
+                    break
+            db.set_sync_meta(f"morning_ready:{day.isoformat()}", text)
+            db.set_sync_meta(f"morning_built:{day.isoformat()}", now.isoformat())
+            # Deliver now if hello was already sent or user is already up (morning_hello won't fire)
+            hello_sent = bool(db.get_sync_meta(f"morning_hello:{day.isoformat()}"))
+            already_up = user_is_up(db, plan, now)
+            if hello_sent or already_up:
+                self.send(text, "morning", now=now, day=day)
+                morning.mark_done(db, day, now, "precomputed")
+            # else: morning_hello will combine hello_text + morning_ready into one message
+        elif transport_failed:
+            from thirties_core.morning import MORNING_OFFLINE
+            db.set_sync_meta(f"morning_ready:{day.isoformat()}", MORNING_OFFLINE)
+            # do NOT mark done: retry path and in-turn path can still build it
+        else:
+            # Model succeeded and chose [quiet]: mark built so we do not loop
+            db.set_sync_meta(f"morning_built:{day.isoformat()}", now.isoformat())
 
     def day_times(self, now: datetime) -> None:
         """B6: once a day each, "when did you wake up / start work?" and "done with work?" (day_times.due_question),
@@ -1164,17 +1253,33 @@ class BackgroundService:
             # phone show one conversation (the user's parity rule, 10-30)
 
     def horizon_review(self, now: datetime) -> None:
-        """Keep the longer plans current, quietly: when something that matters changes, and lightly each week or
-        month, pull work forward where a plan has room (horizons.HorizonPlanner.review). The next morning says
-        what moved."""
+        """Once a week on the week-start day, hand the horizon check to the assistant as a moment.
+        The model uses period(op="candidates") / period(op="pin") only if it judges so."""
+        if self.level() in ("off", "light"):
+            return
         manager = self.manager()
         if manager.tools.assistant is None or manager.scheduler is None:
             return
-        from thirties_core.horizons import HorizonPlanner
-        with manager.turn_lock:
-            pulled = HorizonPlanner(manager.tools).review()
-        if pulled:
-            logger.info("Pulled forward into the longer plans: %d item(s)", len(pulled))
+        db = self.scheduler.state_db
+        from thirties_core import morning
+        if not morning.is_done(db, now.date()):
+            return
+        iso_week = now.date().isocalendar()[:2]  # (year, week)
+        key = f"horizon_week:{iso_week[0]}-W{iso_week[1]:02d}"
+        if db.get_sync_meta(key):
+            return
+        # only on the week-start day; map day name ("mon", "sun", …) to weekday int 0..6
+        from thirties_core.week import DAYS as _DAY_NAMES
+        _raw_ws = getattr(getattr(self.config, "general", None), "week_start", None)
+        _ws_key = str(_raw_ws or "mon").lower()[:3]
+        week_start = _DAY_NAMES.index(_ws_key) if _ws_key in _DAY_NAMES else 0
+        if now.date().weekday() != week_start:
+            return
+        db.set_sync_meta(key, now.isoformat())
+        from thirties_core.moments import run_moment
+        text = run_moment(manager, "horizon_week", "", now)
+        if text:
+            self.send(text, "notice", now=now)
 
     def today_sync(self, now: datetime) -> None:
         """Every two minutes: catch up with hand edits to the Today note (AssistantTools.sync_today)."""
@@ -1182,8 +1287,6 @@ class BackgroundService:
             return
         self._last_today = time.time()
         assistant = self.manager().tools.assistant
-        if assistant is not None and assistant.morning_pending() and now.hour < 12:
-            assistant.start_the_day()  # Joplin was closed at wake-up; it may be open now
         said = [m for m in (assistant.sync_today() if assistant is not None else []) if m]
         if said:  # at most one message a sync, however many lines it has (repairs say nothing: full_day.py)
             self.send("📝 " + "\n".join(said), "today", now=now)
@@ -1194,18 +1297,24 @@ class BackgroundService:
                 logger.info("Done log: %s.", "; ".join(filed))
 
     def dropbox(self, now: datetime) -> None:
-        """Now and then, in the afternoon: offer to empty the drop box, a home proposed for each item (soak 5)."""
+        """Periodic afternoon pass: routes the drop-box check to the assistant as a moment."""
         from thirties_core.placement_lists import DROPBOX_OFFER_HOURS
         if not DROPBOX_OFFER_HOURS[0] <= now.hour < DROPBOX_OFFER_HOURS[1] or \
                 time.time() - getattr(self, "_last_dropbox", 0.0) < self.LISTS_EVERY:
-            return  # looked at twice an hour at most: it reads the notes
+            return  # at most twice an hour: it reads the notes
         self._last_dropbox = time.time()
-        if self.level() == "off" or self._quiet(now) or self._talking(now):
+        if self.level() == "off" or self._quiet(now) or self._talking(now) or self._turn_running():
             return
-        assistant = self.manager().tools.assistant
-        offer = assistant.lists.dropbox_offer(now) if assistant is not None else ""
-        if offer:
-            self.send(offer, "dropbox", now=now)
+        manager = self.manager()
+        tasks = list(getattr(getattr(manager.tools, "services", None), "tasks", []) or [])
+        items = [t for t in tasks if getattr(t, "list_role", "") == "dropbox" and not getattr(t, "is_completed", False)]
+        if not items:
+            return
+        facts = "Drop box items: " + "; ".join(f"l:{t.id} {t.title}" for t in items[:20])
+        from thirties_core.moments import run_moment
+        text = run_moment(manager, "dropbox", facts, now)
+        if text:
+            self.send(text, "dropbox", now=now)
 
     def joplin_presence(self, now: datetime) -> None:
         """While write-back is on and the sync peer is off: note every ten minutes whether the Joplin app is open,
@@ -1279,6 +1388,29 @@ class BackgroundService:
                 self._sorting = False
         threading.Thread(target=run, daemon=True, name="ListSorting").start()
 
+    def nightly_digest(self, now: datetime) -> None:
+        """After bedtime: generate the nightly digest in a thread, at most once per half hour while it fails."""
+        from thirties_core.brains import digest, brain_choice
+        tools = self.manager().tools
+        if not digest.due(tools, now):
+            return
+        if time.time() - self._last_digest < 1800:
+            return
+        self._last_digest = time.time()
+
+        def run() -> None:
+            try:
+                if brain_choice(self.config, self.scheduler.state_db) == "slm":
+                    from thirties_core.brains.slm.chat_engine import SlmChatEngine
+                    from thirties_core.brains.slm.catalog import load_runtime
+                    engine = SlmChatEngine(load_runtime(self.config))
+                else:
+                    engine = self.inference_engine
+                digest.run_nightly_digest(tools, engine, now)
+            except Exception as e:
+                logger.warning("Nightly digest failed: %s", e)
+        threading.Thread(target=run, daemon=True, name="NightlyDigest").start()
+
     def tick(self, now: Optional[datetime] = None) -> None:
         self._fixed_now = now is not None
         now = now or self.now()
@@ -1298,10 +1430,11 @@ class BackgroundService:
         waits = {self.model_fit, self.heads_up, self.stretches, self.wrap_up, self.check_ins, self.starts, self.contextual,
                  self.day_times, self.dropbox, self.joplin_presence, self.panel_ticks,
                  self.evening_catch_up, self.people_nudge, self.rush_tickets}  # nothing to say before the user is up
-        for duty in (self.hold_check, self.model_fit, self.moot, self.morning_hello, self.rollover,
+        for duty in (self.hold_check, self.model_fit, self.moot, self.morning_build, self.morning_hello,
                      self.horizon_review, self.reminders, self.heads_up, self.stretches,
                      self.wrap_up, self.check_ins, self.starts, self.panel_ticks, self.evening_catch_up,
-                     self.contextual, self.day_times, self.sun, self.today_sync, self.people_nudge, self.rush_tickets,
+                     self.contextual, self.day_times, self.sun, self.today_sync, self.nightly_digest,
+                     self.people_nudge, self.rush_tickets,
                      self.answer_lost_turns, self.dropbox, self.joplin_presence):
             if not up and duty in waits:
                 continue

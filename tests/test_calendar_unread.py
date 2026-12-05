@@ -89,12 +89,12 @@ class TestUnreadCalendars(unittest.TestCase):
     def test_the_morning_says_so(self):
         from thirties_core.conversation import ConversationManager
         from thirties_core.inference import MockInferenceEngine
-        from thirties_core.morning import prepare
+        from thirties_core.morning import gather
         self.cals.failing = {"cal_classes": "Classes"}
         plan, pending = self.sched.build_day_plan(DAY)
         manager = ConversationManager(plan, [], pending, self.sched, inference_engine=MockInferenceEngine(),
                                       active_notes=[])
-        facts, _ = prepare(manager)
+        facts = gather(manager)
         line_with(facts, "Classes", "missing")
 
     def test_nothing_is_said_when_every_calendar_reads(self):
@@ -115,12 +115,12 @@ class TestInvitesInTheMorning(unittest.TestCase):
         from tests.fixtures import event
         from thirties_core.conversation import ConversationManager
         from thirties_core.inference import MockInferenceEngine
-        from thirties_core.morning import prepare
+        from thirties_core.morning import gather
         sched = make_scheduler([event("potluck", "18:00", "20:00", "Neighbours' potluck", invite=True)])
         plan, pending = sched.build_day_plan(DAY)
         manager = ConversationManager(plan, [], pending, sched, inference_engine=MockInferenceEngine(),
                                       active_notes=[])
-        facts, _ = prepare(manager)
+        facts = gather(manager)
         self.assertIn("Calendar invites not answered yet", facts)
         self.assertIn("Neighbours' potluck, 6:00 PM", facts)
 

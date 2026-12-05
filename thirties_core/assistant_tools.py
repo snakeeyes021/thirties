@@ -873,15 +873,70 @@ class AssistantTools(KindTools):
             gone = hand_deleted(self, today, set(on_today), [(s, links.today_title_of(s.task_id)) for s in gone])
             if gone:
                 messages += unlisted_by_hand(self, gone)
+                # record each deletion so _gather_since reports it
+                try:
+                    self._record_today_deletions(gone, notes)
+                except Exception as e:
+                    logger.warning("Couldn't record Today deletions: %s", e)
         # --- end deleted by hand ---
-        # --- the Today note follows the plan: a hand-added line gets its time, a stray one is fixed (full_day.py) ---
+        # --- hand-added lines on Today: record each once as a corrections row ---
         try:
-            from thirties_core.full_day import mirror_today
-            messages += mirror_today(self)
+            self._record_today_additions(today, links, on_today)
         except Exception as e:
-            logger.warning("Couldn't bring the Today note in step with the plan: %s", e)
-        # --- end follows the plan ---
+            logger.warning("Couldn't record Today additions: %s", e)
+        # --- end hand-added ---
         return messages
+
+    def _record_today_additions(self, today: Any, links: Any, on_today: dict) -> None:
+        """Record each hand-added Today line (no TodayLinks entry, not ticked) as a corrections row once."""
+        if self._db is None or today is None:
+            return
+        from thirties_core.verbs.journal import ensure_schema
+        from thirties_core.item_ids import line_id
+        import uuid as _uuid
+        linked_titles = {str(lnk.get("today_title") or "").lower() for lnk in links.all()}
+        note_id = str(today.get("id") or "")
+        db = self._db
+        ensure_schema(db)
+        now_iso = self.pt._now().isoformat()
+        with db._get_connection() as conn:
+            seen_ids = {r[0] for r in conn.execute(
+                "SELECT item_id FROM corrections WHERE via = 'joplin_hand' AND kind = 'added' "
+                "AND at > ? AND item_id LIKE 'l:%'",
+                ((self.pt.day_plan.day_start).isoformat(),)).fetchall()}
+        for title_lower, ticked in on_today.items():
+            if ticked or title_lower in linked_titles:
+                continue
+            item_id_val = line_id(db, note_id, title_lower)
+            if item_id_val in seen_ids:
+                continue
+            undo_id = str(_uuid.uuid4())[:8]
+            with db._get_connection() as conn:
+                conn.execute(
+                    "INSERT INTO corrections (at, undo_id, item_id, kind, via, field, assistant_set, user_set) "
+                    "VALUES (?, ?, ?, 'added', 'joplin_hand', '', '', ?)",
+                    (now_iso, undo_id, item_id_val, title_lower))
+
+    def _record_today_deletions(self, spans: list, notes: dict) -> None:
+        """Record hand-deleted Today spans as corrections rows with origin='app' so _gather_since reports them."""
+        if self._db is None:
+            return
+        from thirties_core.verbs.journal import ensure_schema
+        from thirties_core.item_ids import line_id
+        import uuid as _uuid
+        today_note = self._today_note()
+        note_id = str(today_note.get("id") or "") if today_note else ""
+        db = self._db
+        ensure_schema(db)
+        now_iso = self.pt._now().isoformat()
+        for span in spans:
+            item_id_val = f"p:{span.id}" if span.id else line_id(db, note_id, span.title)
+            undo_id = str(_uuid.uuid4())[:8]
+            with db._get_connection() as conn:
+                conn.execute(
+                    "INSERT INTO corrections (at, undo_id, item_id, kind, via, field, assistant_set, user_set) "
+                    "VALUES (?, ?, ?, 'undo', 'joplin_hand', 'status', 'planned', 'removed')",
+                    (now_iso, undo_id, item_id_val))
 
     def add_to_today(self, items: Any, because: Any = None, only_if_time: Any = None, **_: Any) -> str:
         """The tool: each thing gets its time today (full_day.py); one the user wants only if there's time is kept
@@ -1790,7 +1845,6 @@ class AssistantTools(KindTools):
     def review_day(self, **_: Any) -> str:
         plan = self.pt.day_plan
         now = self.pt._now()
-        self.settle_moot(plan, now)  # what has gone moot is never asked about (B4)
         pending = unreviewed_spans(plan.spans, now, plan.day_start)
         if not pending:
             return "Everything that has ended so far has an outcome recorded."
@@ -1827,11 +1881,11 @@ class AssistantTools(KindTools):
         yesterday = self.pt.plan_for(today - timedelta(days=1))
         now = self.pt._now()
         ctx = self._kind_context()
-        self.settle_moot(yesterday, now, ctx)  # yesterday's breakfast isn't eaten today (10-29)
         done_ids = self._db.completed_since(today - timedelta(days=1)) if self._db else set()
         done_titles = {s.title.strip().lower() for p in (yesterday, self.pt.day_plan) for s in p.spans
                        if s.status == SpanStatus.DONE}
-        pending = [s for s in unreviewed_spans(yesterday.spans, now, yesterday.day_start) if self._carries_over(s, ctx)
+        pending = [s for s in unreviewed_spans(yesterday.spans, now, yesterday.day_start)
+                   if self._carries_over(s, ctx) and not self.pt._is_fixed(s)
                    and s.task_id not in done_ids and s.title.strip().lower() not in done_titles]  # done another way
         floor = now.replace(minute=0 if now.minute < 30 else 30, second=0, microsecond=0) + timedelta(minutes=30)
         windows = [(max(a, floor), b) for a, b in self.pt.open_windows() if b > floor]

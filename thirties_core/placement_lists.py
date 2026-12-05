@@ -385,27 +385,6 @@ class Placement:
                 "items; on the user's yes, write it with apply_triage_group. Items the user wants kept stay put.")
 
 
-def dropbox_offer(placement: Placement, db, now: datetime) -> str:
-    """The occasional offer to empty a drop box ("" when it isn't time): enough waiting, not offered lately, and
-    in the afternoon or early evening."""
-    if not (DROPBOX_OFFER_HOURS[0] <= now.hour < DROPBOX_OFFER_HOURS[1]):
-        return ""
-    for note, _, items in placement.dropbox_items():
-        if len(items) < DROPBOX_OFFER_MIN:
-            continue
-        key = f"dropbox_offered:{note['id']}"
-        last = db.get_sync_meta(key)
-        try:
-            if last and now - datetime.fromisoformat(last) < DROPBOX_OFFER_EVERY:
-                continue
-        except ValueError:
-            pass
-        db.set_sync_meta(key, now.isoformat())
-        return (f"🗃️ {len(items)} things are waiting in {note['title']}. Want me to suggest a home for each? "
-                "You'd just say yes or no to each one.")
-    return ""
-
-
 def triage_offer_badge(placement: Placement, db, note: Dict[str, Any]) -> str:
     """For the backlog in the prompt: a list sorted by time that hasn't had the triage offer yet."""
     if db is None or db.get_sync_meta(f"triage:{note['id']}") or not placement.sorted_by_time(note):
@@ -413,5 +392,5 @@ def triage_offer_badge(placement: Placement, db, note: Dict[str, Any]) -> str:
     return " [Sorted by time, not by area: once, when it fits, offer to split it by area (triage_list)]"
 
 
-__all__ = ["Placement", "DropBoxScopes", "PLACEABLE_ROLES", "REFUSED_ROLES", "dropbox_offer", "triage_offer_badge",
+__all__ = ["Placement", "DropBoxScopes", "PLACEABLE_ROLES", "REFUSED_ROLES", "triage_offer_badge",
            "horizon_urgency", "top_notebook", "DROPBOX_OFFER_MIN", "DROPBOX_OFFER_EVERY", "TRIAGE_MIN_ITEMS"]

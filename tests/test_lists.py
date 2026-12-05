@@ -133,16 +133,6 @@ class TestBrainsUseThem(unittest.TestCase):
         self.assertIn("Call the bank", text)
         self.assertNotIn("Buy a lamp", text)  # wishlist omitted unless requested
 
-    def test_the_slm_favours_whats_pressing_and_never_offers_reference_items(self):
-        from thirties_core.brains.slm import SlmBrain
-        brain = SlmBrain(self.tools, tasks=self.tasks)
-        score = {t.id: brain._score_task(t, set(), set(), set()) for t in self.tasks}
-        self.assertGreater(score["t_bank"], score["t_stamps"])
-        self.assertEqual(score["t_lamp"], -1.0)
-        ListCatalog(self.sched.state_db).set_role("n_errands", "backlog", "Errands")
-        brain.tasks = ListCatalog(self.sched.state_db).apply(brain.tasks)
-        self.assertEqual([t.title for t in brain._project_blocks()], ["Errands dev"])
-        self.assertEqual(brain._score_task(brain.tasks[0], set(), set(), set()), -1.0)  # no single tickets
 
 
 

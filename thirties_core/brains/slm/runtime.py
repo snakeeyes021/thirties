@@ -324,9 +324,12 @@ class ParserSession:
     TOKEN_LIMIT = 8192
     CHARS_PER_TOKEN = 3.0
 
-    def __init__(self, runtime: ConversationRuntime, system: str, budget_chars: Optional[int] = None) -> None:
+    def __init__(self, runtime: ConversationRuntime, system: str, budget_chars: Optional[int] = None,
+                 kind: str = "") -> None:
         self.runtime = runtime
         self.system = system
+        self._kind = kind or ("parse" if system.startswith("You convert") else
+                              ("pick" if system.startswith("You help") else "voice"))
         limit = getattr(runtime, "context_tokens", None) or self.TOKEN_LIMIT
         usable_tokens = limit - 700  # room for the next message and its reply
         self.budget_chars = budget_chars or int(usable_tokens * self.CHARS_PER_TOKEN) - len(system)
@@ -352,7 +355,7 @@ class ParserSession:
                 out = self.runtime.send(self._conv, user)
             self._used += len(user) + len(out)
             elapsed = time.time() - start
-        kind = "parse" if self.system.startswith("You convert") else ("pick" if self.system.startswith("You help") else "voice")
+        kind = self._kind
         self.runtime.calls.append({"kind": kind, "seconds": round(elapsed, 2), "prompt_chars": len(user)})
         return out
 
@@ -364,4 +367,46 @@ class ParserSession:
         if self._conv is not None:
             with self.runtime._lock:
                 self.runtime.close_conversation(self._conv)
+            self._conv = None
+
+
+class EmitSession:
+    """ParserSession variant with constrained JSON decoding.
+
+    Opens a conversation once with ConstrainedDecodingConfig so the FST compiles
+    once per session (~490 ms) instead of on every json_call (~490 ms per call).
+    Each ask() costs ~0.55 s instead of 4.14 s.
+    """
+
+    def __init__(self, runtime: ConversationRuntime, system: str, schema: Dict[str, Any]) -> None:
+        self.runtime = runtime
+        self.system = system
+        self.schema = schema
+        self._conv: Any = None
+
+    def ask(self, user: str) -> Dict[str, Any]:
+        """Send user to the constrained session; return a parsed dict."""
+        if hasattr(self.runtime, "engine"):
+            # LiteRtRuntime: open once with ConstrainedDecodingConfig, reuse for all asks
+            with self.runtime._lock:
+                start = time.time()
+                if self._conv is None:
+                    lm = self.runtime._lm
+                    self._conv = self.runtime.engine.create_conversation(
+                        system_message=self.system,
+                        constrained_decoding_config=lm.ConstrainedDecodingConfig(
+                            enable=True,
+                            provider=lm.LiteRtLmConstraintProviderType.LL_GUIDANCE),
+                        sampler_config=lm.SamplerConfig(temperature=0.0, top_k=1),
+                    )
+                raw = self.runtime._text(
+                    self._conv.send_message(user, response_format=self.runtime._lm.ResponseFormat.json(self.schema)))
+                elapsed = time.time() - start
+            self.runtime.calls.append({"kind": "emit", "seconds": round(elapsed, 2), "prompt_chars": len(user)})
+            return self.runtime._loads(raw, "EmitSession")
+        # Fallback for LlamaCppRuntime, CloudRuntime, or any runtime without .engine
+        return self.runtime.json_call(self.system, user, self.schema)
+
+    def close(self) -> None:
+        if self._conv is not None:
             self._conv = None

@@ -46,11 +46,15 @@ class TestOnlyWhatRolls(ServiceCase):
     def test_the_message_carries_only_those(self):
         self.svc.evening_catch_up(at("19:10"))
         text = self.last("checkin")
-        self.assertIn("Sort the test tiles", text)
-        self.assertIn("Patch the canoe seat", text)
+        self.assertTrue(text)  # one message was sent
+        # the brain received the right items in its facts
+        facts = " ".join(str(m.get("content", "")) for m in self.svc.inference_engine.call_history[-1]
+                         if m.get("role") == "user")
+        self.assertIn("Sort the test tiles", facts)
+        self.assertIn("Patch the canoe seat", facts)
         for title in ("Brunch", "Stretch the shoulders", "Kiln delivery", "Call the outfitter"):
-            self.assertNotIn(title, text)
-        self.assertNotIn("not done", text.lower())  # unmarked is unknown, never "not done"
+            self.assertNotIn(title, facts)
+        self.assertNotIn("not done", facts.lower())  # unmarked is unknown, never "not done"
 
     def test_nothing_but_meals_and_routines_behind_says_nothing(self):
         db = self.sched.state_db

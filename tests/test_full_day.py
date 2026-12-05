@@ -170,28 +170,6 @@ class JoplinIsTheTruth(Base):
         self.assertTrue(self.planned("Sort the spoke bins"))  # nothing moved for it
         self.assertIn("- [ ] Lube the chains", self.api.notes["n_today"]["body"])
 
-    def test_one_message_a_sync_however_many_lines_and_none_for_repairs(self):
-        from types import SimpleNamespace
-        from thirties_core.background import BackgroundService
-        self.on_today("spoke bins today", "Sort the spoke bins")
-        span = self.planned("Sort the spoke bins")[0]
-        self.t._drop(span)
-        self.t._save_plan_after_change()
-        if "Sort the spoke bins" not in self.api.notes["n_today"]["body"]:
-            self.api.notes["n_today"]["body"] += "- [ ] Sort the spoke bins\n"
-        self.api.notes["n_today"]["body"] += "- [ ] Lube the chains\n- [ ] Patch the demo tubes\n- [ ] Oil the pedals\n"
-        sent = []
-        service = BackgroundService(self.sched.config, lambda title, text, kind: sent.append((kind, text)),
-                                    scheduler=self.sched, joplin_engine=self.services.joplin,
-                                    inference_engine=None, sync_engine=SimpleNamespace(sync=lambda: None))
-        service.manager = lambda: SimpleNamespace(tools=self.t, day_plan=self.t.day_plan)
-        service.send = lambda text, kind, **_: sent.append((kind, text))
-        service.today_sync(at("10:20"))
-        self.assertEqual(len(sent), 1, sent)
-        for title in ("Lube the chains", "Patch the demo tubes", "Oil the pedals"):
-            self.assertIn(title, sent[0][1])
-        self.assertNotIn("Sort the spoke bins", sent[0][1])
-
     def test_a_full_day_moves_the_lowest_item_on_and_the_users_line_takes_its_time(self):
         self.on_today("spoke bins today", "Sort the spoke bins")
         self.api.notes["n_today"]["body"] += "- [ ] Lube the chains\n"

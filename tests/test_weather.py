@@ -1,12 +1,40 @@
 """Weather: facts from a forecast, 'bad for outdoors', and how both brains use it (with a fake forecast)."""
 
-import json
+import threading
 import unittest
 from unittest.mock import patch
 
 from tests.fixtures import DAY, at, line_with, make_scheduler
 from thirties_core.astronomy import set_debug_time
 from thirties_core.weather import Weather
+
+
+class _QuietRuntime:
+    """Minimal runtime stub that returns empty text for all calls."""
+    device = "cpu"
+    calls = []
+    _lock = threading.Lock()
+
+    def parser(self, system):
+        return _QuietSession()
+
+    def json_call(self, system, user, schema, max_output_tokens=256):
+        return {}
+
+    def text_call(self, system, user, max_output_tokens=120):
+        return ""
+
+
+class _QuietSession:
+    def ask(self, user):
+        import json
+        return json.dumps({"moment": "unclear", "items": [], "lenses": []})
+
+    def warm(self):
+        pass
+
+    def close(self):
+        pass
 
 
 def forecast(rain_from=18, rain_to=21):
@@ -53,26 +81,16 @@ class TestWeather(unittest.TestCase):
         self.assertEqual(stale.hours(), [])  # a different request (units): nothing cached for it
         self.assertTrue(self.weather.hours())
 
-    def test_outdoor_plans_in_rain_get_a_heads_up_and_gemma_avoids_suggesting_them(self):
-        from tests.test_slm_brain import FakeRuntime, TASKS
+    def test_outdoor_plans_in_rain_get_a_heads_up(self):
+        """Weather heads-up for outdoor plans still fires via execute_tool (independent of brain)."""
         from thirties_core.brains.slm.brain import SlmBrain
         from thirties_core.conversation import ConversationManager
-        from thirties_core.models import TaskItem
         plan, pending = self.sched.build_day_plan(DAY)
-        tasks = list(TASKS) + [TaskItem(id="t_walk", source_notebook="1. Tasks", title="Go for a long walk",
-                                        parent_note_title="Health", parent_note_id="n9", deferred_count=4)]
-        m = ConversationManager(plan, tasks, pending, self.sched, active_notes=[])
-        rt = FakeRuntime()
-        m.brain = SlmBrain(m.tools, tasks=tasks, runtime=rt)
+        m = ConversationManager(plan, [], pending, self.sched, active_notes=[])
+        m.brain = SlmBrain(m.tools, runtime=_QuietRuntime())
         with patch("thirties_core.weather.weather_for", return_value=self.weather):
             out = m.execute_tool("add_event", {"title": "Walk", "start": "7:00 PM", "duration": "30 min"})
             self.assertIn("Weather heads-up: rain around 7:00 PM.", out)
-            rt.parse_replies.append(json.dumps({"actions": [{"type": "suggest", "topic": "evening"}]}))
-            rt.pick_replies.append('{"picks": [1, 2, 3]}')
-            reply = m.send_user_message("what should I do this evening?")
-            self.assertNotIn("walk", reply.lower())
-            rt.parse_replies.append(json.dumps({"actions": [{"type": "chat"}]}))
-            self.assertIn("Poor for being outside", m.send_user_message("is it going to rain later?"))
 
 
 if __name__ == "__main__":

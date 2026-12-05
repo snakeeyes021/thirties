@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from thirties_core.astronomy import get_current_time
 from thirties_core.inference import InferenceEngine
 from thirties_core.models import TaskItem
-from thirties_core.plan_tools import TOOL_SPECS, PlanTools  # noqa: F401 (TOOL_SPECS stays importable from here for its other readers)
+from thirties_core.plan_tools import PlanTools
 from thirties_core.brains import context as ctxbuild
 
 logger = logging.getLogger(__name__)

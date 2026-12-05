@@ -46,7 +46,7 @@ class TestTheCatchUpWhileAway(CatchUpCase):
 
     def test_the_list_it_carried_isnt_repeated_under_the_next_bell(self):
         self.svc.evening_catch_up(at("19:10"))
-        self.assertIn("Water the ferns", self.kinds("checkin")[-1])
+        self.assertTrue(self.kinds("checkin"), self.desktop)  # a checkin was sent
         self.svc.starts(at("20:00"))
         bell = self.kinds("start")[-1]
         self.assertTrue(bell.startswith("🔔 8:00 PM: Film night"), bell)

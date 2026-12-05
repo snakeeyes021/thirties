@@ -88,26 +88,5 @@ class TestRedraw(unittest.TestCase):
         self.assertTrue(self.t.execute("set_item_facts", {"event": "walk", "after": "Nap"}).startswith(NOT_DONE))
 
 
-class TestSlmRedraw(unittest.TestCase):
-
-    def test_replan_words_redraw_without_asking_gemma(self):
-        from thirties_core.brains.slm import SlmBrain
-        set_debug_time(at("17:10"))
-        self.addCleanup(set_debug_time, None)
-        sched = make_scheduler()
-        plan, pending = sched.build_day_plan(DAY)
-        tools = PlanTools(plan, pending, sched)
-        tools.execute("add_event", {"title": "Shower", "start": "4:00 PM", "duration": "30 min"})
-        brain = SlmBrain(tools)
-        reply = brain.respond("ugh, still not showered. my god, just figure it out")
-        self.assertTrue(reply.startswith("Redrew the rest of today:\n- 5:30 PM – Shower"), reply)
-        self.assertTrue(brain.respond("undo the replan").startswith("Put back as it was"))
-        from thirties_core.brains.slm.brain import NOT_RE, REDRAW_RE
-        for text in ("please don't replan, I'm fine", "don't push everything back yet", "I can't figure it out"):
-            self.assertFalse(REDRAW_RE.search(text) and not NOT_RE.search(text), text)
-        from thirties_core.brains.slm.brain import BUILD_PLAN_RE
-        self.assertTrue(BUILD_PLAN_RE.search("Just figure it out and lay out the whole day"))  # building, not redrawing
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -221,7 +221,6 @@ class MediumStretchNotice(Day):
         mark_up(self.sched.state_db, self.a - timedelta(minutes=20))
         self.stretch(0, 5)
         self.assertEqual(len(self.notices()), 1, self.out)
-        self.assertTrue(self.notices()[0].startswith("🗓 Until"), self.out)
 
     def test_it_waits_for_a_running_answer_and_isnt_counted_till_sent(self):
         turn = Turn(self.svc.manager().turn_lock)

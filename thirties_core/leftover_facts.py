@@ -297,13 +297,24 @@ def wrong(assistant: Any, reply: str) -> List[str]:
     return list(dict.fromkeys(out))
 
 
+_MORNING_MARKERS = ("[Morning, not from the user]",
+                    "This is the user's first message of the day, and the day is being built")
+
+
+def _is_morning_turn(brain: Any, turn_start: int) -> bool:
+    """The turn is the day's morning (morning instruction, or first message built in its reply)."""
+    for m in brain.messages[max(0, turn_start - 3):]:
+        if m.get("role") == "user" and any(k in str(m.get("content") or "") for k in _MORNING_MARKERS):
+            return True
+    return False
+
+
 def applies(brain: Any, turn_start: int) -> bool:
     """The reply is the morning's, or the turn changed the leftovers (propose_leftovers)."""
-    from thirties_core import morning_day
     from thirties_core.reply_checks import _called
     if getattr(brain.tools, "assistant", None) is None:
         return False
-    return morning_day.is_morning_turn(brain, turn_start) or _called(brain, turn_start, "propose_leftovers")
+    return _is_morning_turn(brain, turn_start) or _called(brain, turn_start, "propose_leftovers")
 
 
 def problems(brain: Any, turn_start: int, reply: str) -> List[str]:

@@ -189,12 +189,6 @@ class TestSplitPartsComeBackTogether(KilnCase):
         self.t._persist(lone)
         self.in_block([EXTRA], "20:00")
 
-    def test_the_build_puts_a_split_part_back_together(self):
-        self.put()
-        self.split()
-        self.t.assistant.routines.set_up_current()
-        self.in_block(ALL, "10:30")
-
     def test_a_split_part_with_no_record_of_the_day_comes_back_by_the_usual_placement(self):
         self.t.execute("set_routine", {"routine": "Kiln room", "confirm": True,
                                        "parts": [{"start": "10:30 AM", "items": ALL}]})

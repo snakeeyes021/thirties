@@ -912,6 +912,7 @@ class MockInferenceEngine:
     def __init__(self, responses: Optional[List[Dict[str, Any]]] = None) -> None:
         self.responses: List[Dict[str, Any]] = list(responses) if responses else []
         self.call_history: List[List[Dict[str, Any]]] = []
+        self._call_count = 0
 
     def set_next_response(self, response: Dict[str, Any]) -> None:
         self.responses.append(response)
@@ -925,11 +926,12 @@ class MockInferenceEngine:
         tools: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         self.call_history.append(list(messages))
+        self._call_count += 1
         if self.responses:
             return self.responses.pop(0)
         return {
             "role": "assistant",
-            "content": "I'm ready to help you plan your Thirties today.",
+            "content": f"I'm ready to help you plan your Thirties today. ({self._call_count})",
             "tool_calls": [],
         }
 

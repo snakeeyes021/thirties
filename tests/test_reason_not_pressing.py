@@ -11,26 +11,11 @@ import unittest
 
 from tests.fixtures import at
 from tests.test_today import TITLES, TodayTestCase
-from thirties_core import morning
 from thirties_core.astronomy import set_debug_time
 from thirties_core.lists import ListCatalog
 from thirties_core.models import TaskItem
 
 SEW = "Sew the bindery endpapers"
-
-
-class TestTheRule(unittest.TestCase):
-
-    def test_the_rule_is_in_what_the_model_reads_when_proposing(self):
-        from thirties_core.day_proposal import MORNING_INSTRUCTION, PROPOSAL_TOOL_SPECS
-        spec = next(s for s in PROPOSAL_TOOL_SPECS if s["name"] == "propose_day")
-        for text in (morning.POLICY, MORNING_INSTRUCTION, spec["description"]):
-            self.assertIn("pressing, urgent or due only when its urgency", text)
-            self.assertIn("otherwise give the real reason you chose it, or none", text)
-
-    def test_the_morning_doesnt_ask_for_what_is_pressing(self):
-        from thirties_core.day_proposal import MORNING_INSTRUCTION
-        self.assertNotIn("what's pressing first", MORNING_INSTRUCTION)
 
 
 class TestNoUrgencyNoPressingWords(TodayTestCase):

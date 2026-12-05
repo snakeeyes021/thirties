@@ -278,7 +278,6 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
     yesterday = pt.plan_for(day - timedelta(days=1))
     now = pt._now()
     unmarked = unreviewed_spans(yesterday.spans, now, yesterday.day_start)
-    assistant.settle_moot(yesterday, now, ctx)  # yesterday's breakfast isn't eaten today (10-29): it ends
     done_titles = {s.title.strip().lower() for p in (yesterday, pt.plan_for(day)) for s in p.spans
                    if s.status == SpanStatus.DONE}
 

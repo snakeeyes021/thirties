@@ -55,5 +55,12 @@ class TestTheRepoGuard(unittest.TestCase):
         self.assertEqual(hygiene.new_paths(before, hygiene.snapshot(root)), ["docs", "state.sqlite"])
 
 
+class TestDeletedModules(unittest.TestCase):
+
+    def test_classic_enforcement_modules_are_gone(self) -> None:
+        for rel in hygiene.DELETED_MODULES:
+            self.assertFalse((hygiene.ROOT / rel).exists(), f"{rel} should have been deleted")
+
+
 if __name__ == "__main__":
     unittest.main()

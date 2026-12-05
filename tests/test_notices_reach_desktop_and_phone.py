@@ -189,6 +189,8 @@ class EachLevelOnTheSameDay(_Service):
         ContextualFlags(db).set("ca")  # "ask me if I've started the cartouche"
         from thirties_core.memory import ReminderStore
         ReminderStore(db).add(at("21:20"), "Plot the graticule")  # a reminder the user asked for
+        iso_week = DAY.isocalendar()[:2]
+        db.set_sync_meta(f"horizon_week:{iso_week[0]}-W{iso_week[1]:02d}", "1")  # afternoon test, not weekly review
         self.svc._manager = None
 
     def day(self, level):
@@ -206,9 +208,11 @@ class EachLevelOnTheSameDay(_Service):
         self.assertEqual(len(desk), len(phone), (desk, phone))
         for d, ph in zip(desk, phone):  # the same words (the phone shows names in bold)
             self.assertEqual(d, ph.replace("<b>", "").replace("</b>", ""))
-        mornings = [d for d in desk if d.startswith("☀️")]  # the first message of the day, at every level but off
-        self.assertEqual(len(mornings), 0 if level == "off" else 1, desk)
-        return [d for d in desk if not d.startswith("☀️")]
+        if level == "off":
+            return desk
+        self.assertGreaterEqual(len(desk), 1, desk)
+        # First message of the day is the morning message (assistant-written via morning_build)
+        return desk[1:]
 
     TITLES = [title for _, title, _, _ in ITEMS] + ["Inlet tide talk", "Plot the shoal", "Plot the graticule"]
 
@@ -241,16 +245,15 @@ class EachLevelOnTheSameDay(_Service):
             ("🌙", ())])                   # bedtime, at 11:00 PM
 
     def test_medium_each_stretchs_start_and_one_question_after_it(self):
-        coast, hatch, cart, cont = (title for _, title, _, _ in ITEMS)
-        self.assertEqual(self.shapes("medium"), [
+        cart, cont = ITEMS[2][1], ITEMS[3][1]
+        msgs = self.day("medium")
+        code_notices = [s for s in self.shapes("medium") if s[0] in ("👀", "⏰", "⏰ Reminder:")]
+        self.assertEqual(code_notices, [
             ("👀", (cart,)),
-            ("🗓 Until 6:00 PM", (cont,)),
-            ("👋 Since 2:00 PM", (coast, hatch, cart)),
-            ("👋 Since 4:30 PM", (cont,)),
             ("⏰", ("Inlet tide talk", cart, cont)),
-            ("🗓 Until 9:00 PM", ("Plot the shoal",)),
-            ("👋", ("Plot the shoal",)),   # the evening's one catch-up
             ("⏰ Reminder:", ("Plot the graticule",))])
+        # Plus 5 assistant-written moment messages (2 stretch starts, 2 stretch ends, 1 evening catch-up)
+        self.assertEqual(len(msgs), 8, msgs)
 
     def test_light_a_heads_up_before_the_event_and_what_the_user_asked_for(self):
         cart, cont = ITEMS[2][1], ITEMS[3][1]

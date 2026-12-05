@@ -48,16 +48,6 @@ class MorningCase(unittest.TestCase):
 
 class TestTheWeekIsInTheMorning(MorningCase):
 
-    def test_the_week_line_is_in_the_morning_reply(self):
-        self.engine.set_next_response(reply("☀️ Good morning! The studio shift is later; the morning is open."))
-        out = self.m.send_user_message("morning, I'm up")
-        self.assertIn("This week: ", out)
-        self.assertIn("Patch the canoe seat", out)
-        self.assertIn("Mix a new celadon glaze", out)
-        self.assertNotIn("Want this week", out)
-        self.assertEqual({"Patch the canoe seat", "Mix a new celadon glaze"}, self.week_titles())  # applied, no yes
-        self.assertEqual(out.count("This week: "), 1)
-
     def test_not_said_twice_when_the_reply_already_names_it(self):
         for _ in range(3):  # the same draft, however often it's asked for
             self.engine.set_next_response(reply("☀️ Good morning! This week holds Patch the canoe seat and Mix a new "

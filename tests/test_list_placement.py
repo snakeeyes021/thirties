@@ -10,7 +10,7 @@ from thirties_core.astronomy import set_debug_time
 from thirties_core.joplin_engine import checklist_tasks
 from thirties_core.joplin_writeback import WriteLog
 from thirties_core.lists import ListCatalog
-from thirties_core.placement_lists import DropBoxScopes, Placement, dropbox_offer
+from thirties_core.placement_lists import DropBoxScopes, Placement
 from thirties_core.plan_tools import NOT_DONE, PlanTools
 
 ERRANDS = "# Active\n- [ ] Call the bank\n- [ ] Buy stamps\n\n# Probation\n- [ ] Learn to juggle\n"
@@ -142,19 +142,6 @@ class TestPlacement(ListsTestCase):
         self.assertTrue(self.body("n_quick").endswith("- [ ] Check the fan noise\n"))
 
 
-class TestSmallModel(ListsTestCase):
-    """The on-device brain doesn't choose: Python takes a clearly best list, else the drop box."""
-
-    def test_clear_best_list_else_the_drop_box(self):
-        from thirties_core.brains.slm.brain import SlmBrain
-        from thirties_core.brains.slm.parse import Action
-        brain = SlmBrain(self.t, tasks=list(self.services.tasks))
-        out, _ = brain._do_task_add(Action("task_add", {"title": "Clean the windows"}))
-        self.assertTrue(out.startswith("Added 'Clean the windows' to Home"), out)
-        out, _ = brain._do_task_add(Action("task_add", {"title": "Ask Dana about the trip"}))
-        self.assertTrue(out.startswith("Added 'Ask Dana about the trip' to Quick Inbox"), out)
-
-
 class TestDropBox(ListsTestCase):
 
     def test_scope_one_box_covers_everything_several_their_own_notebooks(self):
@@ -191,16 +178,6 @@ class TestDropBox(ListsTestCase):
         writes = WriteLog(self.sched.state_db).since("")
         self.assertEqual({w["note_id"] for w in writes}, {"n_quick", "n_errands"})  # both notes, both logged
         self.assertEqual(stamps.parent_note_id, "n_errands")
-
-    def test_the_offer_comes_now_and_then_in_the_afternoon(self):
-        p = Placement.for_assistant(self.t.assistant)
-        db = self.sched.state_db
-        self.assertEqual(dropbox_offer(p, db, at("09:00")), "")  # not first thing
-        offer = dropbox_offer(p, db, at("14:00"))
-        self.assertIn("3 things are waiting in Quick Inbox", offer)
-        self.assertEqual(dropbox_offer(p, db, at("15:00")), "")  # not again so soon
-        self.assertEqual(dropbox_offer(p, db, at("14:00", 3)), offer)
-
 
 if __name__ == "__main__":
     unittest.main()

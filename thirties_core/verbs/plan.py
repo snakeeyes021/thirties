@@ -69,7 +69,12 @@ def now_of(ctx: VerbContext) -> datetime:
 
 def today_of(ctx: VerbContext, now: Optional[datetime] = None) -> date:
     g = gen_of(ctx)
-    return get_diurnal_date(now or now_of(ctx), lat=g.latitude, lon=g.longitude, tz_name=g.timezone)
+    computed = get_diurnal_date(now or now_of(ctx), lat=g.latitude, lon=g.longitude, tz_name=g.timezone)
+    plan_tools = getattr(ctx, "plan_tools", None)
+    day_plan = getattr(plan_tools, "day_plan", None)
+    if day_plan is not None and day_plan.target_date == computed + timedelta(days=1):
+        return day_plan.target_date  # pre-sunrise: plan is for the coming day
+    return computed
 
 
 def stamp_of(ctx: VerbContext) -> str:

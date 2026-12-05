@@ -233,31 +233,6 @@ class TestThePromptsLists(PlanCase):
         self.assertIn(f"l:{self.novak.id}", text)
 
 
-class TestPeriodProposal(unittest.TestCase):
-    """The new week's offer: what comes from the month's plan under one heading, said once; nested items named."""
-
-    def setUp(self):
-        set_debug_time(at("10:00", 4))  # Monday Oct 19: a new week
-        self.addCleanup(set_debug_time, None)
-        self.sched = make_scheduler()
-        self.tasks = nested_tasks()
-        plan, pending = self.sched.build_day_plan(DAY + timedelta(days=4))
-        self.t = PlanTools(plan, pending, self.sched, services=Services.for_db(self.sched.state_db, self.tasks))
-        from thirties_core.horizons import HorizonPlanner, parse_period
-        self.hp = HorizonPlanner(self.t)
-        month = parse_period("this month", DAY + timedelta(days=4))
-        for title, under in (("Harbor Water", ""), ("final reading", "Gas account")):
-            self.hp.pin(find(self.tasks, title, under), month)
-
-    def test_nested_items_are_named_with_their_parents_in_one_line(self):
-        text = self.hp.offer_session()
-        self.assertEqual(len(text.splitlines()), 1, text)  # a notice: one line, no question
-        self.assertNotIn("from the plan for", text)
-        self.assertIn("Utility accounts › Harbor Water", text)
-        self.assertIn("Moving out › Gas account › final reading", text)
-        self.assertNotIn("?", text)
-
-
 class TestTheMorningReply(unittest.TestCase):
     """The reply that builds the day lists it once: no what's-next slice under it; the replies after it keep it."""
 
