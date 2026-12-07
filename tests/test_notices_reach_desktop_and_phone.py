@@ -208,11 +208,8 @@ class EachLevelOnTheSameDay(_Service):
         self.assertEqual(len(desk), len(phone), (desk, phone))
         for d, ph in zip(desk, phone):  # the same words (the phone shows names in bold)
             self.assertEqual(d, ph.replace("<b>", "").replace("</b>", ""))
-        if level == "off":
-            return desk
-        self.assertGreaterEqual(len(desk), 1, desk)
-        # First message of the day is the morning message (assistant-written via morning_build)
-        return desk[1:]
+        # The user is already marked up at 7:40 AM, so morning_hello does not fire in the afternoon.
+        return desk
 
     TITLES = [title for _, title, _, _ in ITEMS] + ["Inlet tide talk", "Plot the shoal", "Plot the graticule"]
 
