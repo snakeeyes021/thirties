@@ -2,6 +2,7 @@
 outbox draining through the peer, the sync schedule, reading the desktop app's sync settings, and failures
 (the peer down, a sync conflict, a locked target, a sign-in or password needed)."""
 
+from tests.fixtures import temp_dir
 import hashlib
 import io
 import json
@@ -17,7 +18,7 @@ from pathlib import Path
 import unittest.mock
 from unittest.mock import MagicMock
 
-from tests.fixtures import make_scheduler
+from tests.fixtures import line_with, make_scheduler
 from thirties_core import joplin_peer as jp
 from thirties_core.config import ThirtiesConfig
 from thirties_core.joplin_peer import (CliResult, JoplinPeer, JoplinRouter, Presence, WriteFence, classify,
@@ -211,7 +212,7 @@ def make_desktop_profile(root, target=5, settings=None, db_settings=None, e2ee=F
 class PeerCase(unittest.TestCase):
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="thirties_peer_"))
+        self.tmp = Path(temp_dir("thirties_peer_"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         home = unittest.mock.patch.object(Path, "home", return_value=self.tmp / "home")  # never the real Joplin
         home.start()
@@ -528,7 +529,7 @@ class TestFailures(PeerCase):
         self.runner.on_sync = lambda: self.peer_db(conflicts=[("c1", "Today")])
         self.assertEqual(self.peer.tick(), "synced")
         self.assertEqual([c["title"] for c in self.peer.status["conflicts"]], ["Today"])
-        self.assertIn("“Today” crossed with one from another device", self.told[0])
+        line_with(self.told[0], "“Today”", "another device")
         self.runner.on_sync = None
         self.clock.advance(jp.SYNC_EVERY)
         self.peer.tick()

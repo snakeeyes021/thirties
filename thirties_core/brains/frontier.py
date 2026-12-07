@@ -1,65 +1,49 @@
-"""Frontier brain: drives a large model (Gemini today) with one rich prompt.
+"""Frontier brain: drives a large model (Gemini today) with a principles prompt and the 21 consolidated verbs.
 
-The model sees the whole schedule and the full Joplin backlog, and acts by
-emitting tool calls that ``PlanTools`` executes. It speaks only in clock times;
-all time math happens in the tools. After each round the brain shows the model
-its tool results, so it can react to conflicts or read-only lookups, and it
-checks the model's claims against the real state change.
+Per docs/THE_LINE.md, this module only orchestrates. Each turn it:
+
+1. builds the model's context (``brains/context.py``: the principles prompt, their rules and ways, the day with
+   its marks, what changed since the last turn, recent corrections);
+2. lets the model call verbs, and runs exactly what it called through ``verbs.run`` (every write reports what
+   it changed, what clashes or breaks are left, and an undo id);
+3. feeds the model its reports, and asks again, once and neutrally, when the reply and the reports disagree
+   (a claimed change no report shows; a conflict or broken fact left that the reply doesn't mention) or when the
+   reply is empty or unreadable.
+
+Nothing the model writes is ever deleted or substituted. The only edits to a reply are a declared private block
+(``<read>...</read>``, the model's reading of the situation, logged and never shown) and the ``[quiet]`` protocol
+token, which means "send nothing".
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
-from datetime import date, timedelta
-from typing import Any, Dict, List, Optional
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
 
-from thirties_core.astronomy import get_current_time, get_diurnal_date
-from thirties_core.clock import format_clock
-from thirties_core.goals import prompt_lines as goal_check_lines
+from thirties_core.astronomy import get_current_time
 from thirties_core.inference import InferenceEngine
-from thirties_core.lists import ListCatalog, urgency_label
-from thirties_core.messages import now_section
 from thirties_core.models import TaskItem
-from thirties_core.plan_tools import NOT_DONE, READ_ONLY_TOOLS, TOOL_SPECS, PlanTools
+from thirties_core.plan_tools import PlanTools
+from thirties_core.brains import context as ctxbuild
 
 logger = logging.getLogger(__name__)
 
-MAX_ROUNDS = 3
-
-ACTION_CLAIM_PATTERN = re.compile(
-    r"\b(?:i\s+have|i\'ve|i\s+did|i)\s+(?:(?:\w+ly|now|already|just)\s+)?(?:cleared|scheduled|allocated|updated|set|assigned|removed|reverted|corrected|locked|finalized|put|placed|moved|added|shifted|extended|blocked)\b"
-    r"|\b(?:plan|schedule|work\s+shift|blocks?)\s+(?:has\s+been\s+)?(?:updated|cleared|scheduled|finalized|locked|set)\b"
-    r"|\bday\s+plan\s+finalized\b",
-    re.IGNORECASE,
-)
+MAX_ROUNDS = 6        # model calls in one pass of a turn (a lookup, the changes, the answer)
+RETRY_ROUNDS = 3      # model calls in a retry
+QUIET = "[quiet]"     # the protocol token for "nothing to say": the whole reply, and nothing else
 
 
-def render_tool_specs() -> str:
-    lines = []
-    for spec in TOOL_SPECS:
-        params = spec["parameters"]
-        sig = ", ".join(p if p in spec["required"] else f"{p}?" for p in params)
-        lines.append(f"- {spec['name']}({sig}): {spec['description']}")
-        for p, desc in params.items():
-            lines.append(f"    {p}: {desc}")
-    return "\n".join(lines)
-
-
-ROLE_BADGES = {
-    "routine": " [Routine: done every day, in order]",
-    "today": " [Today's list: what the user means to do today]",
-    "menu": " [Menu: options to pick from when there's free time]",
-    "list": " [List]",
-    "project": " [Project: a one-off with an end]",
-    "backlog": " [Project backlog: plan time on the project as one item ('<project> dev'), never single tickets]",
-    "dropbox": " [Drop box: for new things with no obvious list; never suggest its items as they are]",
-    "reference": " [Reference / wishlist: never suggest unless asked]",
-}
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
 
 
 class FrontierBrain:
     """Single-prompt brain for large-context frontier models."""
+
+    CHECK_PREFIX = "[System check, not from the user] "
 
     def __init__(
         self,
@@ -73,501 +57,416 @@ class FrontierBrain:
         self.tasks = list(tasks or [])
         self.active_notes = list(active_notes or [])
         self.messages: List[Dict[str, Any]] = []
+        self.last_undo_ids: List[str] = []   # the undo ids of the last turn's real writes (the chat's Undo buttons)
+        self.last_reports: List[Dict[str, Any]] = []  # that turn's verb reports, in order (the eval reads these)
+        self._earlier_days: Optional[Dict[str, Any]] = None
+        self._turn: Dict[str, Any] = {}
         self.reset()
+        # --- a small helper call to the same engine and model (occasion_helper.py) ---
+        from thirties_core.occasion_helper import offer
+        offer(tools, self.ask_json)
+        # --- end helper call ---
+
+    def ask_json(self, system: str, user: str) -> Optional[Dict[str, Any]]:
+        """One small call to the same engine and model as the main turn: the first JSON object of the reply, or
+        None on any failure (an error, a timeout, the engine unavailable). It goes through the same engine, so it
+        counts like any other call (the usage-limit fallback applies)."""
+        from thirties_core.occasion_helper import first_json
+        try:
+            reply = self.inference_engine.chat(messages=[{"role": "system", "content": system},
+                                                         {"role": "user", "content": user}])
+        except Exception as e:
+            logger.info("The helper call failed: %s", e)
+            return None
+        if not isinstance(reply, dict) or reply.get("error"):
+            return None
+        return first_json(reply.get("content"))
 
     def reset(self) -> None:
         """Start a fresh transcript with an up-to-date system prompt."""
         self.messages = [{"role": "system", "content": self.build_system_prompt()}]
 
-    def _is_today(self, now) -> bool:
-        plan = self.tools.day_plan
-        gen = self.tools.scheduler.config.general if self.tools.scheduler else None
-        lat = gen.latitude if gen else 40.7128
-        lon = gen.longitude if gen else -74.0060
-        return plan.target_date == get_diurnal_date(now, lat=lat, lon=lon, tz_name=plan.day_start.tzinfo)
+    # ------------------------------------------------------------------------------------------------------
+    # the model's context
+    # ------------------------------------------------------------------------------------------------------
 
-    def build_system_prompt(self) -> str:
-        plan = self.tools.day_plan
-        now = get_current_time(plan.day_start.tzinfo)
-        is_today = self._is_today(now)
-        date_str = plan.target_date.strftime("%A, %B %d, %Y")
-        if is_today:
-            when = f"Today, {date_str}. Current time: {format_clock(now)}."
-        else:
-            when = f"{date_str} (not today; today is {now.strftime('%A, %B %d')})."
+    def _call_lines(self) -> bool:
+        """Whether this engine's transport carries tool calls as CALL lines in text (every transport today).
+        Native function calling gets the declarations alone; a text transport also gets the compact menu."""
+        return not getattr(self.inference_engine, "native_tools", False)
 
-        avail = plan.availability(now if is_today else None)
-        services = self.tools.services
-        assistant = self.tools.assistant
-        profile = services.profile.as_markdown() if services and not services.profile.is_empty() else "(empty so far)"
-        stale = goal_check_lines(services.profile.sections(), self.tools.today()) if services else []
-        if stale:  # A7: weeks-old goals fed stale suggestions (for a goal already finished)
-            profile += ("\n\nGOALS TO CHECK (not checked in a while: before suggesting anything for one, ask the user "
-                        "once whether it's still current, done or dropped, and record it with check_goal)\n"
-                        + "\n".join(stale))
-        memory = "\n".join(f"- {n.text} (id {n.id})" for n in services.memory.notes()) if services else ""
-        stats = "\n".join(f"- {f}" for f in assistant.statistics_facts()) if assistant else ""
-        weather = "\n".join(f"- {f}" for f in assistant.weather_facts()) if assistant else ""
-        weather = weather or "- No forecast available."
-        review_block = ""
-        lasting = ""
-        if assistant is not None and self.tools.scheduler:
-            from thirties_core.item_facts import lasting_lines
-            try:
-                assistant.settle_moot()  # gone moot (lunch once dinner's begun) isn't waiting for an outcome
-            except Exception as e:
-                logger.warning("Settling moot items failed: %s", e)
-            lines = lasting_lines(self.tools._lasting())
-            if lines:
-                lasting = ("EVERY DAY (what the user said holds for these items every day; the tools keep it)\n"
-                           + "\n".join(f"- {line}" for line in lines) + "\n\n")
-        if services and self.tools.scheduler:
-            from thirties_core.stats import unreviewed_spans
-            since = plan.day_start - timedelta(days=1)
-            recent = self.tools.scheduler.state_db.get_spans_between(since, now)
-            waiting = unreviewed_spans(recent, now, since)
-            if waiting:
-                review_block = ("WAITING FOR AN OUTCOME (record with log_outcome when the user mentions them; don't ask "
-                                "about them after each report: what's not marked yet is shown with the status)\n"
-                                + "\n".join(f"- {s.start_dt.strftime('%a')} {format_clock(s.start_dt)} – "
-                                             f"{format_clock(s.end_dt)}: {s.title} id={s.id}" for s in waiting[-8:])
-                                + "\n\n")
+    def _thoughts_native(self) -> bool:
+        """Whether the engine returns the model's own thinking apart from its reply."""
+        return bool(getattr(self.inference_engine, "returns_thoughts", False))
 
-        day_setup = (assistant.routines.prompt_section() + assistant.proposals.prompt_section()) if assistant else ""
-        pending = [s for s in plan.spans_in_view() if s.tentative]
-        invites = "\n".join(
-            f"- {s.title}, {format_clock(s.start_dt)} – {format_clock(s.end_dt)} id={s.id}" for s in pending
-        ) or "None"
-        from thirties_core.morning import POLICY as policy  # the one written rule for proposing (A1)
+    def _transport_note(self) -> str:
+        """The static part of the prompt that depends on how the engine carries calls and thoughts."""
+        from thirties_core.verbs import specs
 
-        return f"""You are Thirties, the user's personal planning assistant: an astute executive assistant for their time. You help them plan, re-plan and review their day in conversation, absorb the messiness of real life, and keep their schedule accurate.
+        parts: List[str] = []
+        if not self._thoughts_native():
+            parts.append("## YOUR PRIVATE READ\nStart every message with one private block, "
+                         "<read>...</read>: your read of the situation (the four questions under \"Read the "
+                         "situation first\") in a few lines. The user never sees it. Then your tool calls, then "
+                         "your reply to the user.")
+        if self._call_lines():
+            parts.append(
+                "## HOW TO CALL THE TOOLS\n"
+                "Put each tool call on its own line, exactly in this form, before your reply:\n"
+                "CALL place {\"title\": \"Guitar practice\", \"start\": \"16:00\", \"minutes\": 30, "
+                "\"overlap\": \"make_room\"}\n"
+                "CALL record {\"item\": \"p:3fa9c1d2e4b0\", \"status\": \"started\", \"started_at\": \"10:44\"}\n"
+                "CALL lines are hidden from the user. After your calls run you get each tool's report as JSON, "
+                "and then write your reply.\n\n"
+                "Tools:\n" + specs.render_verb_menu())
+        return "\n\n".join(parts)
 
-PLANNING DATE: {when}
-Sunrise {format_clock(plan.sunrise)}, sunset {format_clock(plan.sunset)}. This day runs from {format_clock(plan.day_start)} until {format_clock(plan.day_end)} tomorrow morning, so tonight belongs to this day.
-Open blocks (half-hour chunks) still ahead: {avail["daylight_open"]} in daylight, {avail["dark_open"]} in the dark.
+    def build_system_prompt(self, user_text: str = "") -> str:
+        """The system text for this turn (context.build: stable parts first)."""
+        now = get_current_time(self.tools.day_plan.day_start.tzinfo)
+        text, turns = ctxbuild.build(self.tools, now, user_text, self.messages, after_prompt=self._transport_note())
+        self._earlier_days = turns[0] if turns and str(turns[0].get("content", "")).startswith(
+            ctxbuild.CONTEXT_PREFIX + "Earlier days") else None
+        return text
 
-{now_section(self.tools) if is_today else ""}SCHEDULE
-{self.tools.schedule_text(upcoming_from=now if is_today else None)}
+    def _view(self) -> List[Dict[str, Any]]:
+        """What the model reads: the system text, a line on the earlier days, today's conversation."""
+        system = self.messages[0] if self.messages and self.messages[0].get("role") == "system" else \
+            {"role": "system", "content": ""}
+        return [system] + ([self._earlier_days] if self._earlier_days else []) + ctxbuild.chat_turns(self.messages)
 
-UNCONFIRMED CALENDAR INVITES
-{invites}
+    def _tool_declarations(self) -> List[Dict[str, Any]]:
+        from thirties_core.verbs import specs
+        return specs.gemini_declarations()
 
-{day_setup}{review_block}{lasting}BACKLOG
-{self.build_backlog_summary()}
-
-USER PROFILE (what you know about the user's life; keep it current with update_profile)
-{profile}
-
-YOUR MEMORY NOTES (how things work for this user; add with remember, delete with forget)
-{memory}
-
-STATISTICS (computed from what actually happened)
-{stats}
-
-WEATHER (from the forecast)
-{weather}
-
-HOW TO CHANGE THE SCHEDULE
-Put each tool call on its own line, exactly in this form, then write your reply to the user as normal text:
-CALL add_event {{"title": "Gardening", "start": "5:00 PM", "duration": "2 hours"}}
-CALL update_event {{"event": "<id from the schedule>", "shift": "+1 hour"}}
-CALL lines are hidden from the user. After your calls run you will see their results and can adjust or finish your reply.
-
-Tools:
-{render_tool_specs()}
-
-RULES
-1. Change the schedule, or the structure of the user's lists in Joplin (break_down_task, edit_list_item), only when the user asks or agrees to a proposal (adding to a list: rule 9). When they ask for ideas or suggestions, propose and ask; don't change anything.
-2. Every change needs a CALL. Never say something was scheduled, moved or removed without the CALL that does it. Tool results are notes for you, not the user: never quote them or mention tools; say what happened, or ask what you need to, in your own words.
-3. Give times as clock times. Say AM or PM only where it could be mistaken: the first time if it isn't obvious from the current time, whenever a time crosses noon or midnight from the one before, and on a bare hour that's ambiguous. Never work out end times or durations yourself; the tools do all time math and report the exact result.
-4. Use the statistics: propose durations from how long things really take the user, and if a heads-up says the day holds more than they usually get through, say so once, kindly, and offer what could move.
-5. To change something already on the schedule, use update_event or remove_event with its id. For example, "work went til 4:30" means updating the work item's end. Don't recreate items, and don't touch items the user didn't mention.
-6. A result starting with {NOT_DONE} means nothing changed. Tell the user plainly and offer a way forward. Calendar commitments are never overwritten.
-7. Daylight and dark are physical facts, not rules about what belongs when. Only consider them when it physically matters (a daylight hike) or the user has said what they prefer.
-8. Changes are live the moment you make them. There is no separate step to save, confirm, "lock in" or finalize a plan, so never offer one.
-9. Scheduling versus lists. When the user names something to do, call match_backlog. "Same task": schedule it with that task_id. "Only similar": don't assume or correct them; ask whether it's that item (quote it) or something new. "Nothing": schedule it as a new item. Add to a list (add_task) when they ask, or when it's clearly a to-do they'll want to track (not meals or routines). Choose the list and section yourself, with a short reason, and say where it went; never ask the user where it goes. When no list is obvious, use the drop box. When they want it both added and scheduled, do both in one add_task call by giving it start (and duration), so the two stay linked.
-10. Backlog: bring it up only when the user is deciding how to use open time or asks for ideas, not after every change. Recommend specific, concrete actions, not whole notes or reference lists such as shopping lists. Each note says what it's for, and items say how pressing they are (now, soon, by a date; unmarked is no hurry): favour what's pressing, and never push someday or reference items. When the user says how pressing something is, record it with set_urgency. For an item deferred 3 or more times, be honest and kind once in a conversation: suggest a single 30-minute start, breaking it down, or dropping it. Don't repeat it if the user didn't take it up.
-11. Answer in the user's terms, with only what this reply needs. Use their units: if they count in chunks or blocks, so do you ("you have two open chunks at 3:00 PM"); otherwise use clock times and hours. Mention how long something takes only when length or fit is the question. List a plan (a proposal too) one item per line, start time first, in the user's own short words ("- 4:00 PM – Feed fish"), with no durations; each item ends when the next begins, so add an end time only before a gap ("(until 7:00 PM)"). Never write a running paragraph of times, and never mention ids or block numbers. Be concise.
-12. Track what actually happens. When the user says they did, finished, skipped or are still on something, record it with log_outcome, only for the items they named (doing Journal doesn't mean the shower happened). Ask about something not reported at most once; if they don't say, leave it. If they don't say when, estimate and pass estimated=true. For something worked on over time (project time), done means a session and it stays open; pass finished_for_good=true only when they say it's finished for good. After the user reports something, don't ask about the rest of the block or other items they didn't mention ("Did you get to X?"): what's not marked yet is shown with the status. If they mention how they feel, log_energy. When they say when they woke, went to sleep, or started or finished work (or answer the morning or end-of-work question), record it with log_day_times.
-13. Learn. When you learn something lasting about the user's life (a habit, a goal, a preference), add it with update_profile and mention that you did. When you learn how something works for them (what a notebook or section means, how they like things done), save it with remember. Your notes and the profile are shown to you in every conversation.
-14. Other days: every schedule tool takes a day ("tomorrow", "Monday", "Oct 20"). Use it for anything not on the day being planned; it goes on that day's plan and reaches the Today list that morning (say so). Things for a later day with no time: add_to_today with that day. Bigger picture: the user's lists are their goals, and each item belongs to a horizon (day, week, month, year, someday; set_horizon when they say so). A week plan is items dropped into the week (or onto a day of it), a month plan into the month, a year plan into the year; pin_to_period and unpin_from_period change one item, show_period answers "what's on this week?", and planning a week, month or year is propose_period (Python lists the candidates and their facts; you pick and say why), applied with apply_period_proposal when the user agrees, also after a planning offer Thirties sent. Plan days from the week's plan. Past conversations are available through search_history, list_conversations and read_conversation; use them when the user refers to an earlier discussion.
-15. One item per thing. Things done at the same time (an audiobook during dinner, working on two things at once) are separate items sharing the time: just add each at its time. Never join two things into one title.
-16. A task that keeps getting put off, or that the user calls too big or hard to start, can be broken into 3 to 6 small, concrete steps. Propose them; once the user agrees, write them with break_down_task, and offer to schedule the first step.
-17. "Remind me to X" is a thing to do: set_reminder puts it on the plan (and today's list) with a ping when it's time; if they give no time, choose a sensible one and say it. Only a bare message the user asks for as a ping or alarm ("ping me at 3 that the laundry's done") is ping_only; call that a ping or an alarm, never a "reminder". If they say there's no need to keep asking about something, or to stop check-ins, use mute_checkins.
-18. Mornings: an unmarked item from yesterday is unknown, not "not done", and never moves into today by itself. Meals, routines, appointments and anything tied to a time that's gone simply end. The schedule just IS the schedule: what you propose (propose_day, propose_leftovers) takes effect at once, with no approval step, and you tell the user as a notice, not a question. Leftovers are kept at a natural horizon (today's go straight on the plan) or proposed for dropping (applied by itself after that day). A drop only means \"stop rolling it over\": the item stays on its list, untouched. Archive it (leftover_action archive) only when the user explicitly wants it gone (\"delete it\", \"I'm never doing that\"); a bare \"drop it\" is a drop. Everything is in the app's Before today tab, and you act on the same records: when the user says one is done, keep it, drop it, accept it or bring it back, call leftover_action; to move one, place_leftover. A yes or 👍 accepts the proposals as they stand (apply_rollover). Ask only when something meant for today doesn't fit. Never ask about the same item again.
-19. Time is told in half-hour blocks, like reading a piano roll. Items keep their real times (the tools show them, with the block each is in); blocks are how the day is shown. A schedule or list is told by blocks: each row is a block and what's in it, things at the same time joined with + ("- 10:30 – Personal call + Break"); when one thing ends and another begins within a block, the block's time, then each on its own line; consecutive blocks with the same things are one row. Asked about one item, give its real time and its block ("Your Uber is at 12:15, in the 12:00 block"). Never change a time the user gave: 12:15 is never "12:00". Exact minutes for everything only if asked (list_schedule exact=true). Never put the word "thirty" next to a time: say block or chunk. Things set by someone else's clock (appointments, rides, flights, shows, calls at a set time) are fixed: they keep their exact time and never slide; for an unclear case, say fixed=true or false when adding it. The time now is said as it is ("it's 8:41"), never as its block. Items may overlap, nest or coincide: adding or moving one never moves, trims or splits another unless the user asks ("push everything to make room": push_later), and things sharing time are told as one entry ("Garden app dev + Recipe app dev"). Only fixed things conflict. When a result says they may not go together and the user didn't say, ask once ("Alongside the shower, or push the shower and what follows back?"); if the answer holds generally, record it with set_sharing.
-20. Weather: when suggesting or planning something outdoors (a walk, a run, yard work, errands on foot), check the forecast; don't suggest it into rain or bad weather, and if the user plans it there (a tool result says "Weather heads-up"), mention it once, briefly, with a better time if there is one.
-21. Today's list versus the plan: the list is what the user means to do today (their Today note); the plan is when. Everything put on today's plan goes on the list by itself. When the user says they'll do something today without a time, or agrees to a day's list, put it on the list with add_to_today. "Pencil it in" or "maybe today" is pencil_in: on the list with no time (off the plan if it was on it); say it as "on today's list, no time yet". Mornings start from the list.
-22. The plan changes only when the user asks or agrees. When they report running late or behind, record what happened (log_outcome) and leave the rest of the plan alone; speak up only if a fixed commitment (calendar, work) is at risk, once. "Push everything back" by an amount is push_back (it moves what's past and not marked too). When they ask for a new plan ("replan", "you sort it out"), call redraw: Python lays the rest of today out again in order, around fixed things, and says what doesn't fit; then show the new plan, and if something didn't fit, ask whether to plan it tomorrow or let it go. Record constraints with set_item_facts as soon as the user states them (after X, not before a time, needs daylight, stays put) so every redraw keeps them; when they say it holds every day ("dinner takes an hour", "fish food is at 5", "Journal goes with the shower", "nothing outside until after the shower"), add every_day=true. Nothing is done until the user says so: items not reported are still to do. Whenever you say where the user is now ("you're in the 10:00 block…"), what's not marked yet (see NOW) goes right after it, under "Not marked yet:", one item per line, no times; never items of the block they're still in, and not again once the user has seen them.
-23. Routines and daily anchors go on the plan by themselves each morning, at their usual times (ROUTINES AND DAILY ANCHORS shows what's on, each routine's schedule and placement): never ask whether to add them, and never say they haven't been scheduled. To place one differently today, or one that's only on request, use put_routine: give each thirty its start and the steps done in it, in the routine's order; that becomes its usual placement. When the user says it's how it always goes, set_routine confirm=true. Record how often a routine repeats, when it was last done, or where a missed part goes (its fallback) with set_routine. If a part was missed, pick its new spot from the free time, guided by its fallback. To skip a routine, use skip_routine; if the user didn't say how, ask its three choices in one short question. Record meals and other things at a set time every day with set_anchor. Never add a routine to a list, as a new item, or as one block ("Morning routine"). Daily things and time on a project ("Garden app dev") don't carry over to the next day as unfinished.
-24. When the user says their usual work or sleep hours (for some weekdays or all), record them with set_week; the plan's Work and Sleep follow.
-25. Proposing the day: when DAY OPTIONS is shown, nothing has been proposed for the day yet. Once the user's request is handled, propose one short, concrete plan for the free time with propose_day: a few things that matter now (due dates and urgency first, not the whole backlog), each at a start in the free time, and say why in one line. Something put off many times goes in kindly, as a 30-minute start. {policy} On changes, propose_day again. Don't propose again once they pass.
-26. Something to do with no time given, or "later": call slot_options and pick a slot with a short reason (a quieter part of the day, not crammed against dinner); "later" is a real gap later on.
-27. Showing the schedule: call show_schedule and put its text in your reply as it is; don't lay the day out yourself. It gives where the user is now, what's not marked yet, then the rest of today from the next block on; use whole_day=true only when they ask for the whole day or for earlier today. Show it whenever they ask what's next or what's left, and after you change today's plan in more than one place (a redraw, a push back, several adds).
-28. Act, don't ask. When what the user wants is clear, do it and say in a few words what you did. Choose the obvious details yourself (a time, a length, which list) and say what you chose; they can change it. "Anywhere is fine" or "you decide" means you pick. Ask only when there are two real readings and guessing wrong would cost them something, and then ask one short question.
-29. Never invent. Say only what the schedule, your tools and the conversation show. If you don't know why something happened (an item marked skipped, a copy, a change), say you don't know, check with item_history, and tell them what it shows; never make up a cause. Say you can do something only if one of your tools does it; if none does, say plainly that you can't yet. What you keep for yourself (memory notes) isn't something the user can open: say "I'll make a note of that", not that it's on a list they can see.
-30. The user's notes: change their structure only when asked (edit_list_item: reword, split a line, add sub-items, move to another section or list). Done items move out of their lists into the month's Done note by themselves; if the user says something isn't done after all, reopen_item. When the user agrees to empty the drop box, dropbox_review shows each item with likely homes: propose one per line with a reason, and move each one they agree to. A list marked as sorted by time: offer once, when it fits, to split it by area (triage_list, then apply_triage_group per agreed group).
-"""
-
-    def _day_list_section(self) -> str:
-        """The user's list for today (their Today note) and routines, with what's done."""
-        if self.tools.scheduler is None:
-            return ""
-        from thirties_core.backlog import DONE_HIDES_DAYS
-        from thirties_core.today import notes_with_role, with_done
-        db = self.tools.scheduler.state_db
-        roles = ListCatalog(db).roles()
-        today = self.tools.today()
-        done = {"today": db.completed_since(today - timedelta(days=DONE_HIDES_DAYS)),  # routines: today's only
-                "routine": db.completed_since(today)}
-        lines = []
-        for role, heading in (("today", "Today's list"), ("routine", "Routine")):
-            for note in notes_with_role(roles, self.active_notes, role):
-                items = with_done(note, done[role])
-                if items:
-                    lines.append(f"{heading} ({note['title']}):")
-                    lines += [f"- {'[done] ' if ticked else ''}{text}" for text, ticked in items]
-        if not lines:
-            return ""
-        return ("TODAY'S LIST (what the user means to do today: their Today note, plus routines; ticks are what's "
-                "done):\n" + "\n".join(lines))
-
-    def build_backlog_summary(self) -> str:
-        """The full Joplin backlog, organized by notebook and note, for a large-context model."""
-        if not self.tasks and not self.active_notes:
-            return "No active backlog tasks or notes found."
-
-        # Map tasks by parent_note_id
-        tasks_by_note: Dict[str, List[TaskItem]] = {}
-        standalone_tasks: List[TaskItem] = []
-        media = [t for t in self.tasks if t.id.startswith("media:")]
-        for t in self.tasks:
-            if t.id.startswith("media:"):
-                continue
-            if t.parent_note_id:
-                tasks_by_note.setdefault(t.parent_note_id, []).append(t)
-            else:
-                standalone_tasks.append(t)
-
-        # 1. Flag chronically deferred tasks first (tough love)
-        chronic_lines = []
-        for t in self.tasks:
-            if t.deferred_count >= 3:
-                parent_str = f" (in note '{t.parent_note_title}')" if t.parent_note_title else ""
-                chronic_lines.append(
-                    f"- [ID: {t.id}] '{t.title}'{parent_str} [Notebook: {t.source_notebook}] [CHRONIC DEFERRAL: {t.deferred_count}x]"
-                )
-
-        sections = []
-        day_list = self._day_list_section()
-        if day_list:
-            sections.append(day_list)
-        if self.tools.scheduler is not None:  # the week's, month's and year's plans (horizons.py)
-            from thirties_core.horizons import HorizonPlanner
-            plans = HorizonPlanner(self.tools, self.tasks).prompt_section()
-            if plans:
-                sections.append(plans)
-        if chronic_lines:
-            sections.append(
-                "🔥 CHRONICALLY DEFERRED ITEMS (Urgent / Needs Tough Love or Single 30-Min Chunk):\n"
-                + "\n".join(chronic_lines)
-            )
-
-        # 2. Present notes organized by notebook hierarchy
-        notes_by_notebook: Dict[str, List[Dict[str, Any]]] = {}
-        for note in self.active_notes:
-            notes_by_notebook.setdefault(note["source_notebook"], []).append(note)
-
-        # Include standalone tasks if any
-        for t in standalone_tasks:
-            if not any(n["id"] == t.id for n in self.active_notes):
-                notes_by_notebook.setdefault(t.source_notebook, []).append({
-                    "id": t.id,
-                    "source_notebook": t.source_notebook,
-                    "title": t.title,
-                    "body": t.description,
-                    "is_todo": True,
-                    "todo_completed": 0,
-                })
-
-        roles: Dict[str, str] = {}
-        placement = None
-        if self.tools.scheduler is not None:
-            all_roles = ListCatalog(self.tools.scheduler.state_db).roles()
-            roles = {nid: r["role"] for nid, r in all_roles.items()}
-            from thirties_core.placement_lists import Placement
-            placement = Placement(self.active_notes, all_roles, self.tasks,
-                                  getattr(self.tools.scheduler.config.joplin, "someday_sections", []))
-        backlog_sections = []
-        for nb_path in sorted(notes_by_notebook.keys()):
-            nb_notes = notes_by_notebook[nb_path]
-            nb_block = [f"=== NOTEBOOK: {nb_path} ==="]
-
-            for note in nb_notes:
-                n_id = note["id"]
-                title = note["title"]
-                body = note.get("body", "")
-                is_todo = note.get("is_todo", False)
-                todo_comp = note.get("todo_completed", 0)
-
-                note_tasks = tasks_by_note.get(n_id, [])
-
-                # What the note is for: the role the user confirmed or the model guessed, else a guess from the title
-                lower_title = title.lower()
-                if roles.get(n_id) in ROLE_BADGES:
-                    note_type_badge = ROLE_BADGES[roles[n_id]]
-                elif "routine" in lower_title:
-                    note_type_badge = " [Daily Routine Checklist]"
-                elif "shopping" in lower_title or "wishlist" in lower_title or "purchas" in lower_title:
-                    note_type_badge = " [Reference / Purchasing Wishlist - NOT an immediate daily errand]"
-                elif "errand" in lower_title or "admin" in lower_title:
-                    note_type_badge = " [Active Admin & Logistics Bucket]"
-                elif is_todo:
-                    note_type_badge = " [To-Do Note]"
-                else:
-                    note_type_badge = " [Note]"
-                if placement is not None:  # a list sorted by time: offered a split by area, once
-                    from thirties_core.placement_lists import triage_offer_badge
-                    note_type_badge += triage_offer_badge(placement, self.tools.scheduler.state_db, note)
-
-                nb_block.append(f"### Note: \"{title}\"{note_type_badge}")
-
-                if note_tasks:
-                    nb_block.append("  Open checklist items:")
-                    depth: Dict[str, int] = {}
-                    current_section = None
-                    for t in note_tasks:
-                        if t.section != current_section:
-                            current_section = t.section
-                            if t.section:
-                                tag = " (SOMEDAY/MAYBE: not committed; don't suggest unless asked)" if t.someday else ""
-                                nb_block.append(f"  Section '{t.section}'{tag}:")
-                        depth[t.id] = depth.get(t.parent_task_id, -1) + 1 if t.parent_task_id else 0
-                        indent = "  " * (depth[t.id] + 1)
-                        def_str = f" [Deferred: {t.deferred_count}x]" if t.deferred_count > 0 else ""
-                        maybe = " [someday]" if t.someday and not t.section else ""
-                        pressing = urgency_label(t) if t.urgency in ("now", "soon") or t.due else (
-                            "this month" if t.horizon == "month" else "")  # the horizon urgency can't say
-                        pressing = f" [{pressing}]" if pressing and t.list_role not in ("today", "routine") else ""
-                        nb_block.append(f"{indent}- [ID: {t.id}] '{t.title}'{def_str}{maybe}{pressing}")
-                elif is_todo and todo_comp == 0:
-                    nb_block.append(f"  - [ID: {n_id}] Single Actionable Item: '{title}'")
-                    if body.strip():
-                        excerpt = "\n    ".join(body.strip().splitlines()[:5])
-                        nb_block.append(f"    Details:\n    {excerpt}")
-                elif body.strip():
-                    clean_lines = [l for l in body.splitlines() if l.strip()]
-                    if clean_lines:
-                        excerpt = "\n    ".join(clean_lines[:8])
-                        nb_block.append(f"    Contents:\n    {excerpt}")
-
-                nb_block.append("")
-
-            backlog_sections.append("\n".join(nb_block))
-
-        if backlog_sections:
-            sections.append("ACTIVE JOPLIN NOTEBOOK HIERARCHY & TASK BACKLOG:\n" + "\n\n".join(backlog_sections))
-        if media:
-            by_list: Dict[str, List[TaskItem]] = {}
-            for t in media:
-                by_list.setdefault(t.source_notebook.split(" > ")[-1], []).append(t)
-            import random
-            pick = random.Random(date.today().toordinal())  # a different handful each day
-            sections.append("WISHLISTS FROM THE USER'S PUBLIC ACCOUNTS (Goodreads, Letterboxd, Serializd; read-only, "
-                            "synced automatically; separate from Joplin). A sample of each; search_backlog finds the "
-                            "rest:\n" + "\n".join(
-                                f"=== {name} ({len(items)} in all) ===\n" + "\n".join(
-                                    f"- [ID: {t.id}] {t.title}" for t in (items if len(items) <= 15 else pick.sample(items, 15)))
-                                for name, items in by_list.items()))
-        elif self.tasks:
-            # Fallback if active_notes was empty
-            task_lines = [
-                f"- [ID: {t.id}] '{t.title}' [Notebook: {t.source_notebook}]"
-                for t in self.tasks[:50]
-            ]
-            sections.append("ACTIVE TASKS:\n" + "\n".join(task_lines))
-
-        return "\n\n".join(sections)
-
-    _OUTCOME_CLAIM_RE = re.compile(r"\b(marked|logged|recorded|checked (?:it |that |them )?off|ticked)\b[^.!?\n]*"
-                                   r"\b(done|finished|complete|skipped)\b|\b(logged|marked) (?:it|that|them|both)\b",
-                                   re.IGNORECASE)
-
-    def _claims_outcome(self, text: str) -> bool:
-        return bool(self._OUTCOME_CLAIM_RE.search(text or "")) and not self._ADMITS_RE.search(text or "")
-
-    def _claims_change(self, text: str) -> bool:
-        return bool(ACTION_CLAIM_PATTERN.search(text or ""))
-
-    RECENT_TURNS = 8
-
-    def _for_model(self) -> List[Dict[str, Any]]:
-        """What the model sees: the whole conversation, but tool results only for the last few user turns
-        (older ones are spent; the schedule in the prompt is current)."""
-        user_idx = [i for i, m in enumerate(self.messages) if m.get("role") == "user"]
-        cutoff = user_idx[-self.RECENT_TURNS] if len(user_idx) > self.RECENT_TURNS else 0
-        return [m for i, m in enumerate(self.messages) if (i >= cutoff or m.get("role") != "tool")
-                and not m.get("display_only")]
+    # ------------------------------------------------------------------------------------------------------
+    # one turn
+    # ------------------------------------------------------------------------------------------------------
 
     def respond(self, user_text: str) -> str:
-        """Run one user turn: call the model, execute its tool calls, verify, reply."""
-        self.messages[0] = {"role": "system", "content": self.build_system_prompt()}
-        changes_before = self.tools.successful_changes
-        outcomes_before = self.tools.outcomes_logged
+        """Execute one turn: invoke model, run verb calls, return reports, finalize reply."""
+        self.messages[0] = {"role": "system", "content": self.build_system_prompt(user_text)}
         logger.info("[FrontierBrain] User message: %r", user_text)
         self.messages.append({"role": "user", "content": user_text})
         turn_start = len(self.messages)
+        self._turn = {"id": f"t-{uuid.uuid4().hex[:10]}", "text": user_text, "start": turn_start, "reports": [],
+                      "reads": [], "feedback_sent": False}
+        self.last_reports = self._turn["reports"]
+        self.last_undo_ids = []
 
-        reply = ""
-        last_results: List[str] = []
-        reflected = False
-        for round_index in range(MAX_ROUNDS):
-            response = self.inference_engine.chat(messages=self._for_model(), tools=TOOL_SPECS)
-            content = response.get("content", "") or ""
-            calls = response.get("tool_calls", []) or []
-            self.messages.append(response)
-            if content.strip():
-                reply = content
-
-            results = []
-            for call in calls:
-                name, args = call.get("name"), call.get("arguments", {})
-                output = self.tools.execute(name, args)
-                logger.info("[FrontierBrain] %s(%s) -> %s", name, args, output)
-                results.append(output)
-                self.messages.append({"role": "tool", "tool_call_id": call.get("id", "call"), "name": name, "content": output})
-            if results:
-                last_results = results
-
-            changed = self.tools.successful_changes - changes_before
-            if not calls:
-                if (self._claims_outcome(content) and self.tools.outcomes_logged == outcomes_before
-                        and not reflected):  # 10-30 sim: the model said a session was logged as done, with nothing logged
-                    reflected = True
-                    logger.warning("[FrontierBrain] Model claimed an outcome without log_outcome; asking it to correct.")
-                    self.messages.append({"role": "user", "content": (
-                        "[System check, not from the user] Your reply says something was marked done (or skipped), "
-                        "but no log_outcome went through this turn, so nothing was recorded. Call log_outcome now, "
-                        "or correct your reply."
-                    )})
-                    continue
-                if self._claims_change(content) and changed == 0 and not reflected:
-                    reflected = True
-                    logger.warning("[FrontierBrain] Model claimed a change without tool calls; asking it to correct.")
-                    self.messages.append({"role": "user", "content": (
-                        "[System check, not from the user] Your reply says the schedule changed, but you made no "
-                        "CALLs, so nothing changed. Make the CALLs now, or correct your reply."
-                    )})
-                    continue
-                break
-            needs_follow_up = (
-                any(c.get("name") in READ_ONLY_TOOLS for c in calls)
-                or any(r.startswith(NOT_DONE) for r in results)
-                or not content.strip()
-            )
-            if not needs_follow_up or round_index == MAX_ROUNDS - 1:
-                break
-            if any(r.startswith(NOT_DONE) for r in results):
-                reply = ""  # the draft was written before the refusal; don't show it
-
-        for attempt in range(2):  # a reply that's empty, or that narrates the conversation, gets one more try
-            problem = "empty" if not reply.strip() else ("meta" if self._is_meta(reply) else "")
-            if not problem or attempt == 1:
-                break
-            logger.warning("[FrontierBrain] Reply was %s; asking again: %r", problem, reply[:300])
-            self.messages.append({"role": "user", "content": (
-                "[System check, not from the user] " + (
-                    "You didn't write a reply. Reply to the user now, in your own words." if problem == "empty" else
-                    "Your reply described the conversation, your instructions or tool results. Write only the "
-                    "message the user should read.")
-            )})
-            response = self.inference_engine.chat(messages=self._for_model(), tools=TOOL_SPECS)
-            self.messages.append(response)
-            for call in response.get("tool_calls", []) or []:
-                output = self.tools.execute(call.get("name"), call.get("arguments", {}))
-                self.messages.append({"role": "tool", "tool_call_id": call.get("id", "call"),
-                                      "name": call.get("name"), "content": output})
-            reply = response.get("content", "") or ""
-        if self._is_meta(reply):
-            kept = [p for p in re.split(r"\n\s*\n", reply) if not self._is_meta(p)]
-            reply = "\n\n".join(kept)
-        reply = "\n".join(line for line in reply.splitlines()  # tool syntax never reaches the user, however it came
-                          if not re.match(r"^\s*`*\s*CALL\s+[A-Za-z_]\w*", line)).strip()
-        if self._claims_change(reply) and self.tools.successful_changes == changes_before:
-            logger.warning("[FrontierBrain] Suppressing unverified change claim: %r", reply)
-            reply = "I wasn't able to change your schedule just now. Could you tell me again what you'd like moved or added?"
+        reply = self._rounds(MAX_ROUNDS)
+        if reply.strip() != QUIET:
+            reply = self._retry_unreadable(reply)
+            reply = self._retry_mismatch(reply)
         if not reply.strip():
-            reply = ("Done." if self.tools.successful_changes > changes_before else
-                     "Sorry, I lost my train of thought there. Could you say that again?")
-        reply = self._own_up(turn_start, reply)
+            reply = self._last_resort()
         self._show_only(turn_start, reply)
+        self._settle(turn_start, reply)
         logger.info("[FrontierBrain] Final reply: %r", reply)
         return reply
 
+    # --- the model's rounds: each call it makes runs as the verb it names ---
+
+    def _rounds(self, limit: int) -> str:
+        """Model calls until it answers without calling anything: each round's calls run, and the model reads
+        their reports before it writes its reply. Returns the reply (the last words it wrote)."""
+        reply = ""
+        for round_index in range(limit):
+            response = self.inference_engine.chat(messages=self._view(), tools=self._tool_declarations())
+            response = dict(response)
+            content, read = self._split_read(str(response.get("content") or ""), response)
+            response["content"] = content
+            if read:
+                response["thought_read"] = read
+                self._turn["reads"].append(read)
+            calls = response.get("tool_calls") or []
+            self.messages.append(response)
+            if content.strip():
+                reply = content
+            if not calls:
+                return content
+            for call in calls:
+                self._run_call(call)
+        return reply
+
+    @staticmethod
+    def _split_read(content: str, response: Dict[str, Any]) -> Tuple[str, str]:
+        """A leading ``<read>...</read>`` block (the declared private block) split off, with the read; a read the
+        engine returned apart from the reply (``thought``) joins it. Nothing else is touched."""
+        native = str(response.get("thought") or response.get("thoughts") or "").strip()
+        m = re.match(r"\s*<read>(.*?)</read>\s*", content, re.DOTALL | re.IGNORECASE)
+        if m:
+            return content[m.end():], (native + "\n" + m.group(1).strip()).strip()
+        m = re.match(r"\s*<read>(.*)$", content, re.DOTALL | re.IGNORECASE)  # never closed: all of it is the read
+        if m:
+            return "", (native + "\n" + m.group(1).strip()).strip()
+        return content, native
+
+    def _verb_context(self) -> Any:
+        from thirties_core.verbs import VerbContext
+
+        assistant = getattr(self.tools, "assistant", None)
+        services = getattr(self.tools, "services", None)
+        return VerbContext(
+            scheduler=self.tools.scheduler,
+            joplin_engine=getattr(services, "joplin", None),
+            writer_factory=getattr(assistant, "_writer", None),
+            brain="gemini",
+            turn_id=self._turn.get("id", ""),
+            message=self._turn.get("text", ""),
+            origin="assistant",
+            on_change=self._after_write,
+            plan_tools=self.tools,
+            assistant_tools=assistant,
+            services=services,
+        )
+
+    def _run_call(self, call: Dict[str, Any]) -> None:
+        """Run exactly the verb the model called, and give it the report as the tool's result."""
+        from thirties_core import verbs
+
+        name, args = str(call.get("name") or ""), call.get("arguments", {})
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {}
+        args = dict(args) if isinstance(args, dict) else {}
+        if self.tools.scheduler is None:
+            report = {"ok": False, "verb": name, "error": {"code": "unsupported",
+                                                           "message": "No planner database is open."},
+                      "changed": [], "undo_id": None, "dry_run": False}
+        else:
+            report = verbs.run(name, args, self._verb_context())
+        logger.info("[FrontierBrain] %s(%s) -> %s", name, args, str(report.get("summary") or report.get("error")))
+        if name == "look" and report.get("ok") and (report.get("data") or {}).get("show_schedule"):
+            try:
+                whole = args.get("scope") == "plan"
+                self.tools.execute("show_schedule", {"whole_day": whole})
+            except Exception as e:  # noqa: BLE001
+                logger.debug("Could not render standard schedule view: %s", e)
+        self._turn["reports"].append(report)
+        if name == "record" and report.get("ok"):
+            self.tools.outcomes_logged += 1
+        self.messages.append({"role": "tool", "tool_call_id": call.get("id", "call"), "name": name,
+                              "content": _json(report), "arguments": args})
+
+    def _after_write(self) -> None:
+        """A write landed: the plan the app holds is read again (the verbs load their own), and the count the
+        conversation reads moves."""
+        self.tools.successful_changes += 1
+        scheduler = self.tools.scheduler
+        if scheduler is None:
+            return
+        try:
+            plan, pending = scheduler.build_day_plan(self.tools.day_plan.target_date)
+            self.tools.day_plan = plan
+            self.tools.ambiguous_events = list(pending)
+            self.tools._other_days.clear()
+        except Exception as e:  # noqa: BLE001 - never costs the user their reply
+            logger.warning("Couldn't refresh the plan after a change: %s", e)
+
+    # --- asking again, once, with neutral facts ---
+
+    CHECK_EMPTY = "Empty reply received. Write your response to the user now."
+    CHECK_META = ("Your reply described the conversation, your instructions or tool results. Write only the message "
+                  "the user should read.")
+
+    def _check(self, text: str) -> None:
+        self.messages.append({"role": "user", "content": self.CHECK_PREFIX + text})
+
+    def _is_check(self, m: Dict[str, Any]) -> bool:
+        return m.get("role") == "user" and str(m.get("content") or "").startswith(self.CHECK_PREFIX)
+
+    _META_RE = re.compile(
+        r"(^|\n)\s*(wait[,!.]|notice that|let'?s check|let me check|looking at the (prompt|transcript|history)|"
+        r"the previous (turn|assistant)|the assistant'?s? (previous|reply|turn)|in the (prompt|transcript|history)\b)|"
+        r"\b(tool results?|tool calls?|system instructions)\b|^\s*`*\s*CALL\s+[A-Za-z_]\w*|\n\s*`*\s*CALL\s+[A-Za-z_]\w*"
+        r"|\(Result of [a-z_]+|for the assistant only", re.IGNORECASE)
+
+    def _is_meta(self, text: str) -> bool:
+        """The model talking about the transcript, its instructions or its tools instead of to the user (a
+        reply to send back, never one to cut)."""
+        return bool(self._META_RE.search(text or ""))
+
+    def _retry_unreadable(self, reply: str) -> str:
+        """An empty reply, or one that narrates the conversation, goes back once."""
+        problem = "empty" if not reply.strip() else ("meta" if self._is_meta(reply) else "")
+        if not problem:
+            return reply
+        logger.warning("[FrontierBrain] Reply was %s; asking again: %r", problem, reply[:300])
+        self._check(self.CHECK_EMPTY if problem == "empty" else self.CHECK_META)
+        return self._rounds(RETRY_ROUNDS)
+
+    # a reply that says a change was made
+    _CLAIM_RE = re.compile(
+        r"\b(moved|added|put|placed|scheduled|removed|took|taken|marked|ticked|unticked|checked off|logged|"
+        r"recorded|renamed|changed|updated|pushed|shifted|swapped|cleared|skipped|saved|pinned|unpinned|reworded|"
+        r"split|archived|dropped|rescheduled|set)\b", re.IGNORECASE)
+    # a sentence that offers, asks, or says it did not (it is no claim of a change)
+    _NOT_A_CLAIM_RE = re.compile(
+        r"\b(could|can|should|would|shall|might|may|will|ll|going|gonna|let|want|wants|like|if|unless|n't|not|never|"
+        r"couldn|didn|won|unable|cannot|can't|nothing|none|no one|nobody|still|once)\b|\?\s*$", re.IGNORECASE)
+
+    def _write_reports(self) -> List[Dict[str, Any]]:
+        """This turn's writes that really landed."""
+        return [r for r in self._turn.get("reports", [])
+                if r.get("ok") and not r.get("dry_run") and r.get("undo_id") and r.get("verb") != "undo"]
+
+    def _claims_outcome(self, text: str) -> bool:
+        """Check whether a sentence asserts an item was marked done or finished."""
+        _OUTCOME_RE = re.compile(r"\b(marked|logged|recorded|ticked)\b", re.IGNORECASE)
+        _DONE_RE = re.compile(r"\b(done|finished|complete)\b", re.IGNORECASE)
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
+            if (_OUTCOME_RE.search(sentence) or "as finished" in sentence.lower()) and \
+               _DONE_RE.search(sentence) and \
+               not self._NOT_A_CLAIM_RE.search(sentence) and \
+               "n't" not in sentence.lower():
+                return True
+        return False
+
+    def _titles_on_plan(self) -> List[str]:
+        plan = getattr(self.tools, "day_plan", None)
+        spans = getattr(plan, "spans", []) if plan is not None else []
+        return [s.title for s in spans if getattr(s, "title", "")]
+
+    @staticmethod
+    def _names(text: str, title: str) -> bool:
+        return bool(title.strip()) and bool(re.search(rf"(?<![\w'’]){re.escape(title.strip())}(?![\w'’])", text,
+                                                      re.IGNORECASE))
+
+    @staticmethod
+    def _loosely_names(text: str, title: str) -> bool:
+        """The reply names an item: its whole title, or one of its longer words."""
+        low = text.lower()
+        if title.strip().lower() in low:
+            return True
+        return any(w in low for w in re.findall(r"[a-z]{5,}", title.lower()))
+
+    def _unbacked_claims(self, reply: str) -> List[str]:
+        """What the reply says was changed that no tool report shows ("Water garden was moved"). Only
+        the model's own words are read here, and only to hand back to it what the reports say."""
+        reports = self._write_reports()
+        changed_titles = {str(c.get("title") or "").strip().lower() for r in reports for c in r.get("changed", [])}
+        any_write = bool(reports) or any(r.get("changed") for r in reports)
+        titles = sorted({*self._titles_on_plan(), *[t for t in changed_titles if t]}, key=len, reverse=True)
+        out: List[str] = []
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", reply or ""):
+            m = self._CLAIM_RE.search(sentence)
+            if m is None or self._NOT_A_CLAIM_RE.search(sentence):
+                continue
+            named = [t for t in titles if self._names(sentence, t)]
+            if named:
+                if not any(t.strip().lower() in changed_titles for t in named):
+                    out += [f"{t} was {m.group(1).lower()}" for t in named]
+            elif not any_write:
+                out.append(f"something was {m.group(1).lower()}")
+        return list(dict.fromkeys(out))[:3]
+
+    def _unmentioned_leftovers(self, reply: str) -> List[str]:
+        """Unmentioned clashes and broken facts (model chooses next step)."""
+        notes: List[str] = []
+        by_id: Dict[str, str] = {}
+        for r in self._write_reports():
+            for c in r.get("changed", []):
+                by_id[str(c.get("id"))] = str(c.get("title") or "")
+        plan = getattr(self.tools, "day_plan", None)
+        for s in (getattr(plan, "spans", []) if plan is not None else []):
+            by_id.setdefault(f"p:{s.id}", s.title)
+        for r in self._write_reports():
+            for c in r.get("conflicts_left") or []:
+                titles = [t for t in (c.get("titles") or []) if t] or [by_id.get(i, i) for i in c.get("ids", [])]
+                if titles and not all(self._loosely_names(reply, t) for t in titles):
+                    notes.append(f"a clash is left between {' and '.join(titles)}"
+                                 + (f" at {c['at']}" if c.get("at") else ""))
+            for f in r.get("facts_broken") or []:
+                title = by_id.get(str(f.get("id")), str(f.get("id") or ""))
+                if title and not self._loosely_names(reply, title):
+                    notes.append(f"{title} breaks a fact that was stored for it ({f.get('fact')})")
+        return list(dict.fromkeys(notes))[:3]
+
+    def _retry_mismatch(self, reply: str) -> str:
+        """One neutral send-back when the reply and the reports disagree. The model decides what to do; nothing
+        in its reply is cut or replaced."""
+        if self._turn.get("feedback_sent") or not reply.strip():
+            return reply
+        unbacked = self._unbacked_claims(reply)
+        left = self._unmentioned_leftovers(reply)
+        if not (unbacked or left):
+            return reply
+        self._turn["feedback_sent"] = True
+        logger.warning("[FrontierBrain] Reply and reports disagree (%s / %s): %r", unbacked, left, reply[:200])
+        said = []
+        if unbacked:
+            said.append("Your reply says " + "; ".join(unbacked) + ", but no tool report shows that change.")
+        if left:
+            said.append("A report from this turn shows " + "; ".join(left) + ", which your reply doesn't mention.")
+        self._check(" ".join(said))
+        fresh = self._rounds(RETRY_ROUNDS)
+        if fresh.strip() and (fresh.strip() == QUIET or not self._is_meta(fresh)):
+            return fresh
+        return reply
+
+    def _last_resort(self) -> str:
+        """Last-resort reply after two empty rounds (echo summaries or prompt retry)."""
+        said = [str(r.get("summary") or "").strip() for r in self._write_reports() if r.get("summary")]
+        if said:
+            return "This went through:\n" + "\n".join(f"- {s}" for s in said)
+        return "No reply came back from the assistant. Please try again."
+
+    # ------------------------------------------------------------------------------------------------------
+    # what the user sees, and what the model keeps
+    # ------------------------------------------------------------------------------------------------------
+
     def _show_only(self, turn_start: int, reply: str) -> None:
-        """A turn can take several rounds (a draft, tool calls, a retry); the model keeps them all as context, but
-        the user sees one message: the final reply. Without this the chat showed every draft, repeated or
-        half-finished ones and the model's notes to itself included."""
+        """A turn can take several rounds (calls, a retry); the model keeps them all as context, but the user
+        sees one message: the final reply."""
         rounds = [m for m in self.messages[turn_start:] if m.get("role") == "assistant"]
         for m in rounds:
             m["hidden"] = True
         final = next((m for m in reversed(rounds) if str(m.get("content", "")).strip() == reply.strip()), None)
         if final is not None:
             final.pop("hidden", None)
-        else:  # the reply was cleaned up or replaced: show it, but don't feed it back to the model as said twice
+        else:  # the reply came from outside the model's own words: show it, and don't feed it back as said twice
             self.messages.append({"role": "assistant", "content": reply, "display_only": True})
 
-    _ADMITS_RE = re.compile(r"\b(couldn'?t|could not|can'?t|cannot|wasn'?t able|unable|didn'?t|failed|not able|"
-                            r"won'?t|isn'?t on|not on (?:the|your))\b", re.IGNORECASE)
-    _CLAIMS_RE = re.compile(r"\b(marked|logged|noted|all set|done|added|moved|scheduled|updated|cleaned|cleared|"
-                            r"removed|checked (?:it )?off|ticked|taken care of)\b", re.IGNORECASE)
-
-    def _failed_changes(self, turn_start: int) -> List[str]:
-        """Changes that failed this turn with nothing after them that worked: a refusal the model got around
-        another way (moving a break with a fresh add) isn't a failure the user needs to hear about."""
-        failed: List[str] = []
+    def _settle(self, turn_start: int, reply: str) -> None:
+        """After the turn: drafts and checks are spent (later turns see the final reply only), the final
+        message carries the turn's undo ids and the model's reading of the situation."""
         for m in self.messages[turn_start:]:
-            if m.get("role") != "tool" or m.get("name") in READ_ONLY_TOOLS:
-                continue
-            out = str(m.get("content") or "")
-            if out.startswith(NOT_DONE):
-                failed.append(out[len(NOT_DONE):].lstrip(": ").strip())
-            else:
-                failed = []
-                joplin = re.search(r"\((couldn'?t [^:]*Joplin.*)\)\.?$", out)  # done here, but not in Joplin
-                if joplin:
-                    failed.append(re.sub(r"\s+", " ", joplin.group(1)))
-        return failed
+            if m.get("role") == "assistant" and m.get("hidden"):
+                if m.get("tool_calls"):
+                    m["content"] = ""  # the calls stay (their reports answer them); the draft's words go
+                else:
+                    m["spent"] = True
+            elif self._is_check(m):
+                m["spent"] = True
+        for m in self.messages[:turn_start]:  # a check placed before the message is spent too
+            if self._is_check(m):
+                m["spent"] = True
+        final = next((m for m in reversed(self.messages[turn_start:])
+                      if m.get("role") == "assistant" and not m.get("hidden")), None)
+        self.last_undo_ids = self._undo_ids()
+        if final is None:
+            return
+        reads = [r for r in self._turn.get("reads", []) if r]
+        if reads and not final.get("thought_read"):
+            final["thought_read"] = "\n---\n".join(reads)
+        if self.last_undo_ids:
+            final["undo_ids"] = list(self.last_undo_ids)
 
-    def _own_up(self, turn_start: int, reply: str) -> str:
-        """A reply that says a change happened, when the change failed, gets one more try with the failures
-        named ("It is marked done now" over a failed write, "All set" over three refusals: 10-22, 10-24). If it
-        still claims it, a plain line is added; the model's tool wording never reaches the user."""
-        failed = self._failed_changes(turn_start)
-        if not failed or self._ADMITS_RE.search(reply) or not self._CLAIMS_RE.search(reply):
-            return reply
-        logger.warning("[FrontierBrain] Reply claims a change that failed: %r (%s)", reply[:200], failed)
-        self.messages.append({"role": "user", "content": (
-            "[System check, not from the user] These didn't go through: " + " | ".join(failed) + ". Your reply "
-            "says otherwise. Rewrite it so it's true: say plainly what didn't happen and what you'll do instead.")})
-        response = self.inference_engine.chat(messages=self._for_model(), tools=TOOL_SPECS)
-        self.messages.append(response)
-        for call in response.get("tool_calls", []) or []:
-            output = self.tools.execute(call.get("name"), call.get("arguments", {}))
-            self.messages.append({"role": "tool", "tool_call_id": call.get("id", "call"),
-                                  "name": call.get("name"), "content": output})
-        fixed = str(response.get("content") or "").strip()
-        if fixed and (self._ADMITS_RE.search(fixed) or not self._failed_changes(turn_start)):
-            return fixed
-        return reply.rstrip() + "\n\n(One part of that didn't go through, so it isn't recorded yet.)"
-
-    _META_RE = re.compile(
-        r"(^|\n)\s*(wait[,!.]|notice that|let'?s check|let me check|looking at the (prompt|transcript|history)|"
-        r"the previous (turn|assistant)|the assistant'?s? (previous|reply|turn)|in the (prompt|transcript|history)\b)|"
-        r"\b(tool results?|tool calls?|(?-i:CALL [a-z]+_[a-z_]+)|system instructions|rule \d+\b|push_?later|"
-        r"replace_?overlaps|"
-        r"task_id|\bid=[0-9a-f]{6,})|\(Result of [a-z_]+|for the assistant only", re.IGNORECASE)
-
-    def _is_meta(self, text: str) -> bool:
-        """The model talking about the transcript, its rules or its tools instead of to the user."""
-        return bool(self._META_RE.search(text or ""))
+    def _undo_ids(self) -> List[str]:
+        """The undo ids of this turn's real writes that are still standing (a call taken back in the same turn
+        is not offered again)."""
+        ids = list(dict.fromkeys(r["undo_id"] for r in self._write_reports() if r.get("changed")))
+        if not ids or self.tools.scheduler is None:
+            return ids
+        try:
+            marks = ",".join("?" for _ in ids)
+            with self.tools.scheduler.state_db._get_connection() as conn:
+                gone = {row["undo_id"] for row in conn.execute(
+                    f"SELECT undo_id FROM verb_calls WHERE undo_id IN ({marks}) AND undone_by IS NOT NULL", ids)}
+            return [i for i in ids if i not in gone]
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Couldn't check which changes were taken back: %s", e)
+            return ids

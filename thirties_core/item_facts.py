@@ -49,7 +49,17 @@ CREATE TABLE IF NOT EXISTS item_facts (
 );
 """
 _COLUMNS = ["name", "title", "kind", "minutes", "fixed_at", "not_before", "after", "goes_with", "daylight",
-            "updated_at"]
+            "updated_at", "repeats", "months", "effort", "effort_source", "lead_days", "exclusive", "relies_on",
+            "time_set_by", "travel", "follow_up", "follow_after"]
+_ADDED = {"repeats": "TEXT NOT NULL DEFAULT ''", "months": "TEXT NOT NULL DEFAULT ''",
+          "effort": "INTEGER NOT NULL DEFAULT 0", "effort_source": "TEXT NOT NULL DEFAULT ''",
+          "lead_days": "INTEGER NOT NULL DEFAULT 0", "exclusive": "INTEGER NOT NULL DEFAULT 0",
+          "relies_on": "TEXT NOT NULL DEFAULT ''", "time_set_by": "TEXT NOT NULL DEFAULT ''",
+          "travel": "INTEGER NOT NULL DEFAULT 0", "follow_up": "TEXT NOT NULL DEFAULT ''",
+          "follow_after": "INTEGER NOT NULL DEFAULT 0"}
+# How often an item's deadline comes round again, when the user says so ("the filing window is every quarter"):
+# a missed one then moves to the next (deadlines.py), never guessed from the wording
+REPEATS = ("monthly", "quarterly", "yearly")
 
 
 def item_name(title: Any) -> str:
@@ -95,6 +105,55 @@ def mentions(message: Optional[str], title: str, others: Iterable[str] = ()) -> 
     return bool((mine - shared) & said)
 
 
+# --- an item named by its distinctive words, when a word of it is shared with another item ---
+# small words that name nothing ("Pup into crate": "into" isn't how anyone refers to it); a time in a title isn't
+# its name either
+_MATCH_SKIP = {"into", "onto", "from", "their", "our", "your", "this", "that", "then", "just", "all", "is", "are",
+               "be", "was", "were", "up", "now", "done"}
+
+
+def match_words(text: Any) -> set:
+    return {w for w in name_words(text) if not w.isdigit() and w not in _MATCH_SKIP}
+
+
+def referenced(message: Optional[str], title: str, others: Iterable[str] = ()) -> bool:
+    """Whether the message refers to this item by its distinctive words: as mentions() reads it, or by more of its
+    words than any other item that shares them has in the message ("pup is settled in the crate" names Pup into crate
+    beside Order a crate divider and Pup's vet visit). A word it shares with another item is no reference on its
+    own: when two items match the message equally and neither is named in full, it isn't clear which is meant."""
+    if message is None or mentions(message, title, others):
+        return True
+    said, mine = match_words(message), match_words(title)
+    if not mine:
+        return False
+    if mine <= said:
+        return True
+    hits = mine & said
+    if not hits:
+        return False
+    rivals = [match_words(o) for o in others if item_name(o) != item_name(title)]
+    if hits - (set().union(*rivals) if rivals else set()):
+        return True  # a word only this item has
+    competing = [r for r in rivals if r & hits]  # the items it shares a said word with
+    return all(len(hits) > len(r & said) for r in competing)
+
+
+def tied_with(message: Optional[str], title: str, others: Iterable[str]) -> List[str]:
+    """Other items scoring level with this one on the message, counting the words the two have in common, or []
+    when none of its words are in the message."""
+    said, mine = match_words(message), match_words(title)
+    hits = mine & said
+    if not hits:
+        return []
+    out = []
+    for o in others:
+        r = match_words(o)
+        if item_name(o) != item_name(title) and r & hits and len(r & said) == len(hits):
+            out.append(o)
+    return out
+# --- end named by its distinctive words ---
+
+
 def is_outside(title: str) -> bool:
     from thirties_core.weather import OUTDOOR_RE
     return bool(OUTDOOR_RE.search(title or ""))
@@ -121,10 +180,23 @@ class Lasting:
     goes_with: List[str] = field(default_factory=list)  # names it goes with: right after them, in the same stretch
     daylight: bool = False
     updated_at: str = ""
+    repeats: str = ""                                   # its deadline comes round again: monthly, quarterly, yearly
+    months: str = ""                                    # the months it's in season ("6,7,8"); empty: all year
+    effort: int = 0                                     # minutes of work it needs for each deadline; 0 = not known
+    effort_source: str = ""                             # 'user' (said) or 'estimate' (the model's judgement)
+    lead_days: int = 0                                  # how long before the deadline the work starts; 0 = not said
+    # traits (traits.py): how the item sits in a day
+    exclusive: bool = False                             # takes up its time: nothing else may overlap it (a show)
+    relies_on: str = ""                                 # who it depends on ("the sitter"; "others"): never settled by the clock
+    time_set_by: str = ""                               # who sets its day and time: Thirties never places it
+    travel: int = 0                                     # minutes to get there: a "leave by" item goes before it
+    follow_up: str = ""                                 # what always follows it ("Put the watch back on")
+    follow_after: int = 0                               # minutes after it ends that the follow-up comes
 
     def is_empty(self) -> bool:
         return not (self.kind or self.minutes or self.fixed_at or self.not_before or self.after or self.goes_with
-                    or self.daylight)
+                    or self.daylight or self.repeats or self.months or self.effort or self.lead_days
+                    or self.exclusive or self.relies_on or self.time_set_by or self.travel or self.follow_up)
 
     def fixed_time(self, day_start: datetime) -> Optional[datetime]:
         """The fixed time on the day that starts at ``day_start`` (an early-morning time is the next morning's)."""
@@ -151,6 +223,28 @@ class Lasting:
             out.append("goes with " + " and ".join(self.goes_with))
         if self.daylight:
             out.append("needs daylight")
+        if self.repeats:
+            out.append(f"its deadline comes round {self.repeats}")
+        if self.months:
+            from thirties_core.seasons import describe, from_text
+            out.append(f"in season {describe(from_text(self.months))}")
+        if self.effort:
+            out.append(f"about {format_duration(self.effort)} of work for each deadline"
+                       + (" (an estimate)" if self.effort_source == "estimate" else ""))
+        if self.lead_days:
+            out.append(f"the work starts {self.lead_days} days before its deadline")
+        if self.exclusive:
+            out.append("takes up its time (nothing else overlaps it)")
+        if self.relies_on:
+            out.append("depends on " + ("others" if self.relies_on == "others" else self.relies_on)
+                       + " (only done when someone says so)")
+        if self.time_set_by:
+            out.append(f"{self.time_set_by} sets its day and time")
+        if self.travel:
+            out.append(f"{format_duration(self.travel)} to get there")
+        if self.follow_up:
+            out.append(f"followed by {self.follow_up}"
+                       + (f" {format_duration(self.follow_after)} after" if self.follow_after else ""))
         return [x for x in out if x]
 
 
@@ -169,12 +263,27 @@ class LastingFacts:
         self.db = db
         with db._get_connection() as conn:
             conn.executescript(_SCHEMA)
+            have = {r[1] for r in conn.execute("PRAGMA table_info(item_facts)").fetchall()}
+            for col, kind in _ADDED.items():
+                if col not in have:
+                    conn.execute(f"ALTER TABLE item_facts ADD COLUMN {col} {kind}")
 
     @staticmethod
     def _row(row) -> Lasting:
         return Lasting(name=row["name"], title=row["title"], kind=row["kind"], minutes=int(row["minutes"] or 0),
                        fixed_at=row["fixed_at"], not_before=row["not_before"], after=json.loads(row["after"] or "[]"),
                        goes_with=json.loads(row["goes_with"] or "[]"), daylight=bool(row["daylight"]),
+                       repeats=(row["repeats"] if "repeats" in row.keys() else "") or "",
+                       months=(row["months"] if "months" in row.keys() else "") or "",
+                       effort=int((row["effort"] if "effort" in row.keys() else 0) or 0),
+                       effort_source=(row["effort_source"] if "effort_source" in row.keys() else "") or "",
+                       lead_days=int((row["lead_days"] if "lead_days" in row.keys() else 0) or 0),
+                       exclusive=bool(row["exclusive"] if "exclusive" in row.keys() else 0),
+                       relies_on=(row["relies_on"] if "relies_on" in row.keys() else "") or "",
+                       time_set_by=(row["time_set_by"] if "time_set_by" in row.keys() else "") or "",
+                       travel=int((row["travel"] if "travel" in row.keys() else 0) or 0),
+                       follow_up=(row["follow_up"] if "follow_up" in row.keys() else "") or "",
+                       follow_after=int((row["follow_after"] if "follow_after" in row.keys() else 0) or 0),
                        updated_at=row["updated_at"])
 
     def all(self) -> List[Lasting]:
@@ -216,7 +325,9 @@ class LastingFacts:
     @staticmethod
     def _values(f: Lasting) -> list:
         return [f.name, f.title, f.kind, int(f.minutes), f.fixed_at, f.not_before, json.dumps(sorted(set(f.after))),
-                json.dumps(sorted(set(f.goes_with))), int(f.daylight), f.updated_at]
+                json.dumps(sorted(set(f.goes_with))), int(f.daylight), f.updated_at, f.repeats or "", f.months or "",
+                int(f.effort or 0), f.effort_source or "", int(f.lead_days or 0), int(bool(f.exclusive)),
+                f.relies_on or "", f.time_set_by or "", int(f.travel or 0), f.follow_up or "", int(f.follow_after or 0)]
 
     def kind_override(self, title: Any, *aliases: Any) -> str:
         own = next((f for f in (self.get(t) for t in (title,) + aliases if t) if f is not None), None)
@@ -233,7 +344,9 @@ class LastingFacts:
             if row and row["updated_at"] >= record["updated_at"]:
                 return False
             defaults = {"title": "", "kind": "", "minutes": 0, "fixed_at": "", "not_before": "", "after": "[]",
-                        "goes_with": "[]", "daylight": 0}
+                        "goes_with": "[]", "daylight": 0, "repeats": "", "months": "", "effort": 0,
+                        "effort_source": "", "lead_days": 0, "exclusive": 0, "relies_on": "", "time_set_by": "",
+                        "travel": 0, "follow_up": "", "follow_after": 0}
             conn.execute(f"INSERT OR REPLACE INTO item_facts ({', '.join(_COLUMNS)}) "
                          f"VALUES ({', '.join('?' * len(_COLUMNS))})",
                          [record.get(c, defaults.get(c)) for c in _COLUMNS])
@@ -313,7 +426,7 @@ def redraw_facts(spans: List[Any], span_facts: Any, store: Optional[LastingFacts
         nb = lasting.not_before_time(day_start)
         if nb is not None and (f.not_before is None or nb > f.not_before):
             f.not_before = nb
-        f.anchored = f.anchored or bool(lasting.fixed_at)
+        f.anchored = f.anchored or bool(lasting.fixed_at) or bool(lasting.time_set_by)  # someone else's time: kept
     return out
 
 
@@ -363,7 +476,8 @@ def _names(value: Any) -> List[str]:
 
 def record_lasting(pt: Any, event: Any, after: Any = None, not_before: Any = None, daylight: Any = None,
                    stays_put: Any = None, length: Any = None, at: Any = None, goes_with: Any = None,
-                   kind: Any = None) -> str:
+                   kind: Any = None, repeats: Any = None, season: Any = None, effort: Any = None,
+                   effort_is_estimate: Any = None, lead: Any = None) -> str:
     """set_item_facts with every_day: what the user says holds for an item every day, kept by its name. The item
     needn't be planned; if it is, its title is the name. Returns the tool result."""
     from thirties_core.clock import format_clock, format_duration, parse_duration_minutes
@@ -394,8 +508,37 @@ def record_lasting(pt: Any, event: Any, after: Any = None, not_before: Any = Non
             from thirties_core.assistant_tools import ToolError
             raise ToolError("kind must be 'once', 'ongoing' or 'daily'.")
         facts.kind = k
+    if repeats not in (None, ""):
+        r = {"month": "monthly", "quarter": "quarterly", "year": "yearly", "annually": "yearly", "annual": "yearly",
+             "never": "", "no": "", "false": ""}.get(str(repeats).strip().lower(), str(repeats).strip().lower())
+        if r and r not in REPEATS:
+            from thirties_core.assistant_tools import ToolError
+            raise ToolError("repeats must be 'monthly', 'quarterly' or 'yearly' (or 'never' to clear it).")
+        facts.repeats = r
+    if season not in (None, ""):
+        from thirties_core.seasons import parse as parse_season, to_text
+        scheduler = getattr(pt, "scheduler", None)
+        latitude = float(scheduler.config.general.latitude) if scheduler is not None else 0.0  # its hemisphere
+        months = parse_season(str(season), latitude)
+        if months is None:
+            from thirties_core.assistant_tools import ToolError
+            raise ToolError("season must name a season ('summer'), months ('May to September') or 'all year'.")
+        facts.months = to_text(months)
     if length not in (None, ""):
         facts.minutes = parse_duration_minutes(length)
+    replan = False
+    if effort not in (None, ""):
+        facts.effort = effort_minutes(effort, facts.minutes)
+        facts.effort_source = "estimate" if truthy(effort_is_estimate) else "user"
+        replan = True
+    if lead not in (None, ""):
+        from thirties_core.deadlines import parse_lead_days
+        try:
+            facts.lead_days = parse_lead_days(lead)
+        except ValueError as e:
+            from thirties_core.assistant_tools import ToolError
+            raise ToolError(str(e))
+        replan = True
     if at not in (None, ""):
         facts.fixed_at = pt._start(at).strftime("%H:%M")
     elif stays_put not in (None, ""):
@@ -416,6 +559,10 @@ def record_lasting(pt: Any, event: Any, after: Any = None, not_before: Any = Non
                                                       if n and n != mine})
     store.set(facts)
     out = f"Noted for {facts.title}, every day: " + (", ".join(facts.describe()) or "nothing special") + "."
+    if replan and getattr(pt, "assistant", None) is not None:  # a repeating deadline's work is planned afresh
+        from thirties_core.deadlines import replan_item
+        note = replan_item(pt.assistant, facts.title)
+        out += (" " + note) if note else ""
     if span is not None and facts.minutes and span.duration_minutes < facts.minutes:
         out += (f" It's planned for {format_duration(span.duration_minutes)} today; lengthen it with update_event if "
                 "the user wants today's to match.")
@@ -425,5 +572,15 @@ def record_lasting(pt: Any, event: Any, after: Any = None, not_before: Any = Non
     return out
 
 
-__all__ = ["Lasting", "LastingFacts", "item_name", "mentions", "is_outside", "OUTSIDE", "for_new_item",
+def effort_minutes(value: Any, session_minutes: int = 0) -> int:
+    """The work an item takes, in minutes, from what was said: a length ("12 hours") or a number of sessions
+    ("6 sessions", each its usual length, or an hour)."""
+    from thirties_core.clock import parse_duration_minutes
+    m = re.fullmatch(r"\s*(?:about\s+)?(\d+)\s+sessions?\s*", str(value), re.IGNORECASE)
+    if m:
+        return int(m.group(1)) * (session_minutes or 60)
+    return parse_duration_minutes(value)
+
+
+__all__ = ["Lasting", "LastingFacts", "item_name", "effort_minutes", "mentions", "is_outside", "OUTSIDE", "for_new_item",
            "change_refused", "redraw_facts", "fact_order", "lasting_lines", "record_lasting"]

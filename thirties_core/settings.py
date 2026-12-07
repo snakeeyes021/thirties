@@ -42,6 +42,7 @@ _ALL = [
     Setting("general.temperature_unit", "shared"),
     Setting("general.week_start", "shared"),
     Setting("media.goodreads_user_id", "shared"),
+    Setting("media.goodreads_export_dir", "device"),
     Setting("media.letterboxd_username", "shared"),
     Setting("media.serializd_username", "shared"),
     Setting("joplin.write_back", "shared"),
@@ -60,10 +61,23 @@ _ALL = [
     Setting("timeline.free_units", "shared"),  # free time in "blocks" or "hours" (timeline_layout.py)
     Setting("assistant.morning_message_at", "shared"),
     Setting("assistant.morning_message_items", "shared"),
+    Setting("assistant.after_change", "shared"),
+    Setting("assistant.after_change_unmarked", "shared"),
+    Setting("assistant.status_line", "shared"),
     Setting("assistant.sunrise_notice", "shared"),
     Setting("assistant.sunset_notice", "shared"),
+    Setting("people.nudges", "shared"),  # a nudge when it's been a while since someone (people.py); on by default
+    Setting("lists.one_off_notes", "shared"),  # a to-do note with no checklist: item / someday / ignore (list_settings.py)
+    Setting("lists.done_note", "shared"),      # the note done items are filed in, {"id", "title"} (list_settings.py)
+    Setting("lists.effort_unit", "shared"),    # the unit the user estimates in (efforts.py)
+    Setting("lists.effort_unit_minutes", "shared"),  # how long a day or a point of theirs is (efforts.py)
     # about this machine
     Setting("assistant.brain", "device"),
+    Setting("assistant.slm_model", "device"),  # the smaller model on a device where the bigger one doesn't fit (fit.py)
+    Setting("assistant.agent_mode", "device"),  # the Assistant choice "Claude" (agent_demo/)
+    Setting("assistant.agent_demo_shield", "device"),  # the privacy shield on that path (off)
+    Setting("assistant.agent_cli_profile", "device"),  # the folder Claude's account lives in (never ~/.claude)
+    Setting("assistant.agent_demo_ping", "device"),  # the host command that gets the one line for the engineers
     Setting("general.latitude", "device"),
     Setting("general.longitude", "device"),
     Setting("general.timezone", "device"),
@@ -87,6 +101,10 @@ _ALL = [
     Setting("setup.done", "device"),
     Setting("background.enabled", "device"),
     Setting("background.autostart", "device"),
+    Setting("tickets.rush", "device"),  # the daily rush-ticket check (tickets.py): one machine, off
+    Setting("tickets.theatre", "device"),
+    Setting("tickets.listing_url", "device"),
+    Setting("tickets.rush_terms", "device"),
 ]
 SETTINGS: Dict[str, Setting] = {s.key: s for s in _ALL}
 
@@ -164,6 +182,9 @@ class Settings:
             self.db.set_shared_setting(key, json.dumps(value), _now())
         else:
             self.db.set_setting(key, json.dumps(value))
+        if key == "assistant.agent_mode":  # the agent path keeps its reading of this switch for a moment: drop it
+            from thirties_core.agent_demo import forget_choice
+            forget_choice()
 
     def is_set(self, key: str) -> bool:
         return self.get(key) is not None

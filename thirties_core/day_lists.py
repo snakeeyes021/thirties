@@ -1,10 +1,8 @@
 """The day's list beyond the plan: things pencilled in, days ahead, and pings.
 
-- **Pencilled in** (O3, 10-29: items on today's to-do list that aren't
-  scheduled yet, written in pencil rather than pen): on today's list, with no time. Python works
-  out which Today items have no time on the plan; replies say "on today's list, no
-  time yet", the Agenda lists them, and they can be given a time later (scheduling
-  one finds it already on the list).
+- **Not yet placed** (``pencilled_in``): Today lines no planned item stands for yet, outside the "If there's
+  time" section (if_time.py). They are never shown as untimed: the user wants them today, so the next plan build
+  or sync gives each a time, or, the day full, moves the lowest item on (full_day.py).
 - **Days ahead** (O2, 10-24: where an item for tomorrow shows up): what's
   planned for another day is on that day's plan, and reaches the Today note on that
   day's morning (the morning reset), never today's. Things meant for a later day
@@ -17,8 +15,8 @@
 from __future__ import annotations
 
 import re
-from datetime import date
-from typing import Any, Dict, Iterable, List, Optional
+from datetime import date, datetime
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from thirties_core.clock import format_clock, thirty_of
 from thirties_core.joplin_engine import CHECKBOX_REGEX
@@ -119,33 +117,27 @@ def pencilled_in(assistant, plan=None) -> List[str]:
     spans = [s for s in plan.spans if _plannable(s) and s.status != SpanStatus.SKIPPED]
     titles = {s.title.strip().lower() for s in spans}
     task_ids = {s.task_id for s in spans if s.task_id}
+    # skipped today and planned nowhere else today: not happening today, so not "no time yet" either (its line
+    # leaves Today with the skip, leave_today.py, due today or not; this covers the time before Joplin has the change)
+    skipped = [s for s in plan.spans if _plannable(s) and s.status == SpanStatus.SKIPPED]
+    routines |= {s.title.strip().lower() for s in skipped if s.title.strip().lower() not in titles}
+    task_ids |= {s.task_id for s in skipped if s.task_id}
     links = TodayLinks(db)
     out = []
+    from thirties_core import if_time
+    untimed = {t.lower() for t in if_time.items(note)}  # the If there's time section is its own (if_time.py)
     for line in (note.get("body") or "").splitlines():
         m = CHECKBOX_REGEX.match(line)
         if not m or m.group(1):
             continue
         text = m.group(2).strip()
-        if text.lower() in routines or text.lower() in titles:
+        if text.lower() in routines or text.lower() in titles or text.lower() in untimed:
             continue
         link = links.home_of(text)
         if link and (link["home_id"] in task_ids or link["home_title"].strip().lower() in titles):
             continue
         out.append(text)
     return out
-
-
-def pencilled_text(assistant, plan=None) -> str:
-    """A line for the schedule text, so replies can say what's on the list with no time yet."""
-    try:
-        items = pencilled_in(assistant, plan)
-    except Exception:
-        return ""
-    if not items:
-        return ""
-    plan = plan or assistant.pt.day_plan
-    whose = "today's list" if assistant.pt.is_current(plan) else f"{plan.target_date.strftime('%A')}'s list"
-    return f"\nOn {whose}, no time yet (pencilled in): " + "; ".join(items)
 
 
 def ahead_note(assistant, plan) -> str:
@@ -157,26 +149,34 @@ def ahead_note(assistant, plan) -> str:
 
 
 def add_ahead(assistant, items: List[str]) -> str:
-    """Things for a later day's list, with no time: kept until that morning."""
+    """Things for a later day: each waits in the open pool with that day as its window (not_today.set_aside, as a
+    day the user named) and gets its time when that day's plan is built (full_day.settle_loose). Never written to
+    the Today note without a time, and never shown as a list with no time."""
+    from thirties_core.not_today import set_aside
     plan = assistant.pt.day_plan
-    store = AheadLists(assistant._db)
-    added = []
+    added, deadlines = [], []
+    from thirties_core.due_today import move_check  # due today: only on a clear word (due_today.py)
     for name in items:
         task = assistant._exact_task(str(name))
         title = task.title if task is not None else str(name).strip()
         if title:
-            store.add(plan.target_date, title, task)
+            deadlines.append(move_check(assistant.pt, title, task.id if task is not None else None,
+                                        plan.target_date).strip())
+            set_aside(assistant, title, task, plan.target_date, True)
             added.append(title)
     if not added:
         return "Nothing to add."
-    return (f"On {plan.target_date.strftime('%A')}'s list, no time yet: {', '.join(added)}. It goes on the Today "
-            "list that morning.")
+    deadlines = [d for d in deadlines if d]
+    from thirties_core.leave_today import after_ahead  # moved off today's list, it leaves it (leave_today.py)
+    off = [o for o in (after_ahead(assistant, t, plan.target_date) for t in added) if o]
+    return (f"Kept for {plan.target_date.strftime('%A')}: {', '.join(added)}. Each gets its time when that day's "
+            "plan is made." + (" " + " ".join(off) if off else "") + (" " + " ".join(deadlines) if deadlines else ""))
 
 
 def onto_today(assistant, day: date) -> List[str]:
     """The morning reset, for the day starting: what was planned ahead for it goes on the Today note (a list item as
-    its linked copy, a routine as its group), and so does what was waiting for that day's list. Returns what was
-    done, for the log."""
+    its linked copy, a routine as its group). What waited for the day with no time is left to the plan build, which
+    gives each its time (full_day.settle_loose). Returns what was done, for the log."""
     from thirties_core.assistant_tools import ToolError
     pt = assistant.pt
     if assistant._db is None or assistant._today_note() is None:
@@ -204,38 +204,57 @@ def onto_today(assistant, day: date) -> List[str]:
             assistant._routine_on_today(note, steps)
             done.append(f"put {note['title']} on Today")
         waiting = AheadLists(assistant._db).for_day(day)
-        known = {t.id for t in assistant.s.tasks}  # linked by its id while its list item is still there
-        names = singles + [r["home_id"] if r["home_id"] in known else r["title"] for r in waiting]
-        if names:
-            out = assistant.add_to_today(names)
+        # --- dropped since it was set aside for this day: it doesn't come back (not_today.py) ---
+        from thirties_core.carry import DROPPED, OpenPool
+        pool = OpenPool(assistant._db).all()
+        gone = [r for r in waiting if (pool.get(r["title"].strip().lower()) or {}).get("horizon") == DROPPED]
+        for r in gone:
+            AheadLists(assistant._db).set_state(day, r["title"], "dropped")
+        waiting = [r for r in waiting if r not in gone]
+        # --- end dropped ---
+        # what waited for this day isn't written here: the plan build gives each its time, and the plan puts it on
+        # Today (full_day.settle_loose); nothing reaches Today without a time
+        if singles:
+            out = assistant._add_to_today(singles, "none")  # already on the day's plan: their times stand
             if out.startswith("Added"):
                 done.append(out.rstrip("."))
-        for r in waiting:
-            AheadLists(assistant._db).set_state(day, r["title"], "listed")
     except ToolError as e:
         done.append(f"couldn't fill Today: {e}")
     return done
 
 
 def planned_ahead_text(assistant, skip: Iterable[str] = ()) -> str:
-    """For the morning message: what's already planned for today, by block, and what's on the list with no time
-    (but not what's in ``skip``: yesterday's leftovers are offered on their own, 10-31)."""
+    """For the morning message: the whole day already planned, one plain line each (no bullets), time first: each
+    routine part with its steps, the meals and other anchors, and anything else on. Nothing on today is without a
+    time (full_day.py). ``skip``: kept for callers; yesterday's leftovers are offered on their own (10-31)."""
     pt = assistant.pt
     plan = pt.day_plan
-    daily = assistant.routines.daily_titles()  # routines and meals go on by themselves every day: not news
+    from thirties_core.today import note_items
+    from thirties_core.step_times import key as _step_key
+    # each routine's steps (as worded, and by name without a leading time), by the routine they belong to
+    steps = {k: note["title"].strip() for note in assistant._routines()
+             for text, _ in note_items(note) for k in (text.strip().lower(), _step_key(text))}
+    from thirties_core.routine_parts import owners  # a step the note has no line for is in its part too
+    for k, routine in owners(assistant, plan.target_date).items():
+        steps.setdefault(k, routine)
     items = sorted((s for s in plan.spans if _plannable(s) and s.status == SpanStatus.PLANNED
-                    and s.end_dt > pt._now() and s.title.strip().lower() not in daily), key=lambda s: s.start_dt)
-    lines = []
+                    and s.end_dt > pt._now()), key=lambda s: s.start_dt)
+    rows: List[Tuple[datetime, str]] = []  # (when, line)
+    parts: Dict[Tuple[datetime, str], List[str]] = {}  # the morning's routines are part of the day's plan, by part
+    from thirties_core.item_path import span_label  # a nested list item with its parents
+    tasks = list(assistant.s.tasks)
     for s in items:
+        from thirties_core.step_times import key as step_key  # a step by name, without a leading time
+        routine = steps.get(s.title.strip().lower()) or steps.get(step_key(s.title))
+        if routine is not None:
+            parts.setdefault((thirty_of(s.start_dt), routine), []).append(s.title)
+            continue
         when = format_clock(s.start_dt) if pt._is_fixed(s) else format_clock(thirty_of(s.start_dt))
-        lines.append(f"- {when} – {s.title}")
-    out = ("Already planned for today:\n" + "\n".join(lines)) if lines else ""
-    skip = {t.strip().lower() for t in skip}
-    loose = [t for t in pencilled_in(assistant, plan) if t.strip().lower() not in skip]
-    if loose:
-        out += ("\n" if out else "") + "On today's list, no time yet: " + ", ".join(loose) + "."
-    return out
+        rows.append((s.start_dt, f"{when} {span_label(s, tasks)}"))
+    rows += [(block, f"{format_clock(block)} {', '.join(titles)}") for (block, _), titles in parts.items()]
+    lines = [line for _, line in sorted(rows, key=lambda r: r[0])]
+    return ("Already planned for today:\n" + "\n".join(lines)) if lines else ""
 
 
-__all__ = ["AheadLists", "explicit_ping", "pencilled_in", "pencilled_text", "ahead_note", "add_ahead", "onto_today",
+__all__ = ["AheadLists", "explicit_ping", "pencilled_in", "ahead_note", "add_ahead", "onto_today",
            "planned_ahead_text"]

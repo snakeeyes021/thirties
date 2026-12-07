@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS plan_changes (
 _INDEX = "CREATE INDEX IF NOT EXISTS plan_changes_by_span ON plan_changes (span_id)"
 
 # The fields a person would call "a change"; the rest of a span (notes, facts) is not logged.
-_FIELDS = ("title", "start_dt", "end_dt", "status", "actual_start", "actual_end", "tentative", "shown_only")
+_FIELDS = ("title", "start_dt", "end_dt", "status", "actual_start", "actual_end", "tentative", "shown_only",
+           "last_going")
 
 
 @dataclass
@@ -98,6 +99,26 @@ def outer_tool() -> str:
     return cause.tools[0] if cause and cause.tools else ""
 
 
+# --- a tool call the model made for the user's message, as opposed to Thirties' own code calling a tool (the
+# morning set-up, a carry-over): what the user's words are checked against (change_scope.py) ---
+_model_call: contextvars.ContextVar[bool] = contextvars.ContextVar("model_tool_call", default=False)
+
+
+@contextlib.contextmanager
+def model_call() -> Iterator[None]:
+    """The brain is running a tool call the model made."""
+    token = _model_call.set(True)
+    try:
+        yield
+    finally:
+        _model_call.reset(token)
+
+
+def is_model_call() -> bool:
+    return _model_call.get()
+# --- end a tool call the model made ---
+
+
 def _current() -> Tuple[str, str, str]:
     from thirties_core.joplin_writeback import current_turn
     cause = _cause.get() or _Cause()
@@ -140,6 +161,8 @@ def _change(before: Dict[str, Any], after: Dict[str, Any]) -> str:
         kinds.append(f"marked {after.get('status')}")
     if (before.get("actual_start"), before.get("actual_end")) != (after.get("actual_start"), after.get("actual_end")):
         kinds.append("actual time recorded")
+    if before.get("last_going") != after.get("last_going"):
+        kinds.append("said still going")
     if before.get("tentative") != after.get("tentative") or before.get("shown_only") != after.get("shown_only"):
         kinds.append("confirmed" if before.get("tentative") and not after.get("tentative") else "changed how it shows")
     return ", ".join(kinds)
@@ -166,6 +189,10 @@ def record_span_change(db, conn, old: Optional[Dict[str, Any]], new: Optional[Di
                      (datetime.now(timezone.utc).isoformat(), str(span.get("id") or ""), str(span.get("title") or ""),
                       start[:10], change, json.dumps(before), json.dumps(after), tool, message,
                       via if via is not None else cause_via))
+        from thirties_core.verbs.journal import detect_span_correction
+        detect_span_correction(
+            conn, str(span.get("id") or ""), before, after, via if via is not None else cause_via, tool
+        )
     except Exception:  # pragma: no cover - logging is best effort
         import logging
         logging.getLogger(__name__).debug("plan change not logged", exc_info=True)
@@ -251,5 +278,5 @@ def describe(row: Dict[str, Any], tz=None) -> str:
             + (f" ({'; '.join(detail)})" if detail else "") + f", caused by: {cause_text(row)}")
 
 
-__all__ = ["KEEP_DAYS", "caused_by", "tool_call", "outer_tool", "record_span_change", "stored_span", "changes_for", "cause_text",
+__all__ = ["KEEP_DAYS", "caused_by", "tool_call", "outer_tool", "model_call", "is_model_call", "record_span_change", "stored_span", "changes_for", "cause_text",
            "describe"]

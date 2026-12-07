@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -20,8 +23,9 @@ class GeneralConfig:
     work_end_thirty: int = 31     # last work thirty starts 3:30 PM, so work ends 4:00 PM
     sleep_start_thirty: int = 46  # 11:00 PM
     sleep_end_thirty: int = 14    # 07:00 AM (exclusive: sleep ends at this time)
-    # Days that get default work (mon..sun). Other days start with no work.
-    work_days: List[str] = field(default_factory=lambda: ["mon", "tue", "wed", "thu", "fri"])
+    # Days that get default work (mon..sun), as the user said them (Preferences, or set_week). None until they do: a
+    # guessed week put Work on days the user was off (work_pattern.py).
+    work_days: List[str] = field(default_factory=list)
     # What's different on some weekdays, e.g. {"sat": {"sleep_end_thirty": 18}} (thirties_core/week.py).
     week: Dict[str, Dict[str, int]] = field(default_factory=dict)
     week_start: str = "mon"  # the first day of the user's week: week plans and the week's planning session
@@ -86,7 +90,15 @@ class InferenceConfig:
 class AssistantConfig:
     brain: str = "frontier"  # "frontier" (large model, one rich prompt) or "slm" (on-device Gemma pipeline)
     slm_model_path: str = ""  # empty: look in ~/.local/share/thirties/models
+    slm_model: str = ""       # which on-device model (brains/slm/catalog.py); empty: Gemma 4 E4B. "gemma-4-e2b" on small devices
     slm_voice: bool = True    # SLM: rewrite template replies naturally (facts are verified, else the template is used)
+    # A developer switch: offer Gemini on the shared pipeline (parked, docs/SLM_BRAIN.md) to /brain. Off; the env
+    # var THIRTIES_OFFER_PIPELINE=1 turns it on too. Gemma and Gemini are always offered.
+    offer_pipeline: bool = False
+    offer_gemma: bool = False  # no longer read (Gemma is always offered): kept so a config file that sets it loads
+    # The one-prompt turn's bookkeeping (failures per item, every round checked, spent drafts, replies glued onto
+    # calls, an ambiguous "done" asking): off until its study passes; off is the turn as it was before.
+    turn_bookkeeping: bool = False
     checkins: bool = True     # ask "did you get to X?" after planned items end (Telegram)
     checkin_after_minutes: int = 10
     # How often Thirties messages on its own: "off" (only reminders asked for), "light" (a heads-up before
@@ -96,8 +108,29 @@ class AssistantConfig:
     # scheduled wake-up ("wake": when the night's Sleep is planned to end); with or without the day's items.
     morning_message_at: str = "wake"
     morning_message_items: bool = True
+    # After a turn that changed something, the reply ends with: "nothing", "rest" (the block you're in and every
+    # row to the end of today: whats_next.py) or "few" (only the next few rows); rendered by Python, never by the
+    # model. "next" (kept by earlier versions) reads as "rest" (whats_next.mode_of).
+    after_change: str = "rest"
+    after_change_unmarked: bool = True  # the Not marked yet list under check-ins and start notices
+    status_line: bool = True  # "You're in the 10:00 block: …" in replies (reply_extras.py); again only once it changed
+    # When the chosen model's usage limit is reached, a simpler assistant answers until it resets (fallback.py):
+    # a second model through the same subscription, capped per 5 hours; then the on-device one if it's offered
+    # and installed; else chat waits, and everything else keeps working
+    quota_fallback: bool = True
+    fallback_model: str = "gemini-4-argon-low"
+    fallback_calls_per_5h: int = 20
     sunrise_notice: bool = False  # a message at sunrise every day (sun_notices.py), e.g. to switch the lights
     sunset_notice: bool = False
+    # Developer option: Claude assistant path (agent_demo/). Each turn invokes `claude`, acting via the
+    # lists and the plan through the app's verbs, instead of to Thirties' own assistant. Off by default; also on with
+    # THIRTIES_AGENT_MODE=1 or the Assistant choice in the app. The model and its effort, apart.
+    agent_mode: bool = False
+    agent_model: str = ""  # empty: the program's own default (claude.DEFAULT_CLI_MODEL)
+    agent_cli_effort: str = "medium"  # its thinking effort
+    # the folder the program signs in from, chosen on purpose (Preferences → Assistant); unset, it doesn't run
+    agent_cli_profile: str = ""
+    agent_timeout_seconds: float = 600.0
 
 
 @dataclass
@@ -128,6 +161,8 @@ class MediaConfig:
     """Public media wishlists (read-only, no logins). Empty values disable a source."""
     goodreads_user_id: str = ""
     goodreads_shelves: List[str] = field(default_factory=lambda: ["to-read"])
+    # A folder on this computer holding Goodreads library exports (CSV); the newest is the reading list
+    goodreads_export_dir: str = ""
     letterboxd_username: str = ""
     serializd_username: str = ""
     cache_hours: float = 12.0
@@ -146,6 +181,12 @@ class ThirtiesConfig:
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     assistant: AssistantConfig = field(default_factory=AssistantConfig)
     media: MediaConfig = field(default_factory=MediaConfig)
+
+    # Where load_config() found the file (None: there was none, the built-in defaults), and why it couldn't be read
+    # when it couldn't (then the defaults stand in, and the app does no background work: AppCore.start_service).
+    # Plain attributes, not fields: every field is a config section.
+    loaded_from = None
+    load_error = None
 
     def resolve_joplin_db_path(self, desktop_only: bool = False) -> Optional[Path]:
         """Locate Joplin's database.sqlite, checking configured path, ~/.config, and Flatpak paths.
@@ -184,13 +225,30 @@ class ThirtiesConfig:
         return state_dir / "state.sqlite"
 
 
-def get_default_config_path() -> Path:
+def _in_flatpak() -> bool:
+    return Path("/.flatpak-info").exists() or bool(os.environ.get("FLATPAK_ID"))
+
+
+def config_path_candidates() -> List[Path]:
+    """Where config.toml may be, best first. Inside the Flatpak, XDG_CONFIG_HOME is the app's own folder
+    (~/.var/app/<id>/config), which shows the host's ~/.config/thirties only through the manifest's
+    xdg-config/thirties permission; the host's own path is tried after it, so the Flatpak and a host process
+    read the same file."""
     config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    return config_home / "thirties" / "config.toml"
+    paths = [config_home / "thirties" / "config.toml"]
+    if _in_flatpak():
+        paths.append(Path.home() / ".config" / "thirties" / "config.toml")
+    return list(dict.fromkeys(paths))
+
+
+def get_default_config_path() -> Path:
+    candidates = config_path_candidates()
+    return next((p for p in candidates if p.is_file()), candidates[0])
 
 
 def load_config(config_path: Optional[Path | str] = None) -> ThirtiesConfig:
-    """Load configuration from a TOML file, falling back to defaults if not found."""
+    """Load configuration from a TOML file; with none, the built-in defaults. A file that exists but can't be read
+    is said plainly in the log and recorded (``load_error``), never passed over in silence."""
     path = Path(config_path) if config_path else get_default_config_path()
     path = Path(os.path.expanduser(str(path)))
 
@@ -200,8 +258,11 @@ def load_config(config_path: Optional[Path | str] = None) -> ThirtiesConfig:
     try:
         with open(path, "rb") as f:
             data = tomllib.load(f)
-    except Exception:
-        return ThirtiesConfig()
+    except Exception as e:
+        logger.error("Couldn't read the config file %s (%s): using the built-in defaults instead.", path, e)
+        cfg = ThirtiesConfig()
+        cfg.loaded_from, cfg.load_error = path, f"{path}: {e}"
+        return cfg
 
     general_data = data.get("general", {})
     joplin_data = data.get("joplin", {})
@@ -209,13 +270,14 @@ def load_config(config_path: Optional[Path | str] = None) -> ThirtiesConfig:
     inference_data = data.get("inference", {})
     sync_data = data.get("sync", {})
     telegram_data = data.get("telegram", {})
-    assistant_data = data.get("assistant", {})
+    assistant_data = {k: v for k, v in data.get("assistant", {}).items()
+                      if k not in ("agent_brain", "agent_effort")}  # options of an older mode: ignored, not an error
     media_data = data.get("media", {})
 
     if sync_data.get("enabled") and "mode" not in sync_data:
         sync_data = {**sync_data, "mode": "joplin"}
 
-    return ThirtiesConfig(
+    cfg = ThirtiesConfig(
         general=GeneralConfig(**general_data) if general_data else GeneralConfig(),
         joplin=JoplinConfig(**joplin_data) if joplin_data else JoplinConfig(),
         calendar=CalendarConfig(**calendar_data) if calendar_data else CalendarConfig(),
@@ -225,3 +287,5 @@ def load_config(config_path: Optional[Path | str] = None) -> ThirtiesConfig:
         assistant=AssistantConfig(**assistant_data) if assistant_data else AssistantConfig(),
         media=MediaConfig(**media_data) if media_data else MediaConfig(),
     )
+    cfg.loaded_from = path
+    return cfg

@@ -4,7 +4,7 @@ import unittest
 from datetime import date
 from unittest.mock import MagicMock
 
-from tests.fixtures import DAY, at, make_scheduler
+from tests.fixtures import DAY, at, line_with, make_scheduler
 from thirties_core.assistant_tools import Services
 from thirties_core.astronomy import set_debug_time
 from thirties_core.backlog import load_backlog
@@ -35,12 +35,12 @@ class TestCatalog(unittest.TestCase):
 
     def test_applying_roles_and_urgency_to_the_backlog(self):
         self.c.set_role("n_errands", "list", "Errands")
-        self.c.set_role("n_routine", "routine", "Morning routine")
+        self.c.set_role("n_routine", "routine", "Studio opening")
         self.c.set_role("n_junk", "ignore", "Cheat sheet")
         self.c.set_urgency("t_bank", "soon", due=date(2026, 10, 30))
         self.c.set_urgency("t_banjo", "someday")
         tasks = [item("t_bank", "Call the bank"), item("t_banjo", "Learn the banjo"),
-                 item("t_shower", "Shower", "n_routine", "Morning routine"), item("t_x", "Python", "n_junk", "Cheat sheet")]
+                 item("t_shower", "Shower", "n_routine", "Studio opening"), item("t_x", "Python", "n_junk", "Cheat sheet")]
         out = {t.id: t for t in self.c.apply(tasks)}
         self.assertNotIn("t_x", out)  # ignored notes aren't read
         self.assertEqual((out["t_bank"].urgency, out["t_bank"].due), ("soon", "2026-10-30"))
@@ -59,12 +59,12 @@ class TestCatalog(unittest.TestCase):
 
     def test_what_still_needs_a_guess(self):
         self.c.set_role("n_errands", "list", "Errands")
-        self.c.set_role("n_routine", "routine", "Morning routine")
+        self.c.set_role("n_routine", "routine", "Studio opening")
         self.c.set_urgency("t_bank", "soon")
         notes = [{"id": "n_errands"}, {"id": "n_routine"}, {"id": "n_new"}]
         self.assertEqual([n["id"] for n in self.c.notes_without_role(notes)], ["n_new"])
         tasks = [item("t_bank", "Call the bank"), item("t_stamps", "Buy stamps"),
-                 item("t_shower", "Shower", "n_routine", "Morning routine")]
+                 item("t_shower", "Shower", "n_routine", "Studio opening")]
         self.assertEqual({k: [t.id for t in v] for k, v in self.c.items_without_urgency(tasks).items()},
                          {"n_errands": ["t_stamps"]})  # routine items take their urgency from the role
 
@@ -129,25 +129,35 @@ class TestBrainsUseThem(unittest.TestCase):
         from thirties_core.brains.frontier import FrontierBrain
         notes = [{"id": "n_errands", "source_notebook": "Tasks", "title": "Errands", "body": ""},
                  {"id": "n_wish", "source_notebook": "Tasks", "title": "Wishlist", "body": ""}]
-        text = FrontierBrain(self.tools, None, tasks=self.tasks, active_notes=notes).build_backlog_summary()
-        self.assertIn("'Call the bank' [soon]", text)
-        self.assertIn("'Buy stamps'\n", text + "\n")  # no hurry: no tag
-        self.assertIn('"Wishlist" [Reference / wishlist: never suggest unless asked]', text)
-        ListCatalog(self.sched.state_db).set_role("n_wish", "backlog", "Wishlist")
-        text = FrontierBrain(self.tools, None, tasks=self.tasks, active_notes=notes).build_backlog_summary()
-        self.assertIn("[Project backlog: plan time on the project as one item", text)
+        text = FrontierBrain(self.tools, None, tasks=self.tasks, active_notes=notes).build_system_prompt()
+        self.assertIn("Call the bank", text)
+        self.assertNotIn("Buy a lamp", text)  # wishlist omitted unless requested
 
-    def test_the_slm_favours_whats_pressing_and_never_offers_reference_items(self):
-        from thirties_core.brains.slm import SlmBrain
-        brain = SlmBrain(self.tools, tasks=self.tasks)
-        score = {t.id: brain._score_task(t, set(), set(), set()) for t in self.tasks}
-        self.assertGreater(score["t_bank"], score["t_stamps"])
-        self.assertEqual(score["t_lamp"], -1.0)
-        ListCatalog(self.sched.state_db).set_role("n_errands", "backlog", "Errands")
-        brain.tasks = ListCatalog(self.sched.state_db).apply(brain.tasks)
-        self.assertEqual([t.title for t in brain._project_blocks()], ["Errands dev"])
-        self.assertEqual(brain._score_task(brain.tasks[0], set(), set(), set()), -1.0)  # no single tickets
 
+
+
+class TestAgentWrittenNotes(unittest.TestCase):
+    def test_an_agent_work_log_is_guessed_a_backlog_never_overriding_the_user(self):
+        from tests.fixtures import make_scheduler
+        from thirties_core.lists import ListCatalog, agent_written, sort_lists
+        log = {"id": "n_log", "title": "Garden app inbox", "body": "".join(
+            f"- [ ] **Step {i}: drafted** (see https://example.org/{i}) next: review it\n" for i in range(4))}
+        plain = {"id": "n_home", "title": "Home", "body": "- [ ] Fix the gate\n- [ ] Oil the hinges\n- [ ] Sweep\n"}
+        self.assertTrue(agent_written(log))
+        self.assertFalse(agent_written(plain))
+
+        class Sorter:  # the model is asked only about notes Python can't place
+            def role(self, note):
+                return "list"
+
+            def urgencies(self, *a, **k):
+                return {}
+        catalog = ListCatalog(make_scheduler().state_db)
+        sort_lists(catalog, [log, plain], [], Sorter(), None, with_items=False)
+        self.assertEqual((catalog.role("n_log"), catalog.role("n_home")), ("backlog", "list"))
+        catalog.set_role("n_log", "list", "Garden app inbox")  # the user's choice
+        sort_lists(catalog, [log, plain], [], Sorter(), None, with_items=False)
+        self.assertEqual(catalog.role("n_log"), "list")  # never overridden by a guess
 
 if __name__ == "__main__":
     unittest.main()

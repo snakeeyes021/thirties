@@ -7,19 +7,21 @@ result starting with ``NOT_DONE`` when nothing changed.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from thirties_core.clock import ClockError, format_clock, format_duration, parse_day, parse_duration_minutes, thirty_of
+from thirties_core.clock import ClockError, format_clock, format_duration, parse_day, parse_duration_minutes, thirty_ceil, thirty_of
 from thirties_core.horizons import HORIZON_READ_ONLY, HORIZON_TOOL_SPECS, horizon_handlers
 from thirties_core.memory import (PROFILE_SECTIONS, CheckinMutes, ConversationStore, EnergyLog, MemoryStore,
                                   ProfileStore, ReminderStore)
+from thirties_core.item_ids import line_id, new_line_id
 from thirties_core.models import EventSpan, SpanCategory, SpanStatus, TaskItem, new_span_id
 from thirties_core.kind_tools import KindTools, rollover_question
-from thirties_core.kinds import ONGOING, put_off_counts, rolls_over
+from thirties_core.kinds import ONCE, ONGOING, put_off_counts
 from thirties_core.stats import fact_lines, session_lines, unreviewed_spans
 
 if TYPE_CHECKING:
@@ -92,11 +94,14 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
         "name": "log_day_times",
         "description": "Record when the user actually woke, went to sleep, started or finished work (\"started work "
                        "at 9:40\", \"done with work\", an answer to the morning or end-of-work question). Only what "
-                       "they said; Work and Sleep move to the real times.",
+                       "they said; Work and Sleep move to the real times. Nothing else on the plan moves unless "
+                       "replan is true.",
         "parameters": {"woke": "Clock time they woke up.", "slept": "Clock time they went to sleep.",
                        "work_started": "Clock time work started.",
                        "work_ended": "Clock time work ended, or 'now' if they're just done.",
-                       "estimated": "true if the times are your best guess rather than what the user said."},
+                       "estimated": "true if the times are your best guess rather than what the user said.",
+                       "replan": "true only when the user asks you to replan the day around when work ended (or "
+                                 "started). Left out, only the times are recorded and the plan stays as it is."},
         "required": [],
     },
     {
@@ -114,7 +119,10 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
     },
     {
         "name": "remember",
-        "description": "Save a short note about how things work for this user (e.g. 'Probation items are maybes').",
+        "description": "Save a short note about how things work for this user (e.g. 'Probation items are maybes'): what "
+                       "they ask you to keep in mind, say holds for them from now on, or a correction to a habit of "
+                       "yours (an item you've suggested again after they turned it down). A passing remark about "
+                       "today alone is not a rule.",
         "parameters": {"note": "The note."},
         "required": ["note"],
     },
@@ -126,7 +134,8 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
     },
     {
         "name": "update_profile",
-        "description": "Add to or rewrite a section of the user profile: " + ", ".join(PROFILE_SECTIONS) + ".",
+        "description": "Add to or rewrite a section of the user profile: " + ", ".join(PROFILE_SECTIONS) + ". Only what "
+                       "the user asks you to keep, or says is how things are for them for good.",
         "parameters": {
             "section": "Section name.",
             "text": "What to add (one line) or the new section text.",
@@ -185,8 +194,12 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
                                 "done on the plan means ticked in the list.",
                        "duration": "How long, when scheduling it, e.g. '30 minutes'.",
                        "day": "The day, when scheduling it for another day.",
-                       "schedule_as": "A shorter name for the schedule, when the list wording is long."},
-        "required": ["title", "list"],
+                       "schedule_as": "A shorter name for the schedule, when the list wording is long.",
+                       "kind": "What kind of thing it is, when the user said or it's clear: 'once' (done means "
+                               "finished), 'ongoing' (time on a project; never rolls over) or 'daily'. Stored with "
+                               "the item.",
+                       "because": "The user's exact words this task comes from, quoted from their message."},
+        "required": ["title", "list", "because"],
     },
     {
         "name": "break_down_task",
@@ -209,9 +222,21 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
         "description": "Your version of this morning's proposal for what's left from before (it starts as Python's "
                        "first guess). Every leftover goes in keep (with a natural 'when': today, tomorrow, this "
                        "week, this weekend, before <day>, by <day>, next week, next month, someday; Python works "
-                       "out the days) or in drop (it has gone moot or can't happen any more, e.g. a one-time event "
-                       "whose day is gone). Drops wait for the user's yes.",
-        "parameters": {"keep": "A list of {item, when, why}.", "drop": "A list of {item, why}."},
+                       "out the days), drop (it has gone moot; drops wait for the user's yes), end or unknown. An "
+                       "event, something that could only happen at its own time (a concert, a match with friends), "
+                       "simply ends once that time has passed: put it in end with kind \"event\"; it ends "
+                       "without a word to the user. Work to finish stays open after its planned slot goes by: the clock "
+                       "time on it was a plan, not a deadline, so keep it or leave it in unknown. Neither gets "
+                       "tomorrow by itself. Something that took place at a set time (a show, an appointment, a "
+                       "planetarium show at 7:30) is an event even when its name reads like an action: it never goes in "
+                       "keep. Only work the user can still do later goes in keep, with kind \"task\". When unsure, "
+                       "unknown (no day, asked about once).",
+        "parameters": {"keep": "A list of {item, when, kind, why}; kind \"task\" is required for a one-time "
+                               "item planned for a day now over, whoever chose its time (without it, it stays "
+                               "not marked yet).", "drop": "A list of {item, why}.",
+                       "end": "A list of {item, kind, why}; kind is required: \"event\" (it could only happen at "
+                              "that time; it ends), \"task\" or \"unsure\" (both stay not marked yet).",
+                       "unknown": "A list of {item}: not marked yet, asked about."},
         "required": ["keep"],
     },
     {
@@ -243,11 +268,21 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
         "required": ["item", "action"],
     },
     {
+        "name": "still_want",
+        "description": "Answer Before today's question about an item missed several days running (\"Still want "
+                       "this?\"), as the user says: keep (an option this week again), park (later: a month-level "
+                       "horizon) or drop (stop rolling it over; its list in Joplin keeps it, untouched).",
+        "parameters": {"item": "The item's title.",
+                       "choice": "keep, park or drop; or break, when they want it broken into smaller pieces."},
+        "required": ["item", "choice"],
+    },
+    {
         "name": "restore_old_drops",
-        "description": "Answer the one-time offer about items dropped before drops stopped touching Joplin (they "
-                       "were filed in Dropped notes): put_back true puts them back on their lists where they were, "
-                       "false leaves them filed. Asked once, in the Before today tab.",
-        "parameters": {"put_back": "true to put them back, false to leave them filed."},
+        "description": "Answer the one-time offer in the Before today tab about items taken off their lists "
+                       "earlier (filed in Dropped notes): put_back true puts an item (or all of them) back on its "
+                       "list where it was; false leaves it off. With no item, false leaves them all off for good.",
+        "parameters": {"put_back": "true to put back, false to leave off.",
+                       "item": "One item's title (optional: without it, all of them)."},
         "required": ["put_back"],
     },
     {
@@ -267,7 +302,9 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
                        "date": "Which day: 'today', 'tomorrow', 'Saturday', 'next week', 'Oct 20' (default today).",
                        "time": "Clock time like '3:00 PM', or 'in 2 hours' (default 9:00 AM).",
                        "task_id": "The list item it is, if it's on a list (it stays linked).",
-                       "ping_only": "true for just a ping (an alarm), not an item on the plan."},
+                       "ping_only": "true for just a ping (an alarm), not an item on the plan.",
+                       "details": "What the ping should also say, in the user's words (\"the parcel is with the "
+                                  "neighbours\"), kept as the item's description (optional)."},
         "required": ["text"],
     },
     {
@@ -291,6 +328,13 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
         "required": [],
     },
     {
+        "name": "unmute_checkins",
+        "description": "Turn check-ins back on: all of them, or one item's. When the user asks to resume, or says a "
+                       "mute was wrong.",
+        "parameters": {"event": "The item's id or title (leave empty for all)."},
+        "required": [],
+    },
+    {
         "name": "set_urgency",
         "description": "Record how pressing an item on the user's lists is, when they say so (\"that's not "
                        "urgent\", \"the thermals are for this winter\", \"the ENT call has to happen this week\"). "
@@ -310,19 +354,46 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
                        "parts": "The thirties, as a list of {start, items}: e.g. [{\"start\": \"9:00 AM\", \"items\": "
                                 "[\"Feed the fish\", \"Make coffee\"]}, {\"start\": \"3:00 PM\", \"items\": [\"Shower\"]}]. "
                                 "Items are the routine's steps, worded as in the note.",
-                       "start": "Instead of parts: one thirty for every step.",
-                       "day": "The day, if not today."},
+                       "start": "Instead of parts: when it starts; Python splits it into its natural parts (a "
+                                "thirty each, one after another), or one thirty if it fits.",
+                       "day": "The day, if not today.",
+                       "alone": "set it only if the user wants just the named steps moved while the others of "
+                                "the same part stay put; left out, a part named whole moves as one."},
         "required": ["routine"],
     },
     {
         "name": "add_to_today",
         "description": "Put things on today's list (the user's Today note), when the user says they mean to do them "
-                       "today. Items from their lists stay linked: ticking either one ticks both. Scheduling a list "
-                       "item for today adds it on its own.",
+                       "today. Each one gets its time on today's plan at once (the first free time that fits); if the "
+                       "user named a time, schedule it at that time instead (add_event), or move it there after. "
+                       "Nothing on today is left without a time: when the day is full, Python moves the "
+                       "lowest-priority item on to the next day with room and says so. Items from their lists "
+                       "stay linked: ticking "
+                       "either one ticks both. Scheduling a list item for today adds it on its own.",
         "parameters": {"items": "The things, as a list: task titles or task_ids from the lists, or new things in the "
                                 "user's words.",
-                       "day": "A later day's list ('tomorrow', 'Monday'): it goes on Today that morning."},
+                       "day": "A later day's list ('tomorrow', 'Monday'): it goes on Today that morning.",
+                       "because": "For a new thing not on the lists: the user's exact words it comes from, quoted "
+                                  "from their message.",
+                       "only_if_time": "Set it on the user's explicit ask for no set time today ('if there's "
+                                       "time', 'if I get to it', 'on deck', 'no rush', 'pencil it in'): the item "
+                                       "goes under If there's time on today's list, off the plan, and is named "
+                                       "once when a free stretch fits it."},
         "required": ["items"],
+    },
+    {
+        "name": "if_there_is_time",
+        "description": "Act on any item on today's list (the Today note): done; "
+                       "schedule (the next free time that fits, or the time the user names); tomorrow; week (later "
+                       "this week); or drop (off today's list and today's plan, and it doesn't come back by itself; "
+                       "its own list is untouched). The way to take something off today's list that the user skips, "
+                       "puts off or takes off today: week or tomorrow when they want it back another day, drop when "
+                       "they want it off today and gone (it's filed as dropped for good only on their drop words). "
+                       "If they say it happened (done, paid, sent), it's done.",
+        "parameters": {"item": "The item, as worded on today's list.",
+                       "action": "done, schedule, tomorrow, week or drop.",
+                       "time": "For schedule: the time the user named, if any (e.g. '3:30 PM')."},
+        "required": ["item", "action"],
     },
     {
         "name": "get_weather",
@@ -346,15 +417,37 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
     },
 ]
 
+# --- holding every message until the user says it's over (holds.py) ---
+from thirties_core.holds import HOLD_TOOL_SPECS  # noqa: E402
+ASSISTANT_TOOL_SPECS = ASSISTANT_TOOL_SPECS + HOLD_TOOL_SPECS
+# --- end of the holds block ---
+
 ASSISTANT_READ_ONLY = {"review_day", "search_history", "list_conversations", "read_conversation",
                        "get_statistics", "search_backlog", "week_overview", "list_reminders", "rollover_proposal",
                        "match_backlog", "get_weather"}
 ASSISTANT_TOOL_SPECS += HORIZON_TOOL_SPECS  # planning across horizons: thirties_core/horizons.py
 from thirties_core.sun_notices import SUN_TOOL_SPECS  # noqa: E402
 ASSISTANT_TOOL_SPECS += SUN_TOOL_SPECS  # a message at sunrise / sunset: thirties_core/sun_notices.py
+from thirties_core.reply_extras import REPLY_EXTRAS_TOOL_SPECS  # noqa: E402
+ASSISTANT_TOOL_SPECS += REPLY_EXTRAS_TOOL_SPECS  # what Python adds to replies, on or off: reply_extras.py
 from thirties_core.calendar_modes import CALENDAR_MODE_TOOL_SPECS  # noqa: E402
 ASSISTANT_TOOL_SPECS += CALENDAR_MODE_TOOL_SPECS  # mine / ask / show / ignore per calendar: calendar_modes.py
+from thirties_core.project_tools import PROJECT_READ_ONLY, PROJECT_TOOL_SPECS, ProjectTools  # noqa: E402
+ASSISTANT_TOOL_SPECS += PROJECT_TOOL_SPECS  # projects' parts, epics, estimates, new lists, list settings: project_tools.py
+from thirties_core.planning_tools import PLANNING_READ_ONLY, PLANNING_TOOL_SPECS  # noqa: E402
+ASSISTANT_TOOL_SPECS += PLANNING_TOOL_SPECS  # in progress, traits, days off, leave-by: planning_tools.py
+ASSISTANT_READ_ONLY |= PLANNING_READ_ONLY
 ASSISTANT_READ_ONLY |= HORIZON_READ_ONLY
+ASSISTANT_READ_ONLY |= PROJECT_READ_ONLY
+# --- beyond the plan: notes to the engineers, media, people, the sky, tickets (extras.py) ---
+from thirties_core.extras import EXTRA_READ_ONLY, EXTRA_TOOL_SPECS, extra_handlers  # noqa: E402
+ASSISTANT_TOOL_SPECS += EXTRA_TOOL_SPECS
+ASSISTANT_READ_ONLY |= EXTRA_READ_ONLY
+# --- end extras ---
+# --- on-site work for a day: nothing else during it, Thirties moves what's there (on_site.py) ---
+from thirties_core.on_site import ON_SITE_TOOL_SPECS  # noqa: E402
+ASSISTANT_TOOL_SPECS += ON_SITE_TOOL_SPECS
+# --- end on-site work ---
 
 
 _STOPWORDS = {"the", "a", "an", "and", "of", "to", "for", "on", "in", "with", "my", "some", "at", "about",
@@ -383,11 +476,16 @@ def _stem_words(text: str) -> set:
     return {_stem(w) for w in _words(text)}
 
 
+@functools.lru_cache(maxsize=65536)
+def _wording(x: str) -> str:
+    """A wording with case, spacing, quotes and end punctuation set aside. Kept: matching a day's items against a
+    long list asks for the same list lines over and over."""
+    return re.sub(r"\s+", " ", x.strip().strip("\"'“”‘’").rstrip(".!?").strip()).lower()
+
+
 def _same_words(a: str, b: str) -> bool:
     """The same wording: case, spacing, quotes and end punctuation aside."""
-    def norm(x: str) -> str:
-        return re.sub(r"\s+", " ", str(x).strip().strip("\"'“”‘’").rstrip(".!?").strip()).lower()
-    return norm(a) == norm(b) != ""
+    return _wording(str(a)) == _wording(str(b)) != ""
 
 
 def rank_tasks(tasks: List[TaskItem], query: str, limit: int = 8) -> List[TaskItem]:
@@ -423,13 +521,14 @@ def describe_task(t: TaskItem) -> str:
     flags = []
     if t.someday:
         flags.append("someday/maybe")
-    if t.deferred_count:
+    if t.deferred_count >= 2:  # a single put-off is no pattern; the count is worked out from real put-offs
         flags.append(f"deferred {t.deferred_count}x")
     return f"{t.title} [{where}]" + (f" ({', '.join(flags)})" if flags else "") + f" task_id={t.id}"
 
 
 def _checkbox_id(note_id: str, text: str, occurrence: int = 0) -> str:
-    """The id the Joplin reader gives a checklist item (see joplin_engine.checklist_tasks)."""
+    """The old id of a checklist item: a hash of its note, wording and copy. Only a fallback now: ids come from
+    Thirties' id table, which follows edits and moves (item_ids.py: line_id, new_line_id, keep_id)."""
     import hashlib
     return hashlib.sha256(f"{note_id}|{text.strip()}|{occurrence}".encode("utf-8")).hexdigest()[:16]
 
@@ -446,7 +545,10 @@ class AssistantTools(KindTools):
         self.s = services
         self._quiet_today = False  # put_routine lists its steps on Today together, as one group
         self._for_good = False  # an ongoing item's home stays open unless it's finished for good (_tick_twin)
+        self.user_notes: List[str] = []  # lines Python adds under the reply, each once (take_user_notes)
         self._today_groups: Dict[tuple, set] = {}  # routine groups written to Today this session (Joplin may lag)
+        self._ticked_off: Dict[str, TaskItem] = {}  # items ticked off this session, by id: a reopen puts them back
+        self._tick_problems: List[str] = []  # list lines a done couldn't tick this call: log_outcome says so
         self._routine_tools = None
         self._proposal_tools = None
 
@@ -487,6 +589,22 @@ class AssistantTools(KindTools):
             if len(short) > 1:  # its Today copies share the title: the item on its own list is the one
                 short = [t for t in short if t.list_role != "today"]
             exact = short if len(short) == 1 else []
+        if not exact:  # a nested item said back the way Thirties names it ("Moving out › Gas account › …")
+            from thirties_core.item_path import resolve
+            found = resolve(ref, self.s.tasks)
+            exact = [found] if found is not None else []
+        if not exact:  # by its name, the line without its notes ("Weed the bed" for "Weed the bed - 45"), if only one
+            named = [t for t in self.s.tasks if getattr(t, "name", "") and _same_words(t.name, ref)]
+            if len(named) > 1:
+                named = [t for t in named if t.list_role != "today"]
+            exact = named if len(named) == 1 else []
+        if exact and exact[0].list_role == "today" and self._db is not None:  # a Today line twinned with its home
+            from thirties_core.titles import title_of                        # item (by its short title): the home
+            from thirties_core.today import TodayLinks
+            link = TodayLinks(self._db).home_of(exact[0].title)
+            home = next((t for t in self.s.tasks if link and t.id == link.get("home_id")), None)
+            if home is not None and _same_words(title_of(home.title), exact[0].title):
+                return home
         return exact[0] if exact else None
 
     def _no_exact_match(self, ref: str, what: str = "item") -> ToolError:
@@ -514,33 +632,49 @@ class AssistantTools(KindTools):
             return ranked[0]
         return None
 
+    def take_user_notes(self) -> List[str]:
+        """Lines for the user that Python adds under this turn's reply (or the Day page shows), each once."""
+        notes, self.user_notes = list(dict.fromkeys(getattr(self, "user_notes", []))), []
+        return notes
+
     def _writer(self):
         if self.pt.scheduler is None or self.s.joplin is None:
             return None
         from thirties_core.joplin_writeback import JoplinWriter
         return JoplinWriter(self.pt.scheduler.config, self._db, self.s.joplin.api_client)
 
-    def _complete_backlog_task(self, task: TaskItem, for_good: bool = False) -> str:
+    def _complete_backlog_task(self, task: TaskItem, for_good: bool = False, on_plan: bool = False) -> str:
+        """Tick a list item done. ``on_plan``: log_outcome accepted its done on the plan this turn, so the tick
+        follows the plan (write_guard.py)."""
         self._for_good = for_good  # _tick_twin: an ongoing home item stays open unless it's finished for good
         if self._db:
             self._db.record_task_completed(task.id, self.pt.day_plan.target_date)
+        if task.id.startswith("media:goodreads:"):  # a finished book: one reminder to export, under the reply
+            from thirties_core.media_sources import BOOK_DONE_NOTE
+            self.user_notes.append(BOOK_DONE_NOTE)
+            return "(Thirties adds a one-line reminder to export from Goodreads under your reply: don't repeat it)"
         if task.id.startswith("media:"):
             return ""
         if task.list_role == "routine":  # a template: the day's tick goes on Today's copy
-            self._tick_on_today(task.title)
+            self._tick_on_today(task.title, on_plan)
             return ""
         writer = self._writer()
         if writer is None:
-            return "(not checked off in Joplin: Joplin isn't connected)"
+            return "(done here; its list line stays open in Joplin, reason: Joplin not connected)"
         from thirties_core.joplin_writeback import complete_op
-        status, msg = writer.submit(complete_op(task))
-        if status in ("done", "queued"):
-            self.s.tasks = [t for t in self.s.tasks if t.id != task.id]
-            self._tick_twin(task, writer)
-        return {"done": "and checked it off in Joplin",
+        status, msg = writer.submit({**complete_op(task), **({"_done_on_plan": True} if on_plan else {})})
+        said = {"done": "and checked it off in Joplin",
                 "queued": "(it'll be checked off in Joplin as soon as Joplin is open)",
-                "not_allowed": "(not checked off in Joplin: Thirties isn't allowed to change Joplin; Preferences → Tasks)",
-                "failed": f"(couldn't check it off in Joplin: {msg})"}[status]
+                "not_allowed": "(done here; its list line stays open in Joplin, reason: Thirties has no permission to "
+                               "change Joplin; Preferences → Tasks)",
+                "failed": f"(done here; its list line stays open in Joplin, reason: {msg.strip().rstrip('.')})"}[status]
+        if status in ("done", "queued"):
+            self._took_off(lambda t: t.id == task.id)
+            self._tick_twin(task, writer)
+            from thirties_core.project_pieces import last_piece_note  # the last open piece: the item stays open
+            parent = last_piece_note(self, task)
+            said += f". {parent}" if parent else ""
+        return said
 
     # --- the day's list: the Today note ---
 
@@ -579,14 +713,34 @@ class AssistantTools(KindTools):
                 self._db.record_task_completed(home.id, self.pt.day_plan.target_date)  # done is done, on both
                 if not home.id.startswith("media:") and home.list_role != "routine":  # nothing to tick in Joplin
                     # (a wishlist item), or nothing to write (a routine is a template)
-                    writer.submit(complete_op(home))
-                self.s.tasks = [t for t in self.s.tasks if t.id != home.id]
+                    self._note_tick("its list line", *writer.submit({**complete_op(home), "_twin": True}))
+                    # judged with its twin (write_guard.py)
+                self._took_off(lambda t: t.id == home.id)
             return
         title = links.today_title_of(task.id)
         exact = next((text for text, ticked in note_items(today) if title and text.lower() == title and not ticked), None)
         if exact:
-            writer.submit({"op": "complete", "is_checkbox_item": True, "note_id": today["id"], "title": exact})
-            self.s.tasks = [t for t in self.s.tasks if not (t.parent_note_id == today["id"] and t.title == exact)]
+            self._note_tick("its Today line", *writer.submit({"op": "complete", "is_checkbox_item": True,
+                                                              "note_id": today["id"], "title": exact,
+                                                              "_twin": True}))  # judged with its twin (write_guard.py)
+            self._took_off(lambda t: t.parent_note_id == today["id"] and t.title == exact)
+
+    def _note_tick(self, where: str, status: str, msg: str) -> None:
+        """A tick that follows a done and wasn't written (refused, line not found, not allowed) is kept, so
+        log_outcome tells the user; one queued for when Joplin is open is not a failure."""
+        if status == "failed" and msg:
+            self._tick_problems.append(f"{where} stays open in Joplin, reason: {msg.strip().rstrip('.')}")
+        elif status == "not_allowed":
+            self._tick_problems.append(f"{where} stays open in Joplin, reason: Thirties has no permission to "
+                                       "change Joplin "
+                                       "(Preferences → Tasks)")
+
+    def _took_off(self, gone) -> None:
+        """Items ticked off leave the session's lists; they're kept aside, so a reopen can put them back."""
+        for t in self.s.tasks:
+            if gone(t):
+                self._ticked_off[t.id] = t
+        self.s.tasks = [t for t in self.s.tasks if not gone(t)]
 
     def set_sun_notices(self, sunrise: Any = None, sunset: Any = None, **_: Any) -> str:
         from thirties_core.settings import settings_for
@@ -595,14 +749,27 @@ class AssistantTools(KindTools):
             raise ToolError("There are no settings to change here.")
         return set_sun_notices(self.pt.scheduler.config, settings_for(self._db) if self._db else None, sunrise, sunset)
 
-    def set_calendar_mode(self, calendar: Any = None, mode: Any = None, **_: Any) -> str:
+    def set_reply_extras(self, part: Any = "", show: Any = "", for_today: Any = False, **_: Any) -> str:
+        from thirties_core.reply_extras import set_extras
+        from thirties_core.settings import settings_for
+        if self.pt.scheduler is None:
+            raise ToolError("There are no settings to change here.")
+        try:
+            from thirties_core.reply_extras import asked  # only when the user's message asks; lasting only if it says so
+            for_today = asked(self.pt.user_message, str(show), for_today)
+            return set_extras(self.pt.scheduler.config, settings_for(self._db) if self._db else None, self._db,
+                              self._today(), str(part), str(show), for_today)
+        except ValueError as e:
+            raise ToolError(str(e))
+
+    def set_calendar_mode(self, calendar: Any = None, mode: Any = None, whose: Any = None, **_: Any) -> str:
         from thirties_core.calendar_modes import CalendarModeError, refresh_calendar_spans, set_calendar_mode
         from thirties_core.settings import settings_for
         if self.pt.scheduler is None:
             raise ToolError("There are no calendars here.")
         try:
             out = set_calendar_mode(self.pt.scheduler, settings_for(self._db) if self._db else None, calendar, mode,
-                                    plan=self.pt.day_plan)
+                                    plan=self.pt.day_plan, whose=whose)
         except CalendarModeError as e:
             raise ToolError(str(e))
         if calendar not in (None, ""):
@@ -612,10 +779,16 @@ class AssistantTools(KindTools):
     def _done_unplanned(self, title: str, started: Any, finished: Any, duration: Any, note: str = "") -> str:
         """Something done that was never planned or listed ("emptied the fish tank"): it goes on the record as done,
         when it was said unless they said when (10-30 sim: a chore was refused because it wasn't on the plan)."""
+        title = self.pt._words_for(str(title).strip())[0]  # never a raw id as the record's title
         now = self.pt._now()
         start = self.pt._start(started) if started not in (None, "") else None
         end = self.pt._end(finished, start or self.pt.day_plan.day_start) if finished not in (None, "") else None
         minutes = parse_duration_minutes(duration) if duration not in (None, "") else 30
+        # --- times said relative to now ("75 minutes ago", "since 2:15"): Python works them out (relative_times.py) ---
+        from thirties_core.relative_times import outcome_times
+        start, end, started, finished = outcome_times(self.pt, title, start, end, started, finished, duration,
+                                                      timedelta(minutes=minutes))
+        # --- end times said relative to now ---
         end = end or (start + timedelta(minutes=minutes) if start else now)
         start = start or end - timedelta(minutes=minutes)
         self._not_in_future(start, end)
@@ -640,15 +813,19 @@ class AssistantTools(KindTools):
                             "something done can't end in the future. If it happened on another day, give that day "
                             "(day='yesterday').")
 
-    def _tick_on_today(self, title: str) -> None:
+    def _tick_on_today(self, title: str, on_plan: bool = False) -> None:
         from thirties_core.today import note_items
         today, writer = self._today_note(), self._writer()
         if today is None or writer is None:
             return
-        exact = next((text for text, ticked in note_items(today) if text.lower() == title.strip().lower() and not ticked),
-                     None)
+        from thirties_core.step_times import key as step_key
+        open_lines = [text for text, ticked in note_items(today) if not ticked]
+        exact = next((text for text in open_lines if text.lower() == title.strip().lower()), None) or \
+            next((text for text in open_lines if step_key(text) == step_key(title)), None)  # written with its time
         if exact:
-            writer.submit({"op": "complete", "is_checkbox_item": True, "note_id": today["id"], "title": exact})
+            self._note_tick("its Today line", *writer.submit({"op": "complete", "is_checkbox_item": True,
+                                                              "note_id": today["id"], "title": exact,
+                                                              **({"_done_on_plan": True} if on_plan else {})}))
 
     def sync_today(self) -> List[str]:
         """Catch up with edits made by hand: an item ticked on the Today note ticks its home item, and the other way
@@ -684,21 +861,101 @@ class AssistantTools(KindTools):
                 exact = next(t for t, _ in note_items(today) if t.lower() == link["today_title"])
                 writer.submit({"op": "complete", "is_checkbox_item": True, "note_id": today["id"], "title": exact})
         messages = []
-        key = f"today_removed_told:{self._today().isoformat()}"
-        told = set(json.loads(self._db.get_sync_meta(key) or "[]"))
         plan = self.pt.plan_for(self._today())
+        gone = []
         for span in plan.spans:
             linked = links.today_title_of(span.task_id) if span.task_id else None
-            if (linked and linked not in on_today and span.status.value == "planned" and span.id not in told
-                    and span.end_dt > self.pt._now()):
-                messages.append(f"You took {span.title} off today's list; it's still planned at "
-                                f"{format_clock(thirty_of(span.start_dt))}. Should I take it off the plan too?")
-                told.add(span.id)
-        if messages:
-            self._db.set_sync_meta(key, json.dumps(sorted(told)))
+            if linked and linked not in on_today and span.status.value == "planned" and span.end_dt > self.pt._now():
+                gone.append(span)
+        # --- a line deleted from Today by hand takes its item off today's plan: Joplin wins (full_day.py) ---
+        if self.pt.is_current(plan):
+            from thirties_core.full_day import hand_deleted, unlisted_by_hand
+            gone = hand_deleted(self, today, set(on_today), [(s, links.today_title_of(s.task_id)) for s in gone])
+            if gone:
+                messages += unlisted_by_hand(self, gone)
+                # record each deletion so _gather_since reports it
+                try:
+                    self._record_today_deletions(gone, notes)
+                except Exception as e:
+                    logger.warning("Couldn't record Today deletions: %s", e)
+        # --- end deleted by hand ---
+        # --- hand-added lines on Today: record each once as a corrections row ---
+        try:
+            self._record_today_additions(today, links, on_today)
+        except Exception as e:
+            logger.warning("Couldn't record Today additions: %s", e)
+        # --- end hand-added ---
         return messages
 
-    def add_to_today(self, items: Any, **_: Any) -> str:
+    def _record_today_additions(self, today: Any, links: Any, on_today: dict) -> None:
+        """Record each hand-added Today line (no TodayLinks entry, not ticked) as a corrections row once."""
+        if self._db is None or today is None:
+            return
+        from thirties_core.verbs.journal import ensure_schema
+        from thirties_core.item_ids import line_id
+        import uuid as _uuid
+        linked_titles = {str(lnk.get("today_title") or "").lower() for lnk in links.all()}
+        note_id = str(today.get("id") or "")
+        db = self._db
+        ensure_schema(db)
+        now_iso = self.pt._now().isoformat()
+        with db._get_connection() as conn:
+            seen_ids = {r[0] for r in conn.execute(
+                "SELECT item_id FROM corrections WHERE via = 'joplin_hand' AND kind = 'added' "
+                "AND at > ? AND item_id LIKE 'l:%'",
+                ((self.pt.day_plan.day_start).isoformat(),)).fetchall()}
+        for title_lower, ticked in on_today.items():
+            if ticked or title_lower in linked_titles:
+                continue
+            item_id_val = line_id(db, note_id, title_lower)
+            if item_id_val in seen_ids:
+                continue
+            undo_id = str(_uuid.uuid4())[:8]
+            with db._get_connection() as conn:
+                conn.execute(
+                    "INSERT INTO corrections (at, undo_id, item_id, kind, via, field, assistant_set, user_set) "
+                    "VALUES (?, ?, ?, 'added', 'joplin_hand', '', '', ?)",
+                    (now_iso, undo_id, item_id_val, title_lower))
+
+    def _record_today_deletions(self, spans: list, notes: dict) -> None:
+        """Record hand-deleted Today spans as corrections rows with origin='app' so _gather_since reports them."""
+        if self._db is None:
+            return
+        from thirties_core.verbs.journal import ensure_schema
+        from thirties_core.item_ids import line_id
+        import uuid as _uuid
+        today_note = self._today_note()
+        note_id = str(today_note.get("id") or "") if today_note else ""
+        db = self._db
+        ensure_schema(db)
+        now_iso = self.pt._now().isoformat()
+        for span in spans:
+            item_id_val = f"p:{span.id}" if span.id else line_id(db, note_id, span.title)
+            undo_id = str(_uuid.uuid4())[:8]
+            with db._get_connection() as conn:
+                conn.execute(
+                    "INSERT INTO corrections (at, undo_id, item_id, kind, via, field, assistant_set, user_set) "
+                    "VALUES (?, ?, ?, 'undo', 'joplin_hand', 'status', 'planned', 'removed')",
+                    (now_iso, undo_id, item_id_val))
+
+    def add_to_today(self, items: Any, because: Any = None, only_if_time: Any = None, **_: Any) -> str:
+        """The tool: each thing gets its time today (full_day.py); one the user wants only if there's time is kept
+        off the plan and the list (if_time.keep)."""
+        # --- only if there's time: the model's call; for a single item the plainest words are a fast yes, while
+        # with several the flag alone decides, since the words may be about one of them only (if_time.py) ---
+        from thirties_core import if_time
+        names = [x for x in re.split(r"\s*(?:;|\n|\|)\s*", items) if x.strip()] if isinstance(items, str) \
+            else list(items or [])
+        if self.pt.is_current(self.pt.day_plan) and (
+                str(only_if_time).strip().lower() in ("true", "yes", "1")
+                or (len(names) == 1 and if_time.asked_untimed_for(self.pt.user_message, str(names[0])))):
+            return if_time.keep(self, names, because)
+        # --- end only if there's time ---
+        return self._add_to_today(items, "auto", because)
+
+    def _add_to_today(self, items: Any, timing: str = "auto", because: Any = None) -> str:
+        """``timing``: "auto" (a time each; a full day moves its lowest item on, full_day.py) or "none" (plain lines:
+        items already on the plan, or the morning reset's, whose plan build places them: full_day.settle_loose)."""
         from thirties_core.today import TodayLinks, note_items
         if isinstance(items, str):
             items = [x for x in re.split(r"\s*(?:;|\n|\|)\s*", items) if x.strip()]
@@ -718,20 +975,37 @@ class AssistantTools(KindTools):
             items = [x for x in re.split(r"\s*(?:;|\n|\|)\s*", items) if x.strip()]
         on_today = {text.lower() for text, _ in note_items(note)}
         on_today |= {t.title.lower() for t in self.s.tasks if t.parent_note_id == note["id"]}
+        # --- a new thing, not from the lists, cites the user's words it comes from (add_source.py) ---
+        from thirties_core.add_source import refused as uncited
+        for name in items or []:
+            if self._exact_task(str(name)) is None and str(name).strip().lower() not in on_today:
+                why = uncited(self.pt, "add_to_today", str(name).strip(), because)
+                if why:
+                    raise ToolError(why)
+        # --- end cites the user's words ---
         added, already, queued = [], [], False
+        from thirties_core import if_time
+        homes: Dict[str, Any] = {}  # each line's home item, by its Today wording
         for name in items or []:
             task = self._exact_task(str(name))  # only the same item links; anything else is new, as worded
-            title = task.title if task is not None else str(name).strip()
+            # a long or marked-up list line goes on Today by its short title (no raw markdown or links on screen);
+            # the link keeps it tied to the full line on its list
+            from thirties_core.titles import title_of
+            from thirties_core.project_pieces import piece_title  # a nested item keeps its parent: "Item: piece"
+            title = title_of(piece_title(self.s.tasks, task)) if task is not None else str(name).strip()
+            homes[title.lower()] = task
             if title.lower() in on_today:
                 already.append(title)
                 continue
-            status, msg = writer.submit({"op": "add_task", "note_id": note["id"], "title": title})
+            op = {"op": "add_task", "note_id": note["id"], "title": title}
+            status, msg = writer.submit(op)
             if status in ("not_allowed", "failed"):
                 raise ToolError(msg)
             queued = queued or status == "queued"
             if task is not None and task.parent_note_id != note["id"]:
                 TodayLinks(self._db).link(title, task)
-            self.s.tasks.append(TaskItem(id=_checkbox_id(note["id"], title), source_notebook=note.get("source_notebook", ""),
+            self.s.tasks.append(TaskItem(id=new_line_id(self._db, note["id"], title),
+                                         source_notebook=note.get("source_notebook", ""),
                                          title=title, is_checkbox_item=True, parent_note_title=note["title"],
                                          parent_note_id=note["id"], list_role="today", urgency="now"))
             on_today.add(title.lower())
@@ -739,10 +1013,31 @@ class AssistantTools(KindTools):
         if added and self._db is not None:  # today's, never a leftover of an earlier day (carry.py)
             from thirties_core.carry import note_added_today
             note_added_today(self._db, self._today(), added)
+        timed, overflow, moves = [], [], []
+        if (added or already) and timing == "auto" and self.pt.is_current(self.pt.day_plan):
+            # --- every item on today gets a time; a full day moves its lowest item on (full_day.py) ---
+            from thirties_core.full_day import place_or_move
+            for title in added + list(already):  # each gets its time now, placed by Python
+                home = homes.get(title.lower()) or self._exact_task(title)  # the item it was added for
+                if if_time.on_plan_today(self.pt, title, home) is not None:
+                    continue  # already on today's plan (scheduled first): it keeps that time
+                spot, doubled, said = place_or_move(self, title, home, protected=True)
+                moves += said
+                if title in already:
+                    already.remove(title)
+                if spot is None:
+                    overflow.append(title)
+                else:
+                    timed.append(f"{title} at {format_clock(spot)}" + (" (alongside another item)" if doubled else ""))
+            # --- end every item gets a time ---
         parts = []
-        if added:
-            parts.append("Added to today's list: " + ", ".join(added) + (" (Joplin will get it when it's open)"
-                                                                            if queued else "") + ".")
+        later = " (Joplin will get it when it's open)" if queued else ""
+        plain = [t for t in added if t not in overflow and not any(x.startswith(t + " at ") for x in timed)]
+        if plain:
+            parts.append("Added to today's list: " + ", ".join(plain) + later + ".")
+        if timed:
+            parts.append("On today's plan: " + ", ".join(timed) + later + ".")
+        parts += moves
         if already:
             parts.append("Already on it: " + ", ".join(already) + ".")
         return " ".join(parts) or "Nothing to add."
@@ -778,7 +1073,7 @@ class AssistantTools(KindTools):
             if routine is not None:
                 out = self._routine_on_today(routine[0], [routine[1]])
             else:
-                out = self.add_to_today([task.title if task is not None else span.title])
+                out = self._add_to_today([task.title if task is not None else span.title], "none")  # it has its time
         except ToolError:
             return ""
         return "(also added to today's list)" if out.startswith("Added") else ""
@@ -793,10 +1088,11 @@ class AssistantTools(KindTools):
     def _routine_of(self, title: str) -> Optional[Tuple[Dict[str, Any], str]]:
         """The routine note a step belongs to, and the step's exact wording; only the same wording counts."""
         from thirties_core.today import note_items
-        want = str(title).strip().lower()
+        from thirties_core.step_times import key as step_key
+        want = step_key(str(title))  # a time typed before a step is its time, not its wording (step_times.py)
         for note in self._routines():
             for text, _ in note_items(note):
-                if text.lower() == want:
+                if step_key(text) == want:
                     return note, text
         return None
 
@@ -811,13 +1107,16 @@ class AssistantTools(KindTools):
         writer = self._writer()
         if writer is None:
             raise ToolError("Thirties isn't connected to Joplin.")
+        from thirties_core.step_times import clean_title, key as step_key
         name = routine["title"].strip()
         key = (self._today().isoformat(), name.lower())
         have = self._today_groups.get(key)
         if have is None:
             found = group_items(note, name)
-            have = None if found is None else {t.lower() for t in found}
-        missing = [s for s in steps if have is None or s.lower() not in have]
+            have = None if found is None else {step_key(t) for t in found}
+        raw = {step_key(s): s for s in steps}  # the note's wording, for each step's id
+        steps = list(dict.fromkeys(clean_title(s) for s in steps))  # by name: no leading time (step_times.py)
+        missing = [s for s in steps if have is None or step_key(s) not in have]
         if not missing:
             return "Already on it."
         ops = ([] if have is not None else [{"op": "add_task", "note_id": note["id"], "title": name}]) + \
@@ -826,15 +1125,17 @@ class AssistantTools(KindTools):
             status, msg = writer.submit(op)
             if status in ("not_allowed", "failed"):
                 raise ToolError(msg)
-        self._today_groups[key] = (have or set()) | {s.lower() for s in missing}
+        self._today_groups[key] = (have or set()) | {step_key(s) for s in missing}
         links = TodayLinks(self._db)
         for step in missing:
-            links.link(step, TaskItem(id=_checkbox_id(routine["id"], step), source_notebook=routine.get("source_notebook", ""),
+            links.link(step, TaskItem(id=line_id(self._db, routine["id"], raw.get(step_key(step), step)),
+                                      source_notebook=routine.get("source_notebook", ""),
                                       title=step, is_checkbox_item=True, parent_note_title=name,
                                       parent_note_id=routine["id"], list_role="routine"))
         return f"Added to today's list: {name} ({', '.join(missing)})."
 
-    def put_routine(self, routine: str = "", parts: Any = None, start: Any = None, day: Any = None, **_: Any) -> str:
+    def put_routine(self, routine: str = "", parts: Any = None, start: Any = None, day: Any = None, alone: Any = False,
+                    **_: Any) -> str:
         """Put a routine on the plan as its steps: each part is one thirty holding the steps listed for it, in order.
         On today's plan the routine also goes on today's list, as one item with its steps nested."""
         import json
@@ -849,6 +1150,7 @@ class AssistantTools(KindTools):
             raise ToolError(f"Which routine? Routines: {names}.")
         note = found[0]
         steps = [text for text, _ in note_items(note)]
+        from thirties_core import step_times  # a time typed before a step is its time, not its name
         if isinstance(parts, str) and parts.strip():
             try:
                 parts = json.loads(parts)
@@ -856,52 +1158,121 @@ class AssistantTools(KindTools):
                 raise ToolError("parts must be a list of {start, items}.")
         if not parts:
             if start in (None, ""):
-                raise ToolError("Give start (one thirty for all of it) or parts (a start and the steps for each thirty).")
-            parts = [{"start": start, "items": steps}]
-        by_text = {s.lower(): s for s in steps}
-        placed, already, lines, extra = [], [], [], []
+                raise ToolError("Give start (its parts go on one thirty after another from there) or parts (a start "
+                                "and the steps for each thirty).")
+            from thirties_core.routines import natural_parts, step_minutes  # its natural parts, one thirty each
+            first = self.pt._start(start)
+            # each step as long as the user said, else as long as it really takes them (routines.step_minutes)
+            minutes_of = step_minutes(self.pt._lasting(), self._history()[0] if self.pt.scheduler else ())
+            parts = [{"start": format_clock(first + timedelta(minutes=30 * k)), "items": group}
+                     for k, group in enumerate(natural_parts(note, minutes_of))]
+        by_text = {step_times.key(s): s for s in reversed(steps)}  # by name; the note's wording for its id
+        placed, already, lines, extra, learned = [], [], [], [], []
         plan = self.pt.plan_for(day) if day not in (None, "") else self.pt.day_plan
-        on_plan = {sp.title.lower() for sp in plan.spans if sp.status == SpanStatus.PLANNED or sp.status == SpanStatus.DONE}
+        from thirties_core import routine_parts  # a part moves whole, whatever kind each step is stored as
+        parts = routine_parts.widen(self.pt, note, plan, parts, str(alone).lower() in ("true", "yes", "1"))
+        moved = self.routines.unplace_for_move(plan, note, parts)  # placed already, it moves (routines.py)
+        on_plan = {step_times.key(sp.title) for sp in plan.spans
+                   if sp.status == SpanStatus.PLANNED or sp.status == SpanStatus.DONE}
+        # --- said from where each step landed; a step that can't go back where it was (routine_moves.py) ---
+        from thirties_core import routine_moves
+        from thirties_core.routine_times import leave, left
+        gone = list(getattr(self.routines, "unplaced", []) or [])
+        leaving = leave(gone)  # where a step is moving from is never read as a time the user gave for it
+        where: List[Tuple[str, datetime, datetime]] = []
+        refused: List[Tuple[str, Optional[datetime], str]] = []
+        # --- end said from where it landed ---
         self._quiet_today = True
         try:
             for part in parts:
                 names = part.get("items") or steps
-                extra += [str(n).strip() for n in names if str(n).strip().lower() not in by_text]
-                todo = [by_text.get(str(n).strip().lower(), str(n).strip()) for n in names]  # extras as said
-                already += [t for t in todo if t.lower() in on_plan]
-                todo = [t for t in todo if t.lower() not in on_plan]
+                extra += [step_times.clean_title(str(n)) for n in names if step_times.key(str(n)) not in by_text]
+                todo = [by_text.get(step_times.key(str(n)), str(n).strip()) for n in names]  # extras as said
+                typed = {step_times.key(str(n)): str(n) for n in names}  # a time typed before a step (stated_times.py)
+                learned.append({**part, "items": [step_times.clean_title(t) for t in todo]})
+                already += [step_times.clean_title(t) for t in todo if step_times.key(t) in on_plan]
+                todo = [t for t in todo if step_times.key(t) not in on_plan]
                 if not todo:
                     continue
                 first = self.pt._start(part.get("start"))
+
+                def own_time(text: str, near: datetime) -> Optional[datetime]:
+                    """The step's own time, on this day's canvas only (a clock time before the canvas starts
+                    reads as the next morning's)."""
+                    t = step_times.step_start(text, near)
+                    return t if t is not None and plan.day_start <= t < plan.day_end else None
                 at = [first + timedelta(minutes=30 * k // len(todo)) for k in range(len(todo) + 1)]
+                # A step with its own time goes there; the others stay where the part was placed, in order, and
+                # never start before the step listed ahead of them ends (a timed step never pulls the part).
+                cursor, prev_end = first, None
                 for k, text in enumerate(todo):
-                    args = {"title": text, "start": format_clock(at[k]), "end": format_clock(at[k + 1]), "alongside": True}
-                    if text.lower() in by_text:
-                        args.update(category="task", task_id=_checkbox_id(note["id"], text))
+                    length = at[k + 1] - at[k]
+                    mine = own_time(typed.get(step_times.key(text), text), first) or own_time(text, first)
+                    # --- a time the user gave for the step goes first (routine_times.py) ---
+                    if mine is None:
+                        from thirties_core.routine_times import said_time
+                        mine = said_time(self.pt, plan, step_times.clean_title(text), first,
+                                         [note["title"]] + [step_times.clean_title(s) for s in steps])
+                    # --- end a time the user gave ---
+                    if mine is not None:
+                        begin = mine
+                    else:
+                        begin = cursor if prev_end is None else max(cursor, prev_end)
+                        cursor = begin + length
+                    finish = prev_end = begin + length
+                    args = {"title": step_times.clean_title(text), "start": format_clock(begin),
+                            "end": format_clock(finish), "alongside": True}
+                    if step_times.key(text) in by_text:
+                        args.update(category="task", task_id=line_id(self._db, note["id"], text))
                     if day not in (None, ""):
                         args["day"] = day
-                    out = self.pt.execute("add_event", args)
+                    from thirties_core.routine_times import alongside as said_with, own_placing
+                    ids_before = [sp.id for sp in plan.spans]
+                    with own_placing(), said_with([note["title"]] + [step_times.clean_title(s) for s in steps]):
+                        out = self.pt.execute("add_event", args)
                     if out.startswith(NOT_DONE_PREFIX):
-                        raise ToolError(out[len(NOT_DONE_PREFIX):].lstrip(": "))
+                        was = routine_moves.put_back(self.pt, plan, gone, text)
+                        refused.append((args["title"], was, out[len(NOT_DONE_PREFIX):].lstrip(": ")))
+                        continue
+                    span_now = routine_moves.landed(plan, ids_before, args["title"])
+                    where.append((args["title"], span_now.start_dt if span_now is not None else begin, first))
+                    routine_moves.settled(gone, text)
+                    # --- a step's own time the user gave is theirs, shown as said (stated_times.py) ---
+                    if mine is not None:
+                        from thirties_core.stated_times import keep_step_time
+                        keep_step_time(self.pt, plan, args["title"], mine)
+                    # --- end a step's own time ---
                     placed.append(text)
-                lines.append(f"{format_clock(thirty_of(first))}: {', '.join(todo)}")
+        except Exception:
+            routine_moves.put_all_back(self.pt, plan, gone)  # a step taken off is never lost to an error
+            raise
         finally:
             self._quiet_today = False
+            left(leaving)
+        lines = routine_moves.lines(where)
+        if not placed and refused:
+            raise ToolError(routine_moves.refusal(refused))
         if not placed:
             return f"{note['title']} is already on the plan."
         known = self.routines.known_extras(note)  # extras the user always places with it (Brush teeth): no asking
-        extra = [x for x in extra if x.lower() not in known]
-        self.routines.learn(note, parts)  # how the user places it becomes its usual placement (routines.py)
+        known = known | routine_parts.placed_with(self.routines.db, plan.target_date, note["id"])  # or placed today
+        extra = [x for x in extra if x.lower() not in known and step_times.key(x) not in known]
+        routine_parts.record(self.routines.db, plan.target_date, note["id"], learned or parts)  # one part, as placed
+        if not refused:  # a move that only partly happened isn't how the user places it
+            # how the user places it becomes its usual placement (routines.py)
+            self.routines.learn(note, learned or parts)
         listed = ""
         if self.pt.is_current(plan):
-            self._day_begun(placed)
+            self._day_begun([step_times.clean_title(t) for t in placed])
             try:
                 listed = " " + self._routine_on_today(note, placed)
             except ToolError:
                 listed = ""
-        out = f"Put {note['title']} on the plan: " + "; ".join(lines) + "."
+        out = (f"Moved {note['title']}: " if moved else f"Put {note['title']} on the plan: ") + "; ".join(lines) + "."
         if already:
             out += f" Already planned: {', '.join(already)}."
+        if refused:
+            out += " " + routine_moves.not_moved(refused)
         if extra:  # the template only changes when the user asks (10-30: the model wrote Brush teeth into it)
             out += (f" {', '.join(extra)} isn't in the {note['title']} note: it's planned with it today only. Ask "
                     "the user whether to add it to the routine itself.")
@@ -910,12 +1281,16 @@ class AssistantTools(KindTools):
     # --- changing the backlog in Joplin (only when the user asked or agreed) ---
 
     def _joplin_notes(self) -> List[Dict[str, Any]]:
-        """The Joplin notes Thirties reads, with their bodies (empty if Joplin isn't connected)."""
+        """The Joplin notes Thirties reads, with their bodies (empty if Joplin isn't connected). While a tool runs
+        for a model that sets hidden_notes, the notes the person set to be
+        ignored are left out."""
         try:
             notes = self.s.joplin.fetch_active_notes() if self.s.joplin is not None else []
         except Exception:
             return []
-        return notes if isinstance(notes, list) else []
+        notes = notes if isinstance(notes, list) else []
+        hidden = getattr(self, "hidden_notes", None)
+        return [n for n in notes if n.get("id") not in hidden] if hidden is not None else notes
 
     def _notes(self) -> Dict[str, str]:
         """Note titles by id (horizons.py; add_task now goes through placement_lists.Placement)."""
@@ -937,7 +1312,7 @@ class AssistantTools(KindTools):
             for line in (note.get("body") or "").splitlines():
                 m = CHECKBOX_REGEX.match(line) or DONE_CHECKBOX_REGEX.match(line)
                 if m and m.group(2).strip().lower() == want:
-                    hits.append(TaskItem(id=_checkbox_id(note["id"], m.group(2).strip()), title=m.group(2).strip(),
+                    hits.append(TaskItem(id=line_id(self._db, note["id"], m.group(2).strip()), title=m.group(2).strip(),
                                          source_notebook=note.get("source_notebook", ""), is_checkbox_item=True,
                                          parent_note_title=note["title"], parent_note_id=note["id"]))
                     break
@@ -946,9 +1321,38 @@ class AssistantTools(KindTools):
                             "Which one? Give it as list.")
         return hits[0] if hits else None
 
+    def refuse_routine_as_item(self, title: str) -> None:
+        """A routine never goes on as one item named after it ("Morning Routine" with no steps): it goes on as
+        its parts, with put_routine."""
+        try:
+            routines = self._routines()
+        except Exception:
+            return
+        for note in routines:
+            if _same_words(note["title"], title) or _same_words(note["title"] + " routine", title):
+                raise ToolError(f"{note['title']} is a routine: put it on with put_routine, as its parts (each a "
+                                "thirty with its steps), never as one item.")
+
     def add_task(self, title: str, list: str = "", section: str = "", start: Any = None, duration: Any = None,
                  day: Any = None, schedule_as: str = "", reason: str = "", urgency: str = "", due: Any = None,
-                 **_: Any) -> str:
+                 kind: Any = None, because: Any = None, **_: Any) -> str:
+        self.refuse_routine_as_item(str(title))
+        # --- a new item cites the user's words it comes from (add_source.py) ---
+        from thirties_core.add_source import refused as uncited
+        why = uncited(self.pt, "add_task", str(title).strip(), because)
+        if why:
+            raise ToolError(why)
+        # --- end cites the user's words ---
+        if kind not in (None, ""):  # the item's kind, stored when it's made (the wording only ever suggests one)
+            from thirties_core.kinds import KINDS
+            if str(kind).strip().lower() not in KINDS:
+                raise ToolError("kind must be 'once', 'ongoing' or 'daily'.")
+            if self._db is not None:
+                from thirties_core.item_facts import Lasting, LastingFacts, item_name
+                store = LastingFacts(self._db)
+                facts = store.get(title) or Lasting(name=item_name(title))
+                facts.title, facts.kind = facts.title or str(title).strip(), str(kind).strip().lower()
+                store.set(facts)
         # Which list and section: Python lists and checks, the model picks; never the user's job (placement_lists).
         from thirties_core.placement_lists import Placement
         placement = Placement.for_assistant(self)
@@ -996,7 +1400,7 @@ class AssistantTools(KindTools):
             raise ToolError(msg)
         notebook = note.get("source_notebook") or next((t.source_notebook for t in self.s.tasks
                                                         if t.parent_note_id == note_id), "")
-        new_id = _checkbox_id(note_id, title)
+        new_id = new_line_id(self._db, note_id, title)
         new = TaskItem(id=new_id, source_notebook=notebook, title=title.strip(), is_checkbox_item=True,
                        parent_note_title=note_title, parent_note_id=note_id, section=place or "",
                        list_role=placement.role(note))
@@ -1010,7 +1414,9 @@ class AssistantTools(KindTools):
         added = f"Added '{title.strip()}' to {note_title}{where}" + (" (Joplin will get it when it's open)"
                                                                      if status == "queued" else "")
         if start in (None, ""):
-            return added + f". To schedule it, use task_id={new_id}."
+            from thirties_core.today_times import place_new_item  # asked for today: a real time now
+            timed = place_new_item(self, new, day, due_day)
+            return added + (f".{timed}" if timed else f". To schedule it, use task_id={new_id}.")
         # Added and scheduled in one call, so the plan item is linked: two parallel calls in one reply couldn't
         # pass the task_id along, and ticking the plan item then left the list item open (10-24).
         args = {"title": (schedule_as or title).strip(), "start": start, "duration": duration or "30 minutes",
@@ -1046,7 +1452,7 @@ class AssistantTools(KindTools):
             raise ToolError(msg)
         note_id = found.parent_note_id if found.is_checkbox_item else found.id
         for step in steps:
-            self.s.tasks.append(TaskItem(id=_checkbox_id(note_id, step), source_notebook=found.source_notebook,
+            self.s.tasks.append(TaskItem(id=new_line_id(self._db, note_id, step), source_notebook=found.source_notebook,
                                          title=step, is_checkbox_item=True,
                                          parent_note_title=found.parent_note_title or found.title,
                                          parent_note_id=note_id, section=found.section,
@@ -1058,6 +1464,27 @@ class AssistantTools(KindTools):
 
     def log_outcome(self, event: Any, status: str, started: Any = None, finished: Any = None, duration: Any = None,
                     estimated: Any = False, note: str = "", finished_for_good: Any = False, new: Any = False, **_: Any) -> str:
+        """An item's outcome, as said. A done whose words may also name something else, also say it's under way or
+        fine, or ask not to tick something they don't name, carries a line saying so (done_reference.also_said_note,
+        write_guard.going_note, write_guard.told_not_note)."""
+        self._also_said = ""
+        self._tick_problems = []
+        out = self._log_outcome(event, status, started, finished, duration, estimated, note, finished_for_good, new)
+        said, self._also_said = self._also_said, ""
+        # --- a done whose Today line (or twin) left open says so, never silently (write_guard.py) ---
+        problems, self._tick_problems = list(dict.fromkeys(self._tick_problems)), []
+        if problems:
+            said = " ".join(n for n in (said, "Marked done here; " + "; ".join(problems) + ".") if n)
+        # --- end a tick that wasn't written ---
+        return f"{out} {said}" if said else out
+
+    def _log_outcome(self, event: Any, status: str, started: Any = None, finished: Any = None, duration: Any = None,
+                     estimated: Any = False, note: str = "", finished_for_good: Any = False, new: Any = False) -> str:
+        # --- reported as open again ("open", "not done"): a reopen, on the user's named ask (reopen.py) ---
+        from thirties_core.reopen import is_reopen_status
+        if is_reopen_status(status):
+            return self.lists.reopen_item(event)
+        # --- end reported as open ---
         try:
             st = SpanStatus(str(status).strip().lower())
         except ValueError:
@@ -1079,6 +1506,12 @@ class AssistantTools(KindTools):
             finally:
                 self.pt.day_plan = saved
             return f"[{e.plan.target_date.strftime('%A, %B %d')}] {result}"
+        except ToolError as e:
+            bookkeeping = bool(getattr(getattr(getattr(self.pt.scheduler, "config", None), "assistant", None),
+                                       "turn_bookkeeping", False))
+            if bookkeeping and "matches several items" in str(e):
+                raise  # which one is the user's to say: never a new "done" item beside the real ones
+            span = None
         except Exception:
             span = None
         if span is not None and str(event).strip() != span.id and span.source != "calendar":
@@ -1091,13 +1524,79 @@ class AssistantTools(KindTools):
                 raise ToolError(f"{span.title} is on this day's plan ({self.pt.describe(span)} [id {span.id}]) and still "
                                 f"open on the day before ({self.pt.describe(older[0])} [id {older[0].id}, day "
                                 f"{yesterday.target_date.strftime('%b %d')}]). Which one? Use the id (and that day).")
-        task = None if span else self._exact_task(str(event))
+        task, passed_over = None, ()
+        # --- a name matching only an item settled earlier: the open list item it names (done_on_lists.py) ---
+        if span is not None and st == SpanStatus.DONE:
+            from thirties_core.done_on_lists import instead_of_settled
+            task = instead_of_settled(self, str(event), span)
+            span, passed_over = (None, (span.title,)) if task is not None else (span, ())
+        # --- end settled earlier ---
+        task = task or (None if span else self._exact_task(str(event)))
         if span is None and task is not None:  # named by its list wording: it may be planned (10-30 sim: an
             # email item, named with quotes the plan's lookup missed, was ticked in Joplin but nagged for hours as unmarked)
             span = next((s for s in self.pt.day_plan.spans if s.task_id == task.id
                          and s.status == SpanStatus.PLANNED), None)
             if span is not None:
                 task = None
+        if st == SpanStatus.DONE and not getattr(self.pt, "by_hand", False):
+            # "the dishwasher's going", "I'm in the shower now": begun, not finished (release check, simulated
+            # days: both were marked done). It's doing_now until the user says it's over.
+            from thirties_core.started import not_finished
+            name = span.title if span is not None else (task.title if task is not None else str(event))
+            others = [s.title for s in self.pt.day_plan.spans if span is None or s.id != span.id]
+            words = getattr(self.pt, "user_message", None)
+            # --- which item a done is for is the model's reading: what else the words say is a note
+            # (done_reference.done_reading) ---
+            if span is not None or task is not None:
+                from thirties_core.done_reference import done_reading
+                self._also_said, words = done_reading(self.pt, name, [x.id for x in (span, task) if x is not None],
+                                                      passed_over)
+            # --- end which item ---
+            # --- clearing isn't finishing: "clear X from the list" is no done (off_today.py) ---
+            from thirties_core.off_today import clear_not_done
+            cleared = clear_not_done(self.pt, name)
+            if cleared:
+                raise ToolError(cleared)
+            # --- end clearing isn't finishing ---
+            said = not_finished(words, name, others)
+            if said == "begun":
+                raise ToolError(f"The user said {name} has started, not that it's finished, so it isn't done yet. "
+                                "Record it with doing_now.")
+            if said == "not":
+                raise ToolError(f"The user said {name} hasn't happened, so it isn't done. Leave it as it is.")
+            # --- said plainly not done is no done; going or fine beside a done is a note (write_guard.py) ---
+            from thirties_core.write_guard import state_not_done
+            going = state_not_done(words, name, others)
+            if going:
+                raise ToolError(going)
+            from thirties_core.write_guard import going_note, told_not_note
+            self._also_said = " ".join(n for n in (self._also_said, going_note(words, name, others),
+                                                   told_not_note(words, name, others)) if n)
+            # --- end going or fine ---
+            # --- a question, a pointer at an item's parts, or no done said: no done (said_for_it.py) ---
+            from thirties_core.said_for_it import held_done
+            why = held_done(self.pt, name, [o for o in others if o not in passed_over], words, event,
+                            spanned=started not in (None, "") and finished not in (None, ""))
+            if why:
+                raise ToolError(why)
+            # --- end a question, parts, or no done said ---
+        # --- a skip only for what the user's words point to, as a done (done_reference.skip_check) ---
+        if st == SpanStatus.SKIPPED and (span is not None or task is not None):
+            from thirties_core.done_reference import skip_check
+            held = skip_check(self.pt, span.title if span is not None else task.title,
+                              None if span is None else span.planned_start or span.start_dt)
+            if held:
+                raise ToolError(held)
+        # --- end a skip ---
+        if span is None and task is None and st == SpanStatus.DONE and not ITEM_ID.fullmatch(str(event).strip()):
+            # --- a done that's an open item on the user's lists ticks that item, never a new one (done_on_lists.py) ---
+            from thirties_core.done_on_lists import on_the_lists
+            task = on_the_lists(self, str(event))  # several: the model picks the likeliest and says so
+            if task is not None:
+                span = next((s for s in self.pt.day_plan.spans if s.task_id == task.id
+                             and s.status == SpanStatus.PLANNED), None)
+                task = None if span is not None else task
+            # --- end a done on the lists ---
         if span is None and task is None:
             if ITEM_ID.fullmatch(str(event).strip()):
                 raise ToolError(f"No item on any day's plan or list has the id {event}. Name it by its title, or "
@@ -1116,8 +1615,32 @@ class AssistantTools(KindTools):
         if end_dt and start_dt is None and duration not in (None, ""):
             start_dt = end_dt - timedelta(minutes=parse_duration_minutes(duration))
         guessed = str(estimated).strip().lower() in ("true", "1", "yes")
+        # a time the model passes stands, from a clock or from words relative to another item ("20 minutes after the
+        # kiln check"): Python only checks it below (not in the future, start before end) and estimates only when
+        # the model passes none (said_or_estimated.py)
+        # --- times said relative to now ("75 minutes ago", "since 2:15"): Python works them out (relative_times.py) ---
+        if st != SpanStatus.SKIPPED:
+            from thirties_core.relative_times import outcome_times
+            named = span.title if span is not None else (task.title if task is not None else str(event))
+            start_dt, end_dt, started, finished = outcome_times(
+                self.pt, named, start_dt, end_dt, started, finished, duration,
+                (span.end_dt - span.start_dt) if span is not None else None)
+        # --- end times said relative to now ---
         if st != SpanStatus.SKIPPED:
             self._not_in_future(start_dt, end_dt)
+            from thirties_core.said_or_estimated import start_before_end
+            start_before_end(start_dt, end_dt)
+        said_start, said_end = started not in (None, ""), finished not in (None, "")
+        # --- working on it isn't finishing it (work_sessions.py) ---
+        session = ""
+        if st == SpanStatus.DONE and not (span is not None and (span.source == "calendar" or span.is_envelope)):
+            from thirties_core.work_sessions import is_session
+            if is_session(self, span, task, started not in (None, "") and finished not in (None, "") and not guessed):
+                for_good = False  # finished only when the user says so
+                if self.kind_of(span if span is not None else task) != ONGOING:
+                    st = SpanStatus.PARTIAL  # the time is on the record; the item stays open, nothing is ticked
+                    session = " (a session on it: it stays open on its list)"
+        # --- end working on it ---
         if span is not None and span.source == "calendar" and not span.tentative:
             # An event is something you'd mark done (soak 1): the outcome is Thirties', the calendar is untouched.
             from thirties_core.calendar_outcomes import log_calendar_outcome
@@ -1127,11 +1650,19 @@ class AssistantTools(KindTools):
             # Said with no time ("fish are fed", a tick in the Agenda): it finished when it was said, as an
             # estimate (10-25: fed at 10:44, stored at the planned 10:00). Long after its time, nobody knows when:
             # the planned times stay, marked as planned. Ticked before its time, Thirties picks the times: on
-            # blocks, and back to back with other early ticks (soak 3).
+            # blocks, and back to back with other early ticks (soak 3); on the day being lived that's however early
+            # it's ticked, since something done is never recorded later than now.
             now = self.pt._now()
-            if now < span.start_dt and now >= span.start_dt - timedelta(hours=3) and not span.is_envelope:
+            soon = now >= span.start_dt - timedelta(hours=3) or self.pt.is_current(self.pt.day_plan)  # never ahead
+            if now < span.start_dt and soon and not span.is_envelope:
                 from thirties_core.placement import early_tick_times
                 start_dt, end_dt = early_tick_times(self.pt.day_plan, span, now)
+            # --- a tick in the app on an item whose time is over: it stays in its planned block ---
+            # (a tick is no report of when it finished: two past items ticked together later landed in the block
+            # of the tick, as if done then). One under way when ticked comes with its finish time (the app's own).
+            elif getattr(self.pt, "by_hand", False) and now >= span.end_dt:
+                pass
+            # --- end a tick on a past item ---
             elif span.start_dt - timedelta(hours=3) <= now <= span.end_dt + timedelta(hours=2):
                 end_dt = now
 
@@ -1140,12 +1671,14 @@ class AssistantTools(KindTools):
             result = f"Marked '{task.title}' {st.value}"
             kind = self.kind_of(task)
             if st == SpanStatus.DONE and kind == ONGOING and not for_good:
-                result += " " + self._worked_on(task)
+                result += " " + self._worked_on(task, on_plan=True)
                 end_dt = end_dt or (None if start_dt else self.pt._now())  # the session is recorded, as said
             elif st == SpanStatus.DONE:
-                result += " " + self._complete_backlog_task(task, for_good)
-            elif st == SpanStatus.SKIPPED and self._db and put_off_counts(kind):
-                self._db.record_task_deferred(task.id)
+                result += " " + self._complete_backlog_task(task, for_good, on_plan=True)
+            # (an item that wasn't on any plan was not put off: put_offs.py)
+            if st == SpanStatus.SKIPPED:  # skipped for today: its line leaves today's list too (leave_today.py)
+                from thirties_core.leave_today import after_task_skip
+                result += after_task_skip(self, task)
             if start_dt or end_dt:
                 usual = self.pt._lasting().for_item(task.title).minutes if self._db else 0
                 end_dt = end_dt or start_dt + timedelta(minutes=usual or 30)
@@ -1157,10 +1690,11 @@ class AssistantTools(KindTools):
                 self.pt._persist(logged)
                 self._capture_context(logged)
                 result += f"; logged it {format_clock(start_dt)} – {format_clock(end_dt)}"
-            return result + "."
+            return result + session + "."
 
         if span.source == "calendar" or span.is_envelope:
             raise ToolError(f"Outcomes are tracked for planned activities, not for {span.title}.")
+        planned_end = span.end_dt  # to see whether the user says it ran past it (project_pieces.py)
         span.status = st
         if note:
             span.notes = note
@@ -1193,6 +1727,16 @@ class AssistantTools(KindTools):
         result = f"Marked {span.title} {st.value}"
         if span.actual_start and st != SpanStatus.SKIPPED:
             result += f" ({format_clock(span.actual_start)} – {format_clock(span.actual_end)}, {span.time_source})"
+            from thirties_core.said_or_estimated import which_times  # which times were the user's (said_or_estimated.py)
+            result += which_times(span.actual_start, span.actual_end, said_start, said_end, guessed)
+        said_end =finished not in (None, "") or (started not in (None, "") and duration not in (None, ""))
+        credited = ""
+        # a tick in the app's own controls gives the click as the end: when it was ticked, not a reported finish,
+        # so it is never an overrun counted as time on the item
+        if (st in (SpanStatus.DONE, SpanStatus.PARTIAL) and said_end and not guessed and not self.pt.by_hand
+                and span.end_dt > planned_end):
+            from thirties_core.project_pieces import credit_overrun  # the user kept going: progress, not a miss
+            credited = credit_overrun(self, span, planned_end)
         if not span.task_id and span.category in (SpanCategory.TASK, SpanCategory.ACTIVITY):
             same = self._exact_task(span.title)  # scheduled without its link, but worded exactly as a list item
             if same is not None:
@@ -1204,21 +1748,42 @@ class AssistantTools(KindTools):
             if st == SpanStatus.DONE and (self._routine_of(span.title) is not None
                                           or (task is not None and task.list_role == "routine")):
                 # a routine note is a template: the day's ticks go on Today's copy, never into the routine
-                self._tick_on_today(span.title)
+                self._tick_on_today(span.title, on_plan=True)
                 if self._db:
                     self._db.record_task_completed(span.task_id, self.pt.day_plan.target_date)
             elif st == SpanStatus.DONE and task and kind == ONGOING and not for_good:
-                result += " " + self._worked_on(task)  # a session: the list item stays open (B2)
+                result += " " + self._worked_on(task, on_plan=True)  # a session: the list item stays open
             elif st == SpanStatus.DONE and task:
-                result += " " + self._complete_backlog_task(task, for_good)
-            elif st == SpanStatus.SKIPPED and self._db and put_off_counts(kind):  # a skipped daily isn't put off
-                count = self._db.record_task_deferred(span.task_id)
-                result += f"; it has now been put off {count} times"
+                result += " " + self._complete_backlog_task(task, for_good, on_plan=True)
+            elif st == SpanStatus.SKIPPED:  # only the user's own skip of a planned item counts (put_offs.py)
+                from thirties_core import put_offs
+                count = put_offs.record_skip(self.pt, self._db, span, span.task_id, put_off_counts(kind))
+                said = put_offs.count_words(count or 0)
+                result += f"; it has now been {said}" if said else ""
         elif st == SpanStatus.DONE and kind == ONGOING and not for_good:
             result += " (a session on it; it carries on)"
         elif st == SpanStatus.DONE:  # not on any list (a routine's extra step, a meal): its Today line is ticked too
-            self._tick_on_today(span.title)
-        return result + "."
+            self._tick_on_today(span.title, on_plan=True)
+        if st == SpanStatus.DONE and kind == ONCE:
+            self._settle_copies(span)
+        # --- skipped for today, it leaves today's list too (leave_today.py) ---
+        if st == SpanStatus.SKIPPED:
+            from thirties_core.leave_today import after_skip
+            result += after_skip(self.pt, span)
+        # --- end skipped for today ---
+        return result + session + "." + (f" {credited}" if credited else "")
+
+    def _settle_copies(self, span: EventSpan) -> None:
+        """A one-off done is done: its other copies on the day's plan whose time has passed (an earlier session
+        that didn't happen as planned, then planned again) are settled as unknown, not left "not marked yet" all
+        day. Copies still ahead stay: those are the user's to keep or take off."""
+        now = self.pt._now()
+        for other in self.pt.day_plan.spans:
+            same = (span.task_id and other.task_id == span.task_id) or \
+                other.title.strip().lower() == span.title.strip().lower()
+            if other.id != span.id and same and other.status == SpanStatus.PLANNED and other.end_dt <= now:
+                other.status = SpanStatus.UNKNOWN
+                self.pt._persist(other)
 
     def _capture_context(self, span: EventSpan) -> None:
         """B7: what surrounded the outcome, kept as it is now (the plan changes later). Never blocks the outcome."""
@@ -1236,12 +1801,22 @@ class AssistantTools(KindTools):
             logger.warning("Couldn't capture the outcome's context: %s", e)
 
     def log_day_times(self, woke: Any = None, slept: Any = None, work_started: Any = None, work_ended: Any = None,
-                      estimated: Any = False, **_: Any) -> str:
+                      estimated: Any = False, replan: Any = False, **_: Any) -> str:
         """B6: actual wake, sleep and work times, on the day's Sleep and Work (thirties_core.day_times)."""
+        # the rest of the day follows work's new times only with ``replan``; without it nothing else moves
         from thirties_core.day_times import DayTimesError, record_day_times
         plan = self.pt.day_plan
         history = self._db.get_spans_between(plan.day_start - timedelta(hours=18), plan.day_end) if self._db else None
         guessed = str(estimated).strip().lower() in ("true", "1", "yes")
+        from thirties_core.day_times import replan_after_work, work_span  # the day follows work
+        work = work_span(plan)
+        work_was = (work.start_dt, work.end_dt) if work is not None else None
+        # --- times said relative to now ("got up an hour ago"): Python works them out (relative_times.py) ---
+        from thirties_core.relative_times import day_times
+        said_now = day_times(self.pt, {"woke": woke, "slept": slept, "work_started": work_started,
+                                       "work_ended": work_ended})
+        woke, slept, work_started, work_ended = (said_now[k] for k in ("woke", "slept", "work_started", "work_ended"))
+        # --- end times said relative to now ---
         try:
             changed, said = record_day_times(plan, self.pt._now(), woke=woke, slept=slept, work_started=work_started,
                                              work_ended=work_ended, source="estimated" if guessed else "reported",
@@ -1253,7 +1828,11 @@ class AssistantTools(KindTools):
             if plan.get_span(span.id) is None and span.overlaps(plan.day_start, plan.day_end):
                 plan.spans.append(span)  # a late wake now reaches into this day: its morning isn't open time
                 plan.spans.sort(key=lambda s: s.start_dt.timestamp())
-        return "Recorded: " + ", ".join(said) + "."
+        replanned = ""
+        if work is not None and work_was is not None and work in changed:
+            replanned = replan_after_work(self.pt, work, work_was, work_started not in (None, ""),
+                                          work_ended not in (None, ""), replan=_as_flag(replan))
+        return "Recorded: " + ", ".join(said) + "." + (f" {replanned}" if replanned else "")
 
     def log_energy(self, level: Any, note: str = "", **_: Any) -> str:
         try:
@@ -1266,14 +1845,13 @@ class AssistantTools(KindTools):
     def review_day(self, **_: Any) -> str:
         plan = self.pt.day_plan
         now = self.pt._now()
-        self.settle_moot(plan, now)  # what has gone moot is never asked about (B4)
         pending = unreviewed_spans(plan.spans, now, plan.day_start)
         if not pending:
             return "Everything that has ended so far has an outcome recorded."
         lines = [f"- {format_clock(s.start_dt)} – {format_clock(s.end_dt)}: {s.title} id={s.id}" for s in pending]
         out = "No outcome recorded yet for:\n" + "\n".join(lines)
         ctx = self._kind_context()
-        tasks = [s for s in pending if s.task_id and rolls_over(self.kind_of(s, ctx))]
+        tasks = [s for s in pending if s.task_id and self.carries(s, ctx)]
         if tasks and self.pt.scheduler:
             tomorrow = plan.target_date + timedelta(days=1)
             next_plan, _ = self.pt.scheduler.build_day_plan(tomorrow)
@@ -1303,11 +1881,11 @@ class AssistantTools(KindTools):
         yesterday = self.pt.plan_for(today - timedelta(days=1))
         now = self.pt._now()
         ctx = self._kind_context()
-        self.settle_moot(yesterday, now, ctx)  # yesterday's breakfast isn't eaten today (10-29)
         done_ids = self._db.completed_since(today - timedelta(days=1)) if self._db else set()
         done_titles = {s.title.strip().lower() for p in (yesterday, self.pt.day_plan) for s in p.spans
                        if s.status == SpanStatus.DONE}
-        pending = [s for s in unreviewed_spans(yesterday.spans, now, yesterday.day_start) if self._carries_over(s, ctx)
+        pending = [s for s in unreviewed_spans(yesterday.spans, now, yesterday.day_start)
+                   if self._carries_over(s, ctx) and not self.pt._is_fixed(s)
                    and s.task_id not in done_ids and s.title.strip().lower() not in done_titles]  # done another way
         floor = now.replace(minute=0 if now.minute < 30 else 30, second=0, microsecond=0) + timedelta(minutes=30)
         windows = [(max(a, floor), b) for a, b in self.pt.open_windows() if b > floor]
@@ -1335,7 +1913,7 @@ class AssistantTools(KindTools):
         project ("Garden app dev", a backlog's time) come round again anyway (kinds.rolls_over; 10-18, 10-27, 10-30)."""
         if span.title.strip().lower() in self.routines.daily_titles():  # anchors happen again by themselves
             return False
-        return rolls_over(self.kind_of(span, ctx))
+        return self.carries(span, ctx)
 
     def _rollover_key(self) -> str:
         return f"rollover:{self._today().isoformat()}"
@@ -1351,31 +1929,35 @@ class AssistantTools(KindTools):
         done = self._db.completed_since(self._today() - timedelta(days=DONE_HIDES_DAYS)) if self._db else set()
         routine = {n["title"].strip().lower() for n in self._routines()}
         routine |= {text.lower() for n in self._routines() for text, _ in note_items(n)}
+        from thirties_core.step_times import key as _step_key  # a step by name, without a leading time
+        routine |= {_step_key(text) for n in self._routines() for text, _ in note_items(n)}
         routine |= self.routines.daily_titles()  # anchors and a routine's extra steps don't carry over either
         done_on_plan = {t.lower() for t in self._done_on_plan(note)}
         ctx = self._kind_context()
         recent = [self._plan_peek(self._today() - timedelta(days=1)), self._plan_peek(self._today())]
         self.settle_moot(recent[0], ctx=ctx)
         moot = {s.title.strip().lower() for p in recent for s in p.spans if s.status == SpanStatus.UNKNOWN}
-        keep = [text for text, ticked in with_done(note, done) if not ticked and text.lower() not in routine
+        keep = [text for text, ticked in with_done(note, done, self._db) if not ticked and text.lower() not in routine
                 and text.lower() not in done_on_plan and text.lower() not in moot
-                and rolls_over(self.kind_of(text, ctx))]  # never daily things or project time (R4)
+                and self.carries(text, ctx)]  # never daily things, project time or a line that only says what to do
         from thirties_core.today import group_items
         children = {c.lower() for k in keep for c in (group_items(note, k) or [])}
         keep = [k for k in keep if k.lower() not in children]  # 11-05: a group and each of its steps, as five lines
         on = {k.lower() for k in keep}
         today = self._today()
+        from thirties_core.day_proposal import _guess_check
+        guessed = _guess_check(self._db)  # "now" only as the sorter's guess isn't pressing
 
         def pressing(t: TaskItem) -> bool:
             if t.someday or t.id.startswith("media:") or t.list_role in ("today", "routine", "reference") \
-                    or not rolls_over(self.kind_of(t, ctx)):
+                    or not self.carries(t, ctx):
                 return False
             if t.due:
                 try:
                     return (date.fromisoformat(t.due) - today).days <= 2
                 except ValueError:
                     return False
-            return t.urgency == "now"
+            return t.urgency == "now" and not guessed(t)
         add = [t.id for t in self.s.tasks if pressing(t) and t.title.lower() not in on][:3]
         return {"keep": keep, "add": add}
 
@@ -1411,19 +1993,33 @@ class AssistantTools(KindTools):
             return ""
         self._db.set_sync_meta(key, "done")
         roles, notes = ListCatalog(self._db).roles(), self._joplin_notes()
+        until = {"valid_until": self.valid_until(day)}  # this morning's housekeeping is for this day only
         done = []
         if getattr(self.pt.scheduler.config.joplin, "reset_routines", True):
             for note in notes_with_role(roles, notes, "routine"):
                 if re.search(r"^\s*-\s*\[[xX]\]", note.get("body") or "", re.M):
-                    writer.submit({"op": "untick_all", "note_id": note["id"], "title": note["title"]})
+                    writer.submit({**until, "op": "untick_all", "note_id": note["id"], "title": note["title"]})
                     done.append(f"unticked {note['title']}")
         today = self._today_note()
+        removes: List[Dict[str, Any]] = []  # the morning's change to Today, written once at the end
+        clear_only: List[str] = []
+        to_file: List[str] = []
+        if today:
+            from thirties_core.today import TodayLinks as _Links, note_items as _items
+            _links = _Links(self._db)
+            _daily = self.routines.daily_titles() | {n["title"].strip().lower()
+                                                     for n in notes_with_role(roles, notes, "routine")}
+            ticked_now = [t for t, ticked in _items(today) if ticked]
+
+            def kept_elsewhere(text: str) -> bool:
+                """Its record lives on: a home list item it's linked to, or a daily thing (done means today)."""
+                return bool(_links.home_of(text)) or text.strip().lower() in _daily
         if today:
             from thirties_core.today import group_items
             mine = self.routines.on_today_for(day)  # put on for this day already (Joplin was closed till now)
             for note in notes_with_role(roles, notes, "routine"):  # routines never carry over: yesterday's group goes
                 if group_items(today, note["title"]) is not None and note["title"].strip().lower() not in mine:
-                    writer.submit({"op": "remove", "note_id": today["id"], "title": note["title"].strip()})
+                    removes.append({"title": note["title"].strip()})
                     done.append(f"took yesterday's {note['title']} off {today['title']}")
             from thirties_core.today import note_items
             daily = self.routines.daily_titles() - mine - {n["title"].strip().lower() for n in
@@ -1433,13 +2029,20 @@ class AssistantTools(KindTools):
             for text, ticked in note_items(today):
                 if not ticked and text.lower() in daily and text not in done_lines and re.search(
                         r"^-\s*\[ \]\s*" + re.escape(text) + r"\s*$", today.get("body") or "", re.M):
-                    writer.submit({"op": "remove", "note_id": today["id"], "title": text})
+                    removes.append({"title": text, "state": "open"})
                     self.s.tasks = [t for t in self.s.tasks if not (t.parent_note_id == today["id"] and t.title == text)]
                     done.append(f"took yesterday's {text} off {today['title']}")
         if today:  # done on the plan is done, even where its line was never ticked
             for text in self._done_on_plan(today, day):
-                writer.submit({"op": "remove", "note_id": today["id"], "title": text})
-                done.append(f"took {text} (done) off {today['title']}")
+                if kept_elsewhere(text):
+                    removes.append({"title": text})
+                    done.append(f"took {text} (done) off {today['title']}")
+                elif text in ticked_now:
+                    pass  # ticked already: it is filed in the next step
+                else:  # only on Today: ticked, then filed into Done, so the record is in Joplin too
+                    writer.submit({**until, "op": "complete", "is_checkbox_item": True, "note_id": today["id"],
+                                   "title": text})
+                    to_file.append(text)
         if today:  # yesterday's leftovers wait on their own lists, or simply end: Today is today's plan (carry.py)
             from thirties_core.today import TodayLinks, note_items
             handled = {t.lower() for t in self._done_on_plan(today, day)} | self.routines.daily_titles() | {
@@ -1449,17 +2052,44 @@ class AssistantTools(KindTools):
             for text in leftovers.get("off_today", []):
                 if text.lower() in handled or text.lower() in getattr(self, "_adding", set()) or text not in open_now:
                     continue
-                writer.submit({"op": "remove", "note_id": today["id"], "title": text})
+                removes.append({"title": text, "state": "open"})
                 self.s.tasks = [t for t in self.s.tasks if not (t.parent_note_id == today["id"] and t.title == text)]
                 links.unlink(text)
                 done.append(f"took {text} off {today['title']} (left from before)")
-        if today and re.search(r"^\s*-\s*\[[xX]\]", today.get("body") or "", re.M):
-            writer.submit({"op": "clear_ticked", "note_id": today["id"], "title": today["title"]})
-            done.append(f"cleared what was done from {today['title']}")
+        if today:
+            # what's ticked: kept on its home list (or a daily thing), it's simply cleared; only on Today, it's filed
+            # into Done first, and a line whose filing doesn't land stays where it is: nothing vanishes
+            for text in ticked_now:
+                if kept_elsewhere(text):
+                    clear_only.append(text)
+                elif text not in to_file:
+                    to_file.append(text)
+            if getattr(writer.cfg, "file_done", True):
+                from thirties_core.done_log import file_done_op
+                for text in to_file:
+                    writer.submit({**until, **file_done_op(today["id"], text, today.get("title", ""),
+                                                           day - timedelta(days=1))})  # done the day before
+                    done.append(f"filed {text} from {today['title']} into Done")
+            if removes or clear_only:  # the rest of the morning's change to Today: one version-checked write
+                writer.submit({**until, "op": "today_reset", "note_id": today["id"], "title": today["title"],
+                               "removes": removes, "clear_only": clear_only})
+                if clear_only:
+                    done.append(f"cleared what was done from {today['title']}")
         if today:  # what was planned ahead for this day reaches Today now, never before (O2)
             from thirties_core.day_lists import onto_today
             done += onto_today(self, day)
         return "; ".join(done)
+
+    def valid_until(self, day: Optional[date] = None) -> str:
+        """When a change to Today made for ``day`` stops making sense: the end of that diurnal day (a queued
+        change for one day never runs on the next)."""
+        day = day or self._today()
+        plan = getattr(self.pt, "day_plan", None)
+        if plan is not None and plan.target_date == day:
+            end = plan.day_end
+        else:
+            end = datetime.now().astimezone() + timedelta(hours=18)
+        return end.astimezone().isoformat()
 
     @property
     def before(self):
@@ -1467,6 +2097,24 @@ class AssistantTools(KindTools):
         return BeforeToday(self)
 
     def rollover_proposal(self, **_: Any) -> str:
+        """The leftovers' notice (_rollover_notice), then the one question about items missed several days running
+        (backoff.py): one line each, asked once, answered in Before today or the chat (still_want)."""
+        text = self._rollover_notice()
+        if self._db is None:
+            return text
+        from thirties_core.backoff import MissStreaks, question_lines
+        streaks = MissStreaks(self._db)
+        still = streaks.to_ask()
+        from thirties_core.break_down import morning_question  # breaking it down is offered too
+        question = morning_question(self, still, _short)
+        if not question:
+            return text
+        streaks.mark_asked([r["title"] for r in still], self._today())
+        if text.startswith("Nothing from yesterday"):
+            return question
+        return text.rstrip() + "\n" + question
+
+    def _rollover_notice(self) -> str:
         """The morning's proposal for what's left from before (carry.py, before_today.py; 11-06: it takes effect
         by itself). Each one-off with no outcome gets Python's first guess, a natural horizon; a Keep for today
         goes on today's schedule now, the others wait at their horizon. The morning model may revise it
@@ -1478,21 +2126,31 @@ class AssistantTools(KindTools):
             return "Nothing from yesterday is waiting: everything has an outcome or simply ended."
         day = self._today()
         left = settle(self, day)
-        # what's on today's list with no time goes on today's schedule too (11-06: no "no time yet" any more)
-        from thirties_core.day_lists import pencilled_in
-        try:
-            listed = pencilled_in(self)
-        except Exception:
-            listed = []
-        tasks_by_title = {t.title.strip().lower(): t for t in self.s.tasks}
-        _, list_overflow = self.before.place_today([
-            {"title": t, "task_id": getattr(tasks_by_title.get(t.lower()), "id", ""), "start": day.isoformat(),
-             "end": day.isoformat()} for t in listed])
+        # --- what's on today's list with no time gets one; a full day moves its lowest item on (full_day.py) ---
+        from thirties_core.full_day import settle_loose
+        moved_on = settle_loose(self)
+        list_overflow: List[Dict[str, Any]] = []
+        # --- end today's list gets its times ---
         ask = still_unknown(self, day, left["ask"])
+        spread = "".join(f"\n{_short(r['title'])}: {r['why']}." for r in left.get("respread", []))  # ongoing time moved
+        spread += "".join(f"\n{line}" for line in moved_on)
+        if left.get("deadlines_moved"):  # a repeating deadline that passed: its next one, its work planned back
+            from thirties_core.deadlines import moved_text
+            spread += "\n" + moved_text(left["deadlines_moved"], day, short=_short)
+        try:  # pins let go because their item is on no list any more: said once
+            from thirties_core.horizons import HorizonPlanner
+            planner = HorizonPlanner(self.pt)
+            planner.tidy_pins()
+            lost = planner.lost_pins_text()
+            spread += ("\n" + lost) if lost else ""
+        except Exception as e:
+            logger.warning("Couldn't tidy the plan's pins: %s", e)
         if not ask:
             if list_overflow:
                 from thirties_core.carry import notice_text
-                return notice_text(0, 0, 0, [_short(o["title"]) for o in list_overflow])
+                return notice_text(0, 0, 0, [_short(o["title"]) for o in list_overflow]) + spread
+            if spread:
+                return spread.strip()
             return "Nothing from yesterday is waiting: everything has an outcome or simply ended."
         mark_asked(self._db, ask, day)  # proposed now: never again
         week_start = getattr(self.pt.scheduler.config.general, "week_start", "mon") if self.pt.scheduler else "mon"
@@ -1500,8 +2158,16 @@ class AssistantTools(KindTools):
         keep = []
         for t in ask:
             item = by_title.get(t.lower()) or {"title": t, "task_id": "", "horizon": "week", "due": ""}
-            keep.append({**item, **default_when(item.get("horizon", "week"), item.get("due", ""), day, week_start),
-                         "why": "", "proposed_on": day.isoformat()})
+            when = default_when(item.get("horizon", "week"), item.get("due", ""), day, week_start)
+            if item.get("start"):  # the day replanning found for it (replan.py) wins over the horizon's window
+                when = {"when": item.get("when") or when.get("when", ""), "start": item["start"], "end": item["end"]}
+            # --- its day and time are over: no day by itself, it's asked about (past_one_offs.py) ---
+            if item.get("unknown"):
+                when = {"when": item.get("when") or "not marked yet", "start": "", "end": ""}
+            # --- end no day by itself ---
+            keep.append({**item, **when, "why": item.get("why", ""), "proposed_on": day.isoformat()})
+        from thirties_core.past_one_offs import record_offered  # offered once, never again
+        record_offered(self._db, ask, day)
         OpenPool(self._db).add(keep, day - timedelta(days=1))
         placed, overflow = self.before.place_today(keep)  # today's Keeps are on the schedule now
         overflow += list_overflow
@@ -1509,20 +2175,14 @@ class AssistantTools(KindTools):
             "plan": [], "today": {"keep": [], "add": []}, "asked": ask, "state": "offered",
             "leftovers": {"keep": keep, "drop": []}, "overflow": [o["title"] for o in overflow],
             "offered_at": self.pt._now().isoformat()}))
-        return self.leftover_notice()
+        return self.leftover_notice() + spread
 
     def leftover_notice(self) -> str:
         """The morning's word on the leftovers, as Python says it (the model says it in its own words)."""
-        import json
-        from thirties_core.carry import notice_text
-        raw = self._db.get_sync_meta(self._rollover_key()) if self._db else None
-        data = json.loads(raw) if raw else {}
-        lo = data.get("leftovers") or {}
-        today = self._today().isoformat()
-        on_today = [k for k in lo.get("keep", []) if k.get("end") and k["end"] <= today
-                    and k["title"] not in data.get("overflow", [])]
-        return notice_text(len(lo.get("keep", [])), len(on_today), len(lo.get("drop", [])),
-                           [_short(t) for t in data.get("overflow", [])])
+        # --- from the plan as it stands, never from the windows the items were kept for (leftover_facts.py) ---
+        from thirties_core.leftover_facts import notice
+        return notice(self)
+        # --- end from the plan ---
 
     def leftover_brief(self) -> str:
         """For the morning model: each leftover as proposed, with what it carries, and what doesn't fit today."""
@@ -1530,26 +2190,50 @@ class AssistantTools(KindTools):
         raw = self._db.get_sync_meta(self._rollover_key()) if self._db else None
         data = json.loads(raw) if raw else {}
         lo = data.get("leftovers") or {}
+        from thirties_core.deadlines import estimates_wanted
+        wanted = estimates_wanted(self)
+        ask = ("WORK TO ESTIMATE (a deadline that repeats; how much work it needs isn't known, so one session holds "
+               "its place): " + ", ".join(_short(t) for t in wanted) + ". Estimate each and save it with "
+               "set_item_facts (effort, effort_is_estimate=true), unless the user says.") if wanted else ""
         if not lo.get("keep") and not lo.get("drop"):
-            return ""
+            return ask
         tasks = {t.id: t for t in self.s.tasks}
         lines = []
+        from thirties_core import leftover_facts  # where each one is now, on the plan (leftover_facts.py)
+        now_facts = leftover_facts.facts(self)
+        where = leftover_facts.where_now(now_facts)
         for k in lo.get("keep", []):
             t = tasks.get(k.get("task_id") or "")
-            facts = [f"kept: {k.get('when')}"] + ([f"due {t.due[:10]}"] if t is not None and t.due else []) + (
+            facts = [f"kept: {where.get(k['title'].lower()) or k.get('when')}"] + ([f"due {t.due[:10]}"] if t is not None and t.due else []) + (
                 [f"urgency {t.urgency}"] if t is not None and t.urgency else []) + (
                 [f"list {t.parent_note_title}"] if t is not None and t.parent_note_title else ["no list"]) + (
-                ["DOESN'T FIT TODAY"] if k["title"] in data.get("overflow", []) else [])
-            lines.append(f"- {k['title']} ({'; '.join(facts)})")
+                ["DOESN'T FIT TODAY"] if k["title"] in data.get("overflow", [])
+                and leftover_facts.span_of(self.pt.day_plan, k) is None else [])
+            # --- what it carries: planned at a time on a past day, whose time, home, kind, offers, dates ---
+            from thirties_core.past_one_offs import line as carried
+            facts = (["NOT MARKED YET: no day given; in the one question"] if k.get("unknown") else facts[:1]) \
+                + facts[1:] + carried(k.get("facts") or {}, self._today())
+            # --- end what it carries ---
+            from thirties_core.item_path import named  # a nested list item with its parents
+            lines.append(f"- {named(tasks, k['title'], k.get('task_id'), 200)} ({'; '.join(facts)})")
         lines += [f"- {d['title']} (proposed drop: {d.get('why') or 'no reason given'})" for d in lo.get("drop", [])]
-        return ("LEFTOVERS FROM BEFORE (unmarked: status unknown; Python's first guess, already in effect; today's "
-                "are on the plan):\n" + "\n".join(lines))
+        lines += [f"- {e['title']} (ended: {e.get('why') or 'its day is over'})" for e in lo.get("end", [])]
+        from thirties_core.past_one_offs import RULE as past_rule  # a one-time thing whose day is over
+        # --- the coming week's holidays, as facts: whether an item has to be done before one is the model's call ---
+        from thirties_core.holidays import ahead_text
+        holidays = ahead_text(self.pt, self._today())
+        ask = "\n".join(x for x in (holidays, ask) if x)
+        # --- end holidays ---
+        return ("LEFTOVERS FROM BEFORE (unmarked: status unknown; Python's first guess, already in effect; where each "
+                "one is now):\n" + "\n".join(lines) + "\n" + past_rule + "\nAS THE PLAN STANDS NOW "
+                + leftover_facts.for_model(now_facts, names=False) + ("\n" + ask if ask else ""))
 
-    def propose_leftovers(self, keep: Any = None, drop: Any = None, **_: Any) -> str:
+    def propose_leftovers(self, keep: Any = None, drop: Any = None, end: Any = None, unknown: Any = None,
+                          **_: Any) -> str:
         """The model's version of the morning's leftover proposal: each item kept at a natural horizon (Python
         works out the days) or dropped. Kept items wait there at once; drops wait for the user's yes."""
         import json
-        from thirties_core.carry import OpenPool, proposal_lines, resolve_when
+        from thirties_core.carry import OpenPool, resolve_when
         raw = self._db.get_sync_meta(self._rollover_key()) if self._db else None
         data = json.loads(raw) if raw else {}
         pending = (data.get("leftovers") or {}).get("keep", []) + (data.get("leftovers") or {}).get("drop", [])
@@ -1566,18 +2250,85 @@ class AssistantTools(KindTools):
             return hit
         week_start = getattr(self.pt.scheduler.config.general, "week_start", "mon") if self.pt.scheduler else "mon"
         day, new_keep, new_drop, seen = self._today(), [], [], set()
+        held_unknown = []
         for k in (keep if isinstance(keep, list) else []):
             k = k if isinstance(k, dict) else {"item": k, "when": "this week"}
             item = find(k.get("item") or k.get("title"))
+            # --- a one-off whose own time is over is kept only as a task; otherwise unknown, no day ---
+            from thirties_core.due_today import must_stay as _due
+            from thirties_core.past_one_offs import keeps, past_one_off
+            from thirties_core.occasion_helper import STILL_NEEDED, agrees
+            facts = item.get("facts") or {}
+            from thirties_core.past_one_offs import named_by_user
+            if not _due(self.pt, item["title"], item.get("task_id") or None, item.get("due")) \
+                    and not named_by_user(self, item) and (
+                    not keeps(facts, day, k.get("kind"))
+                    or (past_one_off(facts, day) and not agrees(self, item, day, STILL_NEEDED))):  # both agree
+                held_unknown.append({**item, "when": "not marked yet", "start": "", "end": "", "unknown": True,
+                                     "pending_drop": False})
+                seen.add(item["title"].lower())
+                continue
+            # --- end kept only as a task ---
             try:
                 window = resolve_when(k.get("when") or "this week", day, week_start)
             except ValueError as e:
                 raise ToolError(f"{item['title']}: {e}")
-            new_keep.append({**item, **window, "why": str(k.get("why") or ""), "pending_drop": False})
+            # --- due today: Thirties' own proposal keeps it today, overdue too (due_today.py) ---
+            from thirties_core.due_today import must_stay
+            if must_stay(self.pt, item["title"], item.get("task_id") or None, item.get("due")):
+                window = resolve_when("today", day, week_start)
+            # --- end due today ---
+            # --- unmarked is unknown: today only on the user's word (carry.not_today_unasked) ---
+            from thirties_core.carry import not_today_unasked
+            window = not_today_unasked(self, item, window, day)
+            # --- end unmarked is unknown ---
+            # --- tomorrow only on the user's word: otherwise a later day this week, by fit (not_today.py) ---
+            from thirties_core.not_today import window_unasked
+            window = window_unasked(self.pt, window, item["title"])
+            # --- end tomorrow ---
+            # --- a holiday only on the user's word: otherwise the next day with room (holidays.py) ---
+            from thirties_core.holidays import off_holiday
+            window = off_holiday(self.pt, window, item["title"])
+            # --- end holiday ---
+            new_keep.append({**item, **window, "why": str(k.get("why") or ""), "pending_drop": False,
+                             "unknown": False})
             seen.add(item["title"].lower())
+        # --- ended (its day is over: not carried, never done) or left unknown (asked about, no day) ---
+        new_end, new_unknown = [], held_unknown
+        for e in (end if isinstance(end, list) else []):
+            e = e if isinstance(e, dict) else {"item": e}
+            item = find(e.get("item") or e.get("title"))
+            from thirties_core.due_today import deadline_words, held_due
+            held = held_due(self.pt, item["title"], item.get("task_id") or None, item.get("due"))
+            if held is not None:
+                raise ToolError(f"{item['title']} is {deadline_words(held, day)}: keep it today, not ended.")
+            # --- only an event whose own time is over ends; a task, or no or an unsure kind, stays unknown ---
+            from thirties_core.past_one_offs import ends
+            from thirties_core.occasion_helper import OCCASION_PASSED, agrees
+            if ends(item.get("facts") or {}, day, e.get("kind")) and agrees(self, item, day, OCCASION_PASSED):
+                new_end.append({**item, "why": str(e.get("why") or "its day is over"), "pending_drop": False,
+                                "ended_as": "event"})
+            else:
+                new_unknown.append({**item, "when": "not marked yet", "start": "", "end": "", "unknown": True,
+                                    "pending_drop": False})
+            seen.add(item["title"].lower())
+            # --- end only an event ends ---
+        for u in (unknown if isinstance(unknown, list) else []):
+            u = u if isinstance(u, dict) else {"item": u}
+            item = find(u.get("item") or u.get("title"))
+            new_unknown.append({**item, "when": "not marked yet", "start": "", "end": "", "unknown": True,
+                                "pending_drop": False})
+            seen.add(item["title"].lower())
+        # --- end ended or unknown ---
         for d in (drop if isinstance(drop, list) else []):
             d = d if isinstance(d, dict) else {"item": d}
             item = find(d.get("item") or d.get("title"))
+            # --- due today: never proposed for dropping by Thirties, overdue too (due_today.py) ---
+            from thirties_core.due_today import deadline_words, held_due
+            held = held_due(self.pt, item["title"], item.get("task_id") or None, item.get("due"))
+            if held is not None:
+                raise ToolError(f"{item['title']} is {deadline_words(held, day)}: keep it today, not as a drop.")
+            # --- end due today ---
             new_drop.append({**item, "why": str(d.get("why") or ""), "pending_drop": True})
             seen.add(item["title"].lower())
         missing = [p["title"] for p in pending if p["title"].lower() not in seen]
@@ -1586,23 +2337,30 @@ class AssistantTools(KindTools):
         pool = OpenPool(self._db)
         for d in new_drop:
             d["proposed_on"] = day.isoformat()
-        pool.add(new_keep + new_drop, day - timedelta(days=1))
+        pool.add(new_keep + new_drop + new_unknown, day - timedelta(days=1))
         recs = pool.all()
-        for r in new_drop + [k for k in new_keep if k["end"] > day.isoformat() or k["start"] > day.isoformat()]:
+        for r in new_drop + new_unknown + new_end + [k for k in new_keep if k["end"] > day.isoformat()
+                                                     or k["start"] > day.isoformat()]:
             rec = recs.get(r["title"].lower())
             if rec is not None and rec.get("slot"):
                 self.before.take_off_today(rec)  # not today's any more: its slot goes
         placed, overflow = self.before.place_today([recs.get(k["title"].lower(), k) for k in new_keep])
         for k in new_keep:
             self._someday_in_joplin(recs.get(k["title"].lower(), k), k.get("when") == "someday")
-        data["leftovers"] = {"keep": new_keep, "drop": new_drop}
+        # --- ended now: archived, off Today by the guarded path, never ticked (past_one_offs.end_now) ---
+        if new_end:
+            from thirties_core.past_one_offs import end_now
+            end_now(self, new_end, day)
+        ended = [e for e in (data.get("leftovers") or {}).get("end", [])
+                 if e["title"].lower() not in seen] + new_end
+        # --- end ended now ---
+        data["leftovers"] = {"keep": new_keep + new_unknown, "drop": new_drop, "end": ended}
         data["overflow"] = [o["title"] for o in overflow]
         self._db.set_sync_meta(self._rollover_key(), json.dumps(data))
-        return ("In effect now, no approval needed: today's Keeps are on the plan" +
-                (", except what doesn't fit: " + ", ".join(data["overflow"]) if data["overflow"] else "") +
-                "; the rest wait at their horizon; drops are applied by themselves after today unless the user says "
-                "otherwise. Say it as a short notice (see Before today), not a question:\n" +
-                proposal_lines(new_keep, new_drop, _short))
+        # --- what's in effect, read from the plan after these placements (leftover_facts.py) ---
+        from thirties_core.leftover_facts import tool_result
+        return tool_result(self)
+        # --- end in effect ---
 
     def apply_rollover(self, skip: Any = None, **_: Any) -> str:
         """Apply the last rollover proposal; items in ``skip`` (titles or words) go back to the lists (and off the
@@ -1693,19 +2451,31 @@ class AssistantTools(KindTools):
                                   week_start)
         except ValueError as e:
             raise ToolError(str(e))
+        # --- tomorrow only on the user's word: otherwise a later day this week, by fit (not_today.py) ---
+        from thirties_core.not_today import window_unasked
+        window = window_unasked(self.pt, window, str(item))
+        # --- end tomorrow ---
+        # --- a holiday only on the user's word: the model's own pick goes to the next day with room (holidays.py) ---
+        from thirties_core.holidays import off_holiday
+        window = off_holiday(self.pt, window, str(item), given=self.pt.user_message is None)
+        # --- end holiday ---
         h = "someday" if window["when"] == "someday" else ("today" if window["end"] == self._today().isoformat()
                                                             else "window")
+        # --- due today: it leaves today only on a clear word, which the answer names (due_today.py) ---
+        from thirties_core.due_today import window_check
+        waiting = pool.all().get(str(item).strip().lower()) or {}
+        due = window_check(self.pt, waiting.get("title") or str(item), waiting.get("task_id") or None, window,
+                           waiting.get("due")) if waiting else ""
+        # --- end due today ---
         rec = pool.place(str(item), h, window)
         if rec is None:
             raise ToolError(f"'{item}' isn't waiting from an earlier day. To plan it, add it to the plan instead.")
-        if h == "today":
-            placed, overflow = self.before.place_today([rec])
-            if overflow:
-                return f"{rec['title']}: today, but there's no free time left for it."
-        elif rec.get("slot"):
+        if h == "today":  # on today's plan, or on today's list without a time; the answer says which (before_today.py)
+            return self.before.place_asked_today(rec)
+        if rec.get("slot"):
             self.before.take_off_today(rec)  # not today's any more
         self._someday_in_joplin(rec, h == "someday")
-        return f"{rec['title']}: {window['when']}."
+        return f"{rec['title']}: {window['when']}.{due}"
 
     def _drop_leftovers(self, items: List[Dict[str, Any]]) -> List[str]:
         """A drop means "stop rolling it over" (decided 11-11): Thirties records that, and the item's home list in
@@ -1740,10 +2510,11 @@ class AssistantTools(KindTools):
             links.unlink(t)
         return titles
 
-    def _archive_in_joplin(self, items: List[Dict[str, Any]]) -> List[str]:
+    def _archive_in_joplin(self, items: List[Dict[str, Any]], drop_asked: bool = False) -> List[str]:
         """An explicit archive ("delete it", "archive it", "I'm never doing that"): the item is ticked and filed in
         the month's Dropped note beside the Done notes, with the reason, from its home list (or from Today, when
-        that's its only place). Undrop puts it back where it was."""
+        that's its only place). Undrop puts it back where it was. ``drop_asked``: the user's own drop of a leftover
+        (Before today's drop action) is the ask, whatever words came with it (write_guard.py)."""
         from thirties_core.carry import OpenPool
         from thirties_core.done_log import FILED_ROLES, file_dropped_op
         from thirties_core.today import TodayLinks, note_items
@@ -1773,11 +2544,15 @@ class AssistantTools(KindTools):
             elif note is not None and t in open_today:
                 op = file_dropped_op(note["id"], t, note.get("title", ""), self._today(), 0, rec.get("why") or "")
             if op is not None:
+                if drop_asked:
+                    op["_drop_asked"] = True
                 status, _ = writer.submit(op)
                 if status in ("done", "queued"):
                     pool.set(t, filed_key=op["key"])
                     self.s.tasks = [x for x in self.s.tasks if not (home is not None and x.id == home.id)]
                     done.append(t)
+                else:
+                    continue  # not filed: nothing else about it is written, so its Today line stays too
             if note is not None and t in open_today and (op is None or op["note_id"] != note["id"]):
                 writer.submit({"op": "remove", "note_id": note["id"], "title": t})  # its Today copy
                 self.s.tasks = [x for x in self.s.tasks if not (x.parent_note_id == note["id"] and x.title == t)]
@@ -2093,7 +2868,7 @@ class AssistantTools(KindTools):
         return due
 
     def set_reminder(self, text: str, date: Any = None, time: Any = None, ping_only: Any = False,
-                     task_id: str = "", **_: Any) -> str:
+                     task_id: str = "", details: str = "", **_: Any) -> str:
         from thirties_core.day_lists import explicit_ping
         if self.s.reminders is None:
             raise ToolError("Reminders aren't available here.")
@@ -2106,6 +2881,7 @@ class AssistantTools(KindTools):
         when = f"{due.strftime('%A, %B %d')} at {format_clock(due)}"
         if str(ping_only).strip().lower() in ("true", "1", "yes") and explicit_ping(self.pt.user_message):
             rem = self.s.reminders.add(due, str(text))
+            self._reminder_details(details, "", rem.text)  # the ping says them too (background.reminders)
             return f"Ping set for {when}: {rem.text} (id {rem.id})."
         # A thing to do (B5; 10-23: a reminder for a task should be trackable to completion): it goes on the plan,
         # linked to its list item if it is one, as a short item alongside whatever's there if the block is taken.
@@ -2129,7 +2905,15 @@ class AssistantTools(KindTools):
             except ToolError:
                 pass
         rem = self.s.reminders.add(due, str(text), span_id=span_id)
+        self._reminder_details(details, task.id if task is not None else "", str(text).strip())
         return f"On the plan for {when}{listed}, with a ping when it's time: {rem.text} (item id {span_id})."
+
+    def _reminder_details(self, details: Any, task_id: str, title: str) -> None:
+        """A reminder's details are the item's description (titles.ItemNotes), so the ping, the start notice and
+        the app all show them."""
+        if str(details or "").strip() and self._db is not None:
+            from thirties_core.titles import ItemNotes
+            ItemNotes(self._db).set(str(details).strip(), task_id, title)
 
     def list_reminders(self, **_: Any) -> str:
         pending = self.s.reminders.pending() if self.s.reminders else []
@@ -2163,8 +2947,31 @@ class AssistantTools(KindTools):
             end = self.pt._end(until, now)
         self.s.mutes.mute(end, span.id if span else "")
         if span:
-            return f"I won't ask about {span.title} again."
-        return f"No more check-ins until {format_clock(end)}" + (" tomorrow." if end.date() > now.date() else ".")
+            return (f"I won't ask about {span.title} again; say \"ask about {span.title} again\" to turn that back "
+                    "on.")
+        return (f"Check-ins paused until {format_clock(end)}" + (" tomorrow" if end.date() > now.date() else "")
+                + "; say \"resume check-ins\" to turn them back on.")
+
+    def unmute_checkins(self, event: Any = None, **_: Any) -> str:
+        if self.s.mutes is None:
+            raise ToolError("Check-ins aren't available here.")
+        now = self.pt._now()
+        span = self.pt._find_span(event) if event not in (None, "") else None
+        ended = self.s.mutes.unmute(now, span.id if span else None)
+        if span:
+            return f"I'll ask about {span.title} again." if ended else f"Check-ins about {span.title} weren't off."
+        return "Check-ins are back on." if ended else "Check-ins weren't paused."
+
+    def checkins_paused(self) -> str:
+        """A quiet line for the app while every check-in is paused: "Check-ins paused until 6:30 AM"."""
+        if self.s.mutes is None:
+            return ""
+        now = self.pt._now()
+        until = self.s.mutes.paused_until(now)
+        if until is None:
+            return ""
+        until = until.astimezone(now.tzinfo)  # stored in UTC: said in the user's own time
+        return f"Check-ins paused until {format_clock(until)}" + (" tomorrow" if until.date() > now.date() else "")
 
     def set_urgency(self, task: str, urgency: str = "", due: Any = None, **_: Any) -> str:
         from thirties_core.lists import URGENCIES, ListCatalog, urgency_label
@@ -2180,6 +2987,8 @@ class AssistantTools(KindTools):
             raise ToolError("urgency must be 'now', 'soon', 'whenever' or 'someday'.")
         ListCatalog(self._db).set_urgency(found.id, urgency, due_day, note_id=found.parent_note_id or found.id,
                                           title=found.title, source="user")
+        from thirties_core.deadlines import restart_series
+        restart_series(self._db, found.id, due_day)  # a repeating deadline goes on from the user's new date
         found.urgency, found.due, found.someday = urgency, due_day.isoformat() if due_day else "", urgency == "someday"
         return f"Noted: '{found.title}' is {urgency_label(found)}."
 
@@ -2207,13 +3016,17 @@ class AssistantTools(KindTools):
             "propose_leftovers": self.propose_leftovers,
             "set_item_note": self.set_item_note,
             "leftover_action": lambda item="", action="", when="", **_: self.before.action(item, action, when),
-            "restore_old_drops": lambda put_back=True, **_: self.before.restore_old_drops(put_back),
+            "still_want": lambda item="", choice="", **_: self.before.still_want(item, choice),
+            "restore_old_drops": lambda put_back=True, item="", **_: self.before.restore_old_drops(put_back, item),
             "set_reminder": self.set_reminder,
             "list_reminders": self.list_reminders,
             "cancel_reminder": self.cancel_reminder,
             "mute_checkins": self.mute_checkins,
+            "unmute_checkins": self.unmute_checkins,
             "set_urgency": self.set_urgency,
             "add_to_today": self.add_to_today,
+            "if_there_is_time": lambda item="", action="", time=None, **_: __import__(
+                "thirties_core.if_time", fromlist=["act"]).act(self, item, action, time),
             "put_routine": self.put_routine,
             "break_down_task": self.break_down_task,
             "week_overview": self.week_overview,
@@ -2221,8 +3034,15 @@ class AssistantTools(KindTools):
             **self.proposals.handlers(),
             **horizon_handlers(self),
             "set_sun_notices": self.set_sun_notices,
+            "set_reply_extras": self.set_reply_extras,
             "set_calendar_mode": self.set_calendar_mode,
             **self.lists.handlers(),  # list structure, drop box, done items, triage, pencilled in (list_tools.py)
+            **__import__("thirties_core.holds", fromlist=["HoldTools"]).HoldTools(self).handlers(),  # holds.py
+            **extra_handlers(self),  # beyond the plan (extras.py)
+            "work_on_site": lambda on_site=True, day=None, **_: __import__(
+                "thirties_core.on_site", fromlist=["tool"]).tool(self.pt, on_site, day),  # on_site.py
+            **ProjectTools(self).handlers(),  # projects' parts, epics, estimates, new lists (project_tools.py)
+            **__import__("thirties_core.planning_tools", fromlist=["handlers"]).handlers(self.pt),  # planning_tools.py
         }
 
     @property

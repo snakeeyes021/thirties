@@ -36,7 +36,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from thirties_core.brains.slm.parse import ACTION_SCHEMA, ACTION_TYPES, SYSTEM_PROMPT, build_context, extract_json, parse_actions
+from thirties_core.brains.slm.parse import extract_json
+
+# Design A imports (retired pipeline; kept for the parse-accuracy benchmark)
+try:
+    from thirties_core.brains.slm.parse import ACTION_SCHEMA, ACTION_TYPES, SYSTEM_PROMPT, build_context, parse_actions  # type: ignore[attr-defined]
+except ImportError:
+    ACTION_SCHEMA = {"properties": {"actions": {"items": {"properties": {}}}}}
+    ACTION_TYPES: list = []  # type: ignore[assignment]
+    SYSTEM_PROMPT = ""
+    def build_context(*_a, **_kw):  # type: ignore[misc]
+        return ""
+    def parse_actions(_raw):  # type: ignore[misc]
+        return []
 
 CASES_FILE = REPO_ROOT / "tests" / "slm_parse_cases.json"
 FIELDS = set(ACTION_SCHEMA["properties"]["actions"]["items"]["properties"]) - {"type"}
@@ -96,8 +108,8 @@ CASES: List[Tuple[str, List[str], Dict[int, Dict[str, str]], Dict[str, Any]]] = 
     ("make the first upgrades block 3 thirties", ["move"], {0: {"target": "first", "duration": "3"}}, {}),
     ("put shower before the second upgrades", ["move"], {0: {"target": "shower", "before": "upgrades"}}, {}),
     # 0.2: what a Gemini user could already do
-    ("put my morning routine on", ["routine"], {0: {"title": "routine"}}, {}),
-    ("do the morning routine at 9 tomorrow", ["routine"], {0: {"start": "9", "day": "tomorrow"}}, {}),
+    ("put my studio opening routine on", ["routine"], {0: {"title": "routine"}}, {}),
+    ("do the studio opening routine at 9 tomorrow", ["routine"], {0: {"start": "9", "day": "tomorrow"}}, {}),
     ("stick the bank call on today's list", ["today"], {0: {"title": "bank"}}, {}),
     ("that's not urgent", ["urgency"], {0: {"urgency": "whenever"}}, {"last_item": "Composing"}),
     ("the passport renewal has to happen by friday", ["urgency"], {0: {"target": "passport", "day": "friday"}}, {}),
@@ -227,7 +239,7 @@ CATEGORIES = {
     "profile": "stating a goal, habit or preference about their life",
     "energy": "saying how energetic or tired they are",
     "chat": "thanks, greetings, small talk",
-    "routine": "putting one of their routines on the plan (morning routine, bedtime routine), sometimes at a time",
+    "routine": "putting one of their routines on the plan (studio opening routine, bedtime routine), sometimes at a time",
     "today_list": "putting something on today's list, with no time",
     "urgency": "saying how pressing an item on their lists is, or a date it's due by",
     "fact": "a rule an item must keep: after another item, not before a time, can't move, needs daylight",

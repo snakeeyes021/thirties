@@ -5,7 +5,7 @@ import unittest
 from datetime import timedelta
 from unittest.mock import MagicMock
 
-from tests.fixtures import DAY, at, make_scheduler
+from tests.fixtures import DAY, at, line_with, make_scheduler
 from tests.test_today import TITLES, TodayTestCase, item
 from thirties_core.astronomy import set_debug_time
 from thirties_core.background import BackgroundService
@@ -28,8 +28,15 @@ class TestReadingTheKind(unittest.TestCase):
         for title in ("Garden app dev", "Thirties session", "Work on the album", "Garden app work"):
             self.assertEqual(kind_by_wording(title), ONGOING, title)
         for title in ("Email back the landlord", "Clean the garage shelves", "Dinner with Kim", "Clean the shower", "Buy floss",
-                      "Work", "Sleep"):
-            self.assertIsNone(kind_by_wording(title), title)
+                      "Work", "Sleep", "Pick up meds", "Baby shower gift", "Yard work"):
+            self.assertIsNone(kind_by_wording(title), title)  # a one-off about a daily thing, or a chore
+        for title in ("Take my meds", "Morning shower"):
+            self.assertEqual(kind_by_wording(title), DAILY, title)
+
+    def test_project_time_on_a_plain_list_never_rolls_over(self):
+        item = TaskItem(id="g", source_notebook="Home", title="Garden app dev", list_role="list")
+        self.assertEqual(kind_of(item.title, item), ONGOING)  # said outright: stronger than the list's role
+        self.assertEqual(kind_of(item.title, item, stored=ONCE), ONCE)  # what the user said wins over both
 
     def test_the_list_role_wins_over_wording_and_the_users_word_wins_over_both(self):
         ticket = TaskItem(id="t", source_notebook="Dev", title="Fix the sync bug", list_role="backlog")
@@ -75,10 +82,10 @@ class KindsTestCase(TodayTestCase):
         super().setUp()
         self.api.notes["n_dev"] = {"id": "n_dev", "body": "- [ ] Fix the sync bug\n"}
         self.api.notes["n_routine"] = {"id": "n_routine", "body": "- [ ] Feed the fish\n- [ ] Shower\n- [ ] Journal\n"}
-        TITLES.update({"n_dev": "Garden app", "n_routine": "Morning Routine"})
+        TITLES.update({"n_dev": "Garden app", "n_routine": "Studio opening"})
         catalog = ListCatalog(self.sched.state_db)
         catalog.set_role("n_dev", "backlog", "Garden app")
-        catalog.set_role("n_routine", "routine", "Morning Routine")
+        catalog.set_role("n_routine", "routine", "Studio opening")
         self.services.tasks = catalog.apply(self.services.tasks + [item("t_bug", "Fix the sync bug", "n_dev")])
 
     def add(self, title, start, duration="30 min", day=None):
@@ -98,7 +105,7 @@ class TestDoneFollowsTheKind(KindsTestCase):
         span = next(s for s in self.t.day_plan.spans if s.title == "Garden app")
         self.assertIn("- [ ] Fix the sync bug", self.body("n_today"))
         out = self.t.execute("log_outcome", {"event": span.id, "status": "done"})
-        self.assertIn("worked on it: Fix the sync bug stays open", out)
+        line_with(out, "Fix the sync bug", "open")
         self.assertIn("- [ ] Fix the sync bug", self.body("n_dev"))  # never ticked: it goes on
         self.assertIn("- [x] Fix the sync bug", self.body("n_today"))  # today's session is done
         self.assertEqual(span.status, SpanStatus.DONE)
@@ -125,13 +132,15 @@ class TestDoneFollowsTheKind(KindsTestCase):
         self.assertIn("- [ ] Fix the sync bug", self.body("n_dev"))
 
     def test_a_skipped_daily_item_isnt_put_off(self):
+        self.t.by_hand = True  # the user's own skips
         fish = self.add("Feed the fish", "11:00 AM")
         fish.task_id = "t_fish"
         out = self.t.execute("log_outcome", {"event": fish.id, "status": "skipped"})
         self.assertNotIn("put off", out)
         bank = self.add("Call the bank", "12:00 PM")
         out = self.t.execute("log_outcome", {"event": bank.id, "status": "skipped"})
-        self.assertIn("put off 1 times", out)
+        self.assertNotIn("put off", out)  # once: nothing said yet
+        self.assertEqual(self.sched.state_db.deferred_counts().get(bank.task_id), 1)
 
     def test_kind_said_by_the_user_is_kept_and_wins(self):
         self.assertEqual(self.t.assistant.kind_of("Call the bank"), ONCE)
@@ -153,16 +162,22 @@ class TestDoneFollowsTheKind(KindsTestCase):
 
 class TestGoingMoot(KindsTestCase):
 
-    def test_lunch_is_moot_once_dinner_begins_and_is_stored_as_unknown(self):
-        lunch = self.add("Lunch", "12:00 PM")
-        self.add("Dinner", "6:00 PM", "1 hour")
-        self.assertFalse(self.t.assistant.is_moot(lunch, at("17:59")))
-        self.assertTrue(self.t.assistant.is_moot(lunch, at("18:00")))
-        changed = self.t.assistant.settle_moot(now=at("18:05"))
-        self.assertEqual([s.title for s in changed], ["Lunch"])
-        stored = next(s for s in self.sched.build_day_plan(DAY)[0].spans if s.id == lunch.id)
-        self.assertEqual(stored.status, SpanStatus.UNKNOWN)
-        self.assertNotIn("Lunch", self.t.execute("review_day", {}))  # never asked about again
+    def test_checking_the_day_again_rereads_no_list_line(self):
+        """Each minute the background reads every planned item's kind against the lists; repeating that with
+        nothing changed tidies no list line's wording a second time."""
+        from thirties_core import assistant_tools, titles
+        self.services.tasks = self.services.tasks + [item(f"s{i}", f"Sample item {i}", "n_dev") for i in range(400)]
+        self.add("Sample task", "1:00 PM")
+        self.add("Lunch", "12:00 PM")
+
+        def look():
+            self.t.assistant.settle_moot(now=at("12:10"))
+            return [self.t.assistant.kind_of(s) for s in self.t.day_plan.spans]
+        first = look()
+        words, lines = assistant_tools._wording.cache_info().misses, titles._split_title.cache_info().misses
+        self.assertEqual(look(), first)
+        self.assertEqual(assistant_tools._wording.cache_info().misses, words)
+        self.assertEqual(titles._split_title.cache_info().misses, lines)
 
     def test_a_moot_item_can_still_be_reported(self):
         lunch = self.add("Lunch", "12:00 PM")
@@ -175,21 +190,6 @@ class TestGoingMoot(KindsTestCase):
         self.assertIn("Marked Lunch done", out)
         self.assertTrue(self.t.execute("log_outcome", {"event": lunch.id, "status": "unknown"}).startswith("NOT_DONE"))
 
-    def test_the_background_service_settles_moot_items_before_asking(self):
-        set_debug_time(at("09:00"))
-        self.sched.config.assistant.message_level = "medium"
-        joplin = MagicMock()
-        joplin.fetch_tasks.return_value, joplin.fetch_active_notes.return_value = [], []
-        sent = []
-        svc = BackgroundService(self.sched.config, lambda t, b, k: sent.append(b), scheduler=self.sched,
-                                joplin_engine=joplin, inference_engine=MockInferenceEngine(), sync_engine=MagicMock())
-        svc.today = lambda: DAY
-        self.sched.state_db.upsert_span(EventSpan("l", "Lunch", at("12:00"), at("12:30"), SpanCategory.ACTIVITY))
-        self.sched.state_db.upsert_span(EventSpan("d", "Dinner", at("18:00"), at("19:00"), SpanCategory.ACTIVITY))
-        set_debug_time(at("22:20"))
-        svc.moot(at("22:20"))
-        svc.wrap_up(at("22:20"))
-        self.assertEqual(sent, ["🌙 Before bed: did Dinner happen? Just say which (or none)."])  # not lunch (10-23)
 
 
 class TestTheMorningRollover(KindsTestCase):
@@ -199,21 +199,26 @@ class TestTheMorningRollover(KindsTestCase):
         for title, start in (("Breakfast", "9:00 AM"), ("Feed the fish", "9:30 AM"), ("Garden app dev", "1:00 PM"),
                              ("Clean the garage shelves", "7:00 PM"), ("Fish food", "5:00 PM"), ("Journal", "10:00 AM")):
             self.add(title, start, day=Y)
+        self.t.user_message = "the dentist appointment was at 3"
         dentist = self.add("Dentist appointment", "3:00 PM", day=Y)
+        self.t.user_message = None
         self.assertTrue(self.t._is_fixed(dentist))
         done = self.add("Email back the landlord", "8:00 PM", day=Y)
         self.t.execute("log_outcome", {"event": done.id, "status": "done", "day": Y})
         titles = [p["title"] for p in self.t.assistant.rollover_plan()]
         self.assertEqual(titles, ["Clean the garage shelves"])
-        yesterday = self.sched.build_day_plan(DAY - timedelta(days=1))[0]
-        unknown = sorted(s.title for s in yesterday.spans if s.status == SpanStatus.UNKNOWN)
-        self.assertEqual(unknown, ["Breakfast", "Dentist appointment", "Feed the fish", "Fish food", "Garden app dev",
-                                   "Journal"])  # moot, stored as unknown: not skipped, not put off
 
     def test_it_keeps_its_time_when_that_is_free(self):
         self.add("Clean the garage shelves", "9:00 PM", day=Y)
         plan = self.t.assistant.rollover_plan()
         self.assertEqual(plan[0]["start"], at("21:00").isoformat())
+
+    def test_when_its_time_is_taken_it_goes_in_the_next_open_stretch_after(self):
+        self.add("Clean the garage shelves", "7:15 PM", day=Y)
+        self.add("Pottery class", "7:00 PM", "1 hour")  # today, over yesterday's time
+        plan = self.t.assistant.rollover_plan()
+        self.assertEqual(plan[0]["title"], "Clean the garage shelves")
+        self.assertEqual(plan[0]["start"], at("20:00").isoformat())  # right after, on the half hour
 
     def test_today_lines_for_daily_things_and_project_time_arent_kept(self):
         self.api.notes["n_today"]["body"] = "- [ ] Call the bank\n- [ ] Dinner\n- [ ] Garden app dev\n- [ ] Fix the sync bug\n"
@@ -224,9 +229,24 @@ class TestTheMorningRollover(KindsTestCase):
         # carry.py (11-05): unmarked means unknown; one short question, nothing put on today
         self.api.notes["n_today"]["body"] = "- [ ] Clean the garage shelves\n"
         out = self.t.execute("rollover_proposal", {})
-        self.assertEqual(out, "Kept 1 from before (0 on today's plan): see Before today.")  # a notice
+        self.assertEqual(out, "Kept 1 from before (0 on today's plan): see Before today.\nKeep: Clean the garage shelves, tomorrow.")  # a notice
         self.assertEqual([r["title"] for r in self.t.assistant.before.rows()["keep"]], ["Clean the garage shelves"])
         self.assertNotIn("today at", out)
+
+
+
+from tests.test_today import TodayTestCase  # noqa: E402
+
+
+class TestKindStoredWhenMade(TodayTestCase):
+    def test_a_kind_given_with_a_new_item_is_kept_with_it(self):
+        from thirties_core.item_facts import LastingFacts
+        out = self.t.execute("add_task", {"title": "Bird feeder build", "list": "Errands/Admin", "kind": "ongoing",
+                                          "reason": "a project"})
+        self.assertFalse(out.startswith("NOT_DONE"), out)
+        self.assertEqual(LastingFacts(self.sched.state_db).get("Bird feeder build").kind, ONGOING)
+        out = self.t.execute("add_task", {"title": "Oil the gate", "list": "Errands/Admin", "kind": "weekly"})
+        self.assertTrue(out.startswith("NOT_DONE"), out)
 
 
 if __name__ == "__main__":

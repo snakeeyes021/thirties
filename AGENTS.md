@@ -59,7 +59,7 @@ When an appointment runs long or life interrupts (*"oh shoot, it went til 4:30"*
 
 ## 3. Strict Division of Labor: Who Does What Lifting
 
-To ensure reliability, Thirties maintains a **strict boundary between deterministic computation and language model inference**.
+To ensure reliability, Thirties maintains a **strict boundary between deterministic computation and language model inference**. See [`docs/THE_LINE.md`](docs/THE_LINE.md) for the binding rule ("the assistant decides, the tools obey"), the allowed/forbidden list, worked examples, and the review checklist line. Every contributor must read `docs/THE_LINE.md` before changing `thirties_core/` or `src/`.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -107,7 +107,7 @@ The language model handles **dialogue, intent extraction, and fuzzy negotiation*
 
 ## 4. One Shared Core, Two Brains
 
-To balance long-term interest in a robust (and privacy-focused) solution with the short term user need to have a working prototype TODAY (in the sense of "yes, I understand the car is in the shop until Tuesday, but I still need something to drive until then"), the project runs two tracks. They are **two brains on one shared core**, living side by side on `main`, not two long-lived branches.
+Thirties is a private assistant that runs on the user's own computer: **the on-device brain is the product.** It isn't ready yet: the user can choose it, but Gemini is the default and it never stands in for Gemini unless chosen. Meanwhile Thirties runs on a frontier model (Gemini) as a **debug stand-in**, so the app can be used and tested today (the car is in the shop until Tuesday, and something still has to get you to work). Say so plainly when only debug mode is usable; never present the stand-in as the product, or the on-device brain as a side project. They are **two brains on one shared core**, living side by side on `main`, not two long-lived branches.
 
 The on-device SLM (Gemma 4-E4B) is *extremely* weak. A smaller copy of the frontier prompt will not work for it. Its brain has to be a structurally different, heavily scaffolded harness. That difference lives entirely in the brain layer; everything below it is shared.
 
@@ -117,26 +117,34 @@ The on-device SLM (Gemma 4-E4B) is *extremely* weak. A smaller copy of the front
               ConversationManager  (thirties_core/conversation.py)
                          │
         ┌────────────────┴────────────────┐
-  FrontierBrain                       SLM brain
-  (brains/frontier.py)                (brains/slm/, planned)
-  one rich prompt, full backlog,      a scaffolded pipeline: tiny constrained
-  direct tool calls                   decisions, Python does the rest
+  FrontierBrain                       SLM brain (Design C)
+  (brains/frontier.py)                (brains/slm/pipeline.py, lenses.py)
+  one rich prompt, full backlog,      READ → LENSES → DECIDE → EMIT → SAY
+  direct tool calls                   lenses are prompts; code picks no outcome
         └────────────────┬────────────────┘
-                         │  tool calls only
+                         │  verb calls only
               PlanTools  (thirties_core/plan_tools.py)
                          │
         Deterministic core: astronomy, models, scheduler, state DB,
         connectors (Joplin, EDS calendar), sync
 ```
 
-| Dimension | Frontier Brain (the daily driver) | SLM Brain (the research track) |
+| Dimension | Frontier Brain (the debug stand-in) | On-device SLM Brain (the product) |
 | :--- | :--- | :--- |
-| **Primary Mission** | Production-ready daily driver for user's actual planning today. | Research testbed for privacy-first 4B SLMs running locally on edge hardware. |
+| **Primary Mission** | Stands in so the app can be used and tested today, and shows in real use which tools the product needs. Never the goal. | The product: a private assistant running locally on the user's own hardware (a 4B SLM). Not ready yet: it can be chosen, never the default. |
 | **Model Backend** | **Gemini 3.8 Flash** (via Antigravity `agy` CLI bridge or direct API). | **Gemma 4B / 2B** (via LiteRT-LM Vulkan/GPU). |
 | **Context Window** | **1M+ tokens**: Ingests complete task hierarchies and notes without artificial truncation. | **2K–4K tokens**: Highly constrained budget requiring strict token conservation. |
-| **Backlog Strategy** | Full ingestion with taxonomy and checklist extraction. | Need to research and test various strategies, given token/context constraints of SLM. Python pre-scores; the model sees a handful of candidates. |
+| **Backlog Strategy** | Full ingestion with taxonomy and checklist extraction. | READ lens selects candidates; LENSES score and filter; model sees only what fits the budget. No Python pre-scoring of candidates. |
 | **Model's Job** | Reads the whole situation, converses, calls tools. | Makes one tiny, schema-constrained decision per call; Python handles selection, time resolution, conflicts and as much of the reply as possible. |
-| **Validation Engine**| Real daily usage, multi-turn stress dialogues, cross-device sync. | Autonomous combinatorial matrix (`run_eval_harness.py`) and stepping judge (`interactive_eval.py`), with the Frontier Brain's result on the same scenario as a reference answer. This is the real driving force of getting the SLM running correctly; in both tracks, we are leveraging MASSIVE generative intelligence; for the daily driver, we do it "because we need *something* that works *now*," and for the SLM we do it to step in where a human normally would and provide mountains of qualitative data to hone the exact workings of our SLM and the division of labor across the model and hyper efficient/effective, well curated, and smartly selected deterministic helper tools. |
+| **Validation Engine**| Real daily usage, multi-turn stress dialogues, cross-device sync. | Autonomous combinatorial matrix (`run_eval_harness.py`) and stepping judge (`interactive_eval.py`), with the Frontier Brain's result on the same scenario as a reference answer. This is the real driving force of getting the SLM running correctly; for both brains, we are leveraging MASSIVE generative intelligence; for the stand-in, we do it "because we need *something* that works *now*," and for the SLM we do it to step in where a human normally would and provide mountains of qualitative data to hone the exact workings of our SLM and the division of labor across the model and hyper efficient/effective, well curated, and smartly selected deterministic helper tools. |
+
+**Status (2026-12-04, Design C):** the on-device brain is the lenses pipeline (`brains/slm/pipeline.py`, `lenses.py`). Design A (the scaffolded parser pipeline) lives only in the bench at tag `pre-assistant-decides`; it is not in the app. All judgement work is prompt, context, lens, and memory work — no Python pre-scoring, no regex shortcuts, no Python-decided placements. The lenses pipeline must pass the bench gate (C ≥ A on mechanical pass, correction-repeat, and graded picks at p95 ≤ 8 s) before it replaces the Frontier Brain as the default.
+
+**Gemini first (2026-11-15, overrides the order of work above):** the app is built to work the way the user wants on the Frontier Brain (Gemini) first, and the on-device brain catches up afterwards. The on-device brain is not abandoned, but it no longer holds anything up:
+- Features, fixes and releases are judged on Gemini only. No feature waits for an on-device version, and no release check runs the on-device brain.
+- No on-device studies or GPU runs for Thirties until the app works the way the user described.
+- Shared core and tool API rules (§4.1 rules 3 and 4) still hold, so the on-device brain can be brought up to the same tools later.
+- Development runs in parallel: several implementers at once, split by area so they don't share files, with one lead integrating. Testing runs in parallel too: many simulated days with agents as judges, and quick A/B comparisons judged by agents or the user.
 
 Both brains use the **same tool API** (`PlanTools`). The Frontier Brain shows in real use which tools are actually needed; the SLM Brain inherits exactly those. See `docs/ROADMAP.md` for sequencing and `docs/SLM_BRAIN.md` for the research design.
 
@@ -173,7 +181,7 @@ Future agents frequently fall into predictable traps. **Never make these six err
 ### 🚫 Anti-Pattern 5: "Vibe Testing"
 *The Symptom*: Making an edit to `conversation.py`, trying a single prompt in the chat panel, saying "looks good to me", and committing.
 *The Consequence*: Silent regressions in timezone handling, edge-case block calculations, or sync payloads.
-*The Correct Fix*: Always run the automated unit test suite (`python3 -m unittest discover tests`) and relevant evaluation harnesses (`tests/interactive_eval.py`) before declaring victory.
+*The Correct Fix*: Always run the automated unit test suite (`python3 tests/headless.py`) and relevant evaluation harnesses (`tests/interactive_eval.py`) before declaring victory.
 
 ### 🚫 Anti-Pattern 6: Real Data in Tests, Fixtures and Docs
 *The Rule*: Test, demo, fixture and example data is always invented. Never copy items, notes, names or schedules from a real user's database, Joplin notes, chats or screenshots, and never quote a user's messages in code, comments, docs or commit messages; describe the behaviour or bug instead.
@@ -188,6 +196,7 @@ Thirties/
 ├── AGENTS.md                          # This file: core operational compass (wins over every other doc)
 ├── README.md                          # What Thirties is and what "working" means for the user
 ├── docs/
+│   ├── THE_LINE.md                    # Binding boundary: the assistant decides, the tools obey
 │   ├── ROADMAP.md                     # The single ordered backlog
 │   ├── SLM_BRAIN.md                   # Research design for the on-device SLM brain and its evals
 │   └── archive/                       # Superseded plans; history only, never instructions
@@ -204,7 +213,7 @@ Thirties/
 │   ├── backlog.py                     # One loader for every task source (Joplin, media wishlists)
 │   ├── brains/                        # Model-specific layer: prompts & turn logic
 │   │   ├── frontier.py                # FrontierBrain: single rich prompt for Gemini
-│   │   └── slm/                       # SlmBrain: Gemma parses, Python plans (runtime, parse, brain, model download)
+│   │   └── slm/                       # SlmBrain: Design C lenses pipeline (pipeline.py, lenses.py, compact.py, chat_engine.py)
 │   ├── calendar_engine.py             # Calendars via EDS / GNOME Online Accounts; events -> spans
 │   ├── clock.py                       # Clock-time & duration parsing: the model says "4:30 PM", Python does the math
 │   ├── config.py                      # TOML configuration & dataclasses
@@ -216,6 +225,7 @@ Thirties/
 │   ├── legacy.py                      # Converts pre-span (block-kind) saved plans into spans
 │   ├── media_sources.py               # Goodreads / Letterboxd / Serializd wishlists (public, no login)
 │   ├── memory.py                      # Conversations (per day), user profile, memory notes, energy log
+│   ├── moments.py                     # Orchestrates background moments (morning, check-ins, wrap-up): hands each to the assistant
 │   ├── models.py                      # Solar canvas (ThirtyBlock), EventSpan, DayPlan, TaskItem
 │   ├── plan_tools.py                  # PlanTools: the shared clock-time tool API & invariants
 │   ├── runner.py                      # Host-side LiteRT runner (used from the Flatpak sandbox)
@@ -228,6 +238,8 @@ Thirties/
     ├── test_*.py                      # Standard unit test suite
     ├── fixtures.py                    # Shared test fixtures (a scheduler on a temp DB for a fixed day)
     ├── frontier_eval.py               # Live-model "real day" scenarios, checked deterministically on the schedule
+    ├── study.py                       # Studies: one question per run, people with a running inner state, frictions and a one-page report
+    ├── studies/                       # Study files: the question, the change tested, the days and the budget
     ├── sim_eval.py                    # Gemini role-plays the user (hidden goals) vs either brain, then judges
     ├── interactive_eval.py            # Turn-by-turn stepping with state deltas; an agent or human is the judge
     └── legacy_slm/                    # Pre-span SLM harnesses: source material only, they do not run
@@ -236,8 +248,10 @@ Thirties/
 ### 6.2. Common Execution Commands
 Use `.venv/bin/python` instead of `python3` if you have a project virtualenv.
 ```bash
-# 1. Run full unit test suite (Fast, sandboxed, mock-backed)
-python3 -m unittest discover tests
+# 1. Run full unit test suite (mock-backed), GTK tests included, in a private headless session: never on the
+#    user's own desktop (a GTK program sharing /run/user/<uid> can unmount their document portal). A plain
+#    `python3 -m unittest discover tests` skips the GTK tests.
+python3 tests/headless.py
 
 # 2. Run Headless Mobile Bridge (Temporary Telegram daemon)
 python3 -m thirties_core.telegram_bridge
@@ -259,16 +273,15 @@ Evaluation output is written to `docs/eval_reports/`, which is gitignored. Commi
 ---
 
 ### 6.3. Versions, Branches and Releases
-- **One branch per version** (`feature/0.1`, `feature/0.2`, …), holding a bundle of features. Fixes are commits on it. Merging it into `main` (by PR, which the user merges) *is* the release. `main` holds released code only.
-- **One version in flight at a time.** Everything goes on the current version's branch until it's merged. The next version's branch starts from `main` after that merge. Never label work as belonging to a version whose branch doesn't exist yet.
-- **The version number is bumped at the start of a version's branch** (`meson.build` and a `<release>` entry in `data/tech.redfoxlabs.Thirties.metainfo.xml.in`, which serves as the release notes). Builds say what they are: version plus commit (About, logs, and each stored message).
-- **The branch is pushed as work lands**, with a draft PR to `main`, so "what's in 0.x" is always that PR's commit list. Commit freely; push when the user has seen the work (or says so).
-- **Releasing:** the user says the version is good after real use; the PR is marked ready and the user merges it. Then the merge commit on `main` is tagged `vX.Y.Z` and the tag pushed; CI publishes the GitHub pre-release with the Flatpak bundle.
+- **`develop` is the integration branch; `main` holds released code only.** Work is built in parallel on short-lived local branches, one per area, and the lead merges them into `develop` as each is ready and tested. Agents merge into `develop` freely. `develop` is what the user runs day to day, so it always holds the newest safe work. Nothing the user described is held back as "a later version" by default; a feature waits only if it isn't built yet.
+- **Every push is checked first**, because the repository is public. Area branches stay local; `develop` is pushed once its check passes.
+- **The version number is bumped on `develop` when a release is being readied** (`meson.build` and a `<release>` entry in `data/tech.redfoxlabs.Thirties.metainfo.xml.in`, which serves as the release notes). Builds say what they are: version plus commit (About, logs, and each stored message).
+- **Releasing:** when `develop` meets the bar below, the agent opens a PR from `develop` to `main` and the user merges it; that merge is the release. Timing and version numbers are the agents' call, not the user's. Then the merge commit on `main` is tagged `vX.Y.Z` and the tag pushed; CI publishes the GitHub pre-release with the Flatpak bundle.
 - **A release is a ratchet, not "done":** safe, better than the last release, no worse anywhere. Every friction the user reports gets a tag, proposed by the agent and overruled by the user if they disagree:
   - **Blocker:** it harms the user's data (wrong Joplin writes, lost items, wrong stored times), it's worse than the last release, or it breaks the version's headline feature. Fixed before release.
   - **Polish:** in scope and small (hours). Fixed on the branch if cheap, else the next version.
   - **Next:** new capability, a design question, or out of scope. Goes into ROADMAP.md for a later version.
-- **A version merges when:** there are no open blockers; the user has used it for 3 real days with no new blocker (polish and next items don't reset the clock); and the paired day sim is no worse than the last release (requests met, user rating, zero internal text, unit tests green). Time box: about a week, after which what's there ships if those hold. A blocker found after a release gets a patch release (`0.x.1`) off `main`, carried into the current branch.
+- **A release is ready when:** there are no open blockers, the release check (invented days, base vs candidate, the bar in code) passes against the last release (requests met, user rating, zero internal text), and the test suite is green; there is no waiting period. Time box: about a week, after which what's there ships if those hold. A blocker found after a release is fixed on `develop` and released as a patch (`0.x.1`).
 - **The agent runs this process:** it tags frictions, tracks the 3-day clock, says when a version meets the bar, proposes the release, and tells the user what's theirs to do next.
 - **ROADMAP.md** names what each version contains; finished items are checked off there.
 - **Eval copies** (worktrees, `eval/*` branches) are local only and never pushed.

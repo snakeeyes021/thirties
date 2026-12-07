@@ -2,11 +2,13 @@
 
 > The single, ordered backlog for the whole project. `AGENTS.md` defines the mission and the invariants; this file defines the order of work. If the two ever disagree, `AGENTS.md` wins and this file gets fixed.
 >
-> Last revised: 2026-10-30. Releases: 0.0.1 (2026-10-18), 0.1.0 (2026-10-30). In progress: 0.2 on `feature/0.2`.
+> Last revised: 2026-11-12. Releases: 0.0.1 (2026-10-18), 0.1.0 (2026-10-30), 0.2.0 (2026-11-08), 0.2.1 (2026-11-11). Ready: 0.3.0 on `feature/0.3` (its release notes are in the metainfo).
 
 ---
 
 ## Where We Are
+
+**Gemini first (2026-11-15).** The app is being built to work the way the user wants on the Gemini brain now; the on-device brain (Gemma) catches up afterwards and holds nothing up. Gemma studies and GPU runs are paused. Work is done in parallel across areas. See AGENTS.md §4.
 
 Both brains run on one shared core, and both are measured with simulated users: Gemini, through `agy`, role-plays the user with hidden goals across 13 multi-turn scenarios, then judges the outcome. Raw reports are in `docs/eval_reports/sim/` (gitignored).
 
@@ -86,19 +88,12 @@ The first real day of use (before 2026-10-14) was about 75% usable, on the old c
   - your RSVP decides invites
   - other people's calendars need a decision
 
-### SLM brain (see `docs/SLM_BRAIN.md`)
-- **Gemma parses; Python does the rest.** One parse per message, in a long-lived session that reuses the KV cache: about 12 s for the first message and about 3.5 s after that in the benchmark. The context window is 8k tokens, with a safe budget and a fresh session if a call fails.
-- **Python handles:**
-  - references ("it", "the first X", "the 9 PM one")
-  - loose times ("7", "later this morning", "after work")
-  - relative placement and sliding, swaps, moves to other days
-  - conflict options
-  - a scored backlog with Gemma picking the best few
-  - dialog acts (yes/no/option N)
-  - repairing misfiled fields, retrying actions that depend on later ones
-  - guards against invented changes or unasked sleep/work changes
-  - plain-word errors
-- **A verified voice:** Gemma rewrites short replies; Python keeps every time and title.
+### SLM brain — Design C lenses pipeline (see `docs/SLM_BRAIN.md`)
+**Done 12-04 (Steps 6–8):** Design C replaces the parked parser pipeline with a prompt-only lenses pipeline: READ → LENSES → DECIDE → EMIT → SAY. No regex shortcuts, no Python pre-scoring, no Python-decided placements; every outcome comes from a verb the model chose. Design A (the scaffolded pipeline) is accessible only from the bench at tag `pre-assistant-decides`. The app ships Design C once it passes the bench gate (C ≥ A on mechanical pass, correction-repeat and graded picks, p95 ≤ 8 s on the dGPU). Until then Thirties runs on the Frontier Brain.
+
+- **Step 6 (done):** morning and background as assistant moments. `moments.py` hands each background moment (morning build, stretch, wrap-up, dropbox) to the assistant; `[quiet]` suppresses the turn without editing the reply. The morning is precomputed 45 min before wake; offline mornings place only routines and anchors as data.
+- **Step 7 (done):** on-device lenses brain (`brains/slm/pipeline.py`, `lenses.py`, `compact.py`, `chat_engine.py`). Five-stage pipeline; each stage is a prompt, not a Python rule.
+- **Step 8 (done):** dead-module deletion, old tool layer cleanup, docs and test hygiene. Nine classic enforcement modules removed; `frontier.py` no longer re-exports `TOOL_SPECS`; `reply_checks` reads `VERB_SPECS`.
 
 ### Clients
 - **Desktop app:**
@@ -396,7 +391,26 @@ The scope is everything from the 0.1 soak and the Oct 14–30 transcripts, plus 
 
 **0.2 soak** (AGENTS.md §6.3): started Fri Oct 30 (build `c52394e`); with no new blocker, the review is Mon Nov 2 evening, then the Profile audit (0.3).
 
-## 0.3 (not started; the next version after 0.2)
+## 0.3 (0.3.0 cut 2026-11-12, on `feature/0.3`; what's below is still open)
+**Small things from a second look at 0.3.0** (none harms data; each is rare; for 0.3.x):
+- Making a new note while moving several items checks the source note before the new note is made, not again just before the source note is written.
+- Clearing ticked lines from Today matches them by wording, so a same-worded line ticked later the same day can be cleared with it; store how many of each were ticked.
+- A write whose reply is lost, read back as changed by the user in the meantime, can apply an added or ticked line twice; remember what was sent in that case too.
+- Ticking a duplicated item by its open-copy number shifts when the user ticks an earlier copy; tie it to the item id instead.
+- A private item is shortened to its title one way only, so a rename or split from the cloud brain may drop its hidden detail; give it a restorable placeholder, or refuse those on private items.
+- A labelled secret's value stops at the first space or comma ("password: correct horse battery staple"); take the rest of the line.
+- The private-note list is empty until the lists are first read in a process; a cloud call before that has only the pattern filters.
+- Pushing items back past bedtime leaves the one that can't move where it was, possibly overlapping one moved into its place; say so, or find it a gap.
+- Meal windows are built on the day's start date, not the plan's date (matters only if a day can start before midnight).
+- "Put on Today today" and the undo of a drop compare calendar dates, not the diurnal day, after midnight.
+- Leftover-pool lookups fall back to a substring match; require a unique match or ask.
+- A tick 15 or more minutes past a half hour can store a finish time later than now; never end after now.
+- Asked for the on-device brain while it's switched off, the chat answers "Unknown brain"; name the switch instead.
+
+**Switched off in 0.3.0** (each stays off until its study passes):
+- `[assistant] turn_bookkeeping`: off. The one-prompt turn's bookkeeping (failures tracked per item, retries checked like any other round, history keeping only the final reply, a reply glued onto a call read as both). Off is the turn loop as it was before, pinned by `tests/turn_baseline.json`. The shared rollback (a refused or broken change leaves the plan as it was) is not behind the switch.
+- `[assistant] offer_pipeline` (or `THIRTIES_OFFER_PIPELINE=1`): off. Gemini on the scaffolded pipeline (parked, see the SLM brain section above).
+
 - **Rethink the Profile:** it overlaps with other stores. Its "preferences" section can hold near-copies of memory notes, and it also overlaps with lasting item facts, routines and anchors, Your week, calendar choices and list roles, which now hold the same kinds of things in structured, enforced form. Decide what the Profile is still for (probably the free-text "who you are": goals, life context, what matters), what moves into the structured stores, whether memory notes and the Profile merge, and how the assistant uses whatever remains. Audit the overlap first: list every place a fact about the user can live.
 - **Sleep and wake from a tracker:** read when the user fell asleep and woke from Google Health / Fitbit (or Health Connect on the phone) instead of asking every day, which quickly becomes tedious. The Sleep span and the routine's "on waking" placement then follow the real times.
 - **Scratchpad notes:** a project note used for brainstorming is not a to-do list. When an idea moves to the project's real backlog (often a file in its repo), it's deleted from the note or moved to an archived copy, so the note never holds a stale second backlog and the original idea can still be found. Thirties should support that: offer to move ripe ideas to the right backlog rather than scheduling them straight off the note, clear what's moved, and not treat a scratchpad note as a to-do list. An inbox note is a fast-capture list to sort. Test this with an invented unsorted inbox and its hand-sorted version as the answer key.
@@ -493,6 +507,8 @@ Reported 10-31 (Sat, day 1). The causes were checked against the stored data and
 ## Soon, not today
 - **Benchmark local models on other devices:** a desktop with an 8 GB GPU and a phone (needs the mobile app). The probe is `tests/model_spike.py` (0.2 stream H). Models that don't fit in VRAM or RAM are still candidates: some users will take spilling to RAM or disk, and the wait, in exchange for a smarter model.
 - **People to keep in touch with:** a list of friends and family with when each was last seen in person, texted, called, or spent quality time with (the categories can overlap). It can be one more list, and the assistant suggests "you haven't talked to so-and-so in a while; maybe send them a text".
+- **Where the reading list comes from:** Goodreads stopped sharing lists publicly, so 0.3.1 reads the library export the user saves by hand, and reminds them to export again when they finish a book. Think about this some more later: something that stays current by itself, such as Open Library's public reading lists (a Goodreads export can be imported there once), or whatever service shares lists openly by then.
+- Proposed: telling the assistant what you're doing now (an open-ended activity) never reshuffles the plan: it holds the plan, with no missed marks and no nudges for what it overlaps, until you say you're done or ask what's next. Ongoing work counts as worked on, not completed.
 
 ## Maybe (on probation)
 Ideas that may not be wanted. Don't build without asking.

@@ -174,6 +174,69 @@ def record_day_times(plan: DayPlan, now: datetime, *, woke: Any = None, slept: A
 
 
 # ----------------------------------------------------------------------------
+# Replanning from it: work started or ended, and the rest of the day follows
+# ----------------------------------------------------------------------------
+
+# Whether work that started late (or early), with nothing said about its end, runs its planned length: True expects a
+# 9:00 – 5:00 day that started at 9:40 to end at 5:40 and plans the evening from then. Off: Work and Sleep change only
+# when the user talks about them (PlanTools._envelope_ok), so the planned end stays until they say when work ended.
+WORK_KEEPS_ITS_LENGTH = False
+
+
+def replan_after_work(tools, work: EventSpan, was: Tuple[datetime, datetime], started: bool, ended: bool,
+                      replan: bool = True) -> str:
+    """After the user says when work started or ended: Work's expected end follows a late start, and the rest of the
+    day is planned from it. What now falls inside Work, or right as it ends, moves along (placement.make_way: half
+    an hour clear after work, fixed things and meals stay); an earlier end leaves the time free and says how much.
+    With ``replan`` off (the default of the tool and the plain "Finished work" button) nothing is moved or
+    stretched: the times are recorded, and the reply only says what is free. Returns the sentences for the reply
+    ('' if nothing else changed)."""
+    from thirties_core.breathing import AFTER_WORK
+    from thirties_core.placement import apply_flow, flexible, make_way
+    plan = tools.day_plan
+    if replan and started and not ended and WORK_KEEPS_ITS_LENGTH and work.actual_end is None:
+        length = (work.planned_end or was[1]) - (work.planned_start or was[0])
+        new_end = work.start_dt + length
+        if new_end != work.end_dt:
+            work.end_dt = new_end
+            tools._persist(work)
+    out: List[str] = []
+    if work.end_dt > was[1] and replan:
+        chain = sorted((s for s in plan.active_spans() if flexible(tools, plan, s) and s.start_dt >= was[1]
+                        and s.time_source not in ("running", "auto_done")), key=lambda s: s.start_dt)
+        flow = make_way(tools, plan, chain, {}, wall=work, wall_was=was, clear_after=AFTER_WORK)
+        moved = apply_flow(tools, plan, flow)
+        if started and not ended:
+            out.append(f"Work should run until about {format_clock(work.end_dt)}.")
+        if moved:
+            out.append("Moved along after work: " + "; ".join(f"{s.title} to {format_clock(s.start_dt)}" for s in moved)
+                       + ".")
+        from thirties_core.placement import flow_lines
+        out += flow_lines(flow, moved)
+    elif work.end_dt < was[1]:
+        free = _free_after(tools, plan, work.end_dt)
+        if started and not ended:
+            out.append(f"Work should be done about {format_clock(work.end_dt)}.")
+        if free:
+            out.append(free)
+    if ended and tools.is_current(plan) and work.end_dt <= tools._now() + timedelta(minutes=30):
+        from thirties_core.after_work import offer  # the thirties left, and a few things that fit
+        offered = offer(tools, work.end_dt)
+        if offered:
+            out.append(offered)
+    return " ".join(out)
+
+
+def _free_after(tools, plan: DayPlan, t: datetime) -> str:
+    """What's free now that work ends earlier: the open stretch from then, and the daylight and dark thirties left."""
+    windows = [(a, b) for a, b in tools.open_windows(after=t) if a <= t + timedelta(hours=1)]
+    if not windows:
+        return ""
+    a, b = windows[0]
+    return f"Free from {format_clock(a)}: {tools.describe_window(a, b)}."
+
+
+# ----------------------------------------------------------------------------
 # Asking
 # ----------------------------------------------------------------------------
 
@@ -193,27 +256,15 @@ def due_question(plan: DayPlan, now: datetime, asked: Dict[str, str],
     wake = (sleep.planned_end or sleep.end_dt) if sleep else plan.day_start
     work_start = (work.planned_start or work.start_dt) if work else None
 
-    key = f"morning:{day}"
-    ask_at = wake + MORNING_ASK_AFTER_WAKE
-    if work_start and work_start - wake <= WORK_START_NEAR_WAKE:
-        ask_at = max(ask_at, work_start + MORNING_ASK_AFTER_WORK_START)
-    need_wake = False  # not asked (10-31: asking for the wake time was unwanted); told, or from
-    # a tracker (0.3), it's used
-    need_start = work is not None and work_start is not None and not _known(work, end=False) \
-        and work_start <= ask_at
-    if key not in asked and (need_wake or need_start) and ask_at <= now < ask_at + ASK_WINDOW:
-        if need_wake and need_start:
-            text = "☀️ For the record: when did you wake up, and when did you start work?"
-        elif need_wake:
-            text = "☀️ For the record: when did you wake up?"
-        else:
-            text = "💼 For the record: when did you start work?"
-        return key, text
-
+    # Work's start and end are asked together, once, at work's end: never a start question of its own in the
+    # morning (ask about status once, batched). Waking isn't asked at all (10-31): told, or from a tracker.
     key = f"work_end:{day}"
     if work is not None and key not in asked and not _known(work, end=True):
         end = work.planned_end or work.end_dt
         if end <= now < end + ASK_WINDOW and work.start_dt < now:
+            if work_start is not None and not _known(work, end=False):
+                return key, (f"💼 Done with work? If so, when did you start and finish? (It was planned "
+                             f"{format_clock(work_start)} – {format_clock(end)}.)")
             return key, f"💼 Done with work? If so, when did you finish? (It was planned until {format_clock(end)}.)"
     return None
 

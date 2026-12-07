@@ -62,11 +62,11 @@ class TestRetries(TurnsCase):
         self.assertEqual([m["content"] for m in manager.unanswered()], ["fish are fed"])
         self.assertEqual([m["role"] for m in manager.history()], ["user", "assistant"])  # the user sees both
         self.assertIsNone(manager.answer_unanswered(at("09:01")))  # waits two minutes first
-        self.engine.responses = [reply("Logged: fish fed.")]
+        self.engine.responses = [reply("Got it, fish are fed.")]
         later = self.manager()  # e.g. the background service's manager
-        self.assertEqual(later.answer_unanswered(at("09:03")), "Logged: fish fed.")
+        self.assertEqual(later.answer_unanswered(at("09:03")), "Got it, fish are fed.")
         self.assertEqual([m["content"] for m in later.history()],
-                         ["fish are fed", out, "Logged: fish fed."])
+                         ["fish are fed", out, "Got it, fish are fed."])
         self.assertEqual(later.unanswered(), [])
         model_saw = self.engine.call_history[-1]
         self.assertNotIn(out, [m.get("content") for m in model_saw])  # the status note isn't the model's
@@ -88,7 +88,7 @@ class TestRetries(TurnsCase):
         self.assertIn("fish are fed", [m.get("content") for m in self.engine.call_history[-1]])
 
     def test_a_turn_lost_after_a_change_says_what_went_through(self):
-        self.engine.responses = [reply('CALL add_event {"title": "Walk", "start": "5:00 PM", "duration": "30 min"}'),
+        self.engine.responses = [reply('CALL place {"title": "Walk", "start": "17:00", "minutes": 30, "overlap": "leave"}'),
                                  TIMEOUT, TIMEOUT, TIMEOUT]
         manager = self.manager()
         out = manager.send_user_message("add a walk at 5")
@@ -102,8 +102,8 @@ class TestBursts(TurnsCase):
     def test_messages_waiting_are_answered_in_one_turn(self):
         manager = self.manager()
         manager.enqueue("dinner at 7")
-        self.engine.responses = [reply("Added dinner and a walk.")]
-        self.assertEqual(manager.send_user_message("and a walk after"), "Added dinner and a walk.")
+        self.engine.responses = [reply("Sounds good, dinner and a walk.")]
+        self.assertEqual(manager.send_user_message("and a walk after"), "Sounds good, dinner and a walk.")
         self.assertEqual(len(self.engine.call_history), 1)
         users = [m["content"] for m in self.engine.call_history[0] if m["role"] == "user"
                  and not m["content"].startswith("[System check")]

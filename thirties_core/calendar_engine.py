@@ -44,6 +44,7 @@ class CalendarEvent:
     response_status: str = "accepted"  # accepted, tentative, declined, needsAction
     is_ambiguous: bool = False
     series_id: str = ""  # the recurring series it belongs to (the iCalendar UID); empty: series_of(id)
+    invited: bool = False  # the user is on its guest list (their own RSVP is response_status)
 
     @property
     def series(self) -> str:
@@ -57,7 +58,9 @@ class CalendarEvent:
 # Per-calendar choices (Preferences, keyed by the calendar's display name, lowercased: EDS uids differ between
 # computers, names don't). Unset: "mine" for the user's own calendars, ask about each event (once per series)
 # for anyone else's.
-CALENDAR_MODES = ("mine", "show", "ignore", "holidays")  # holidays: shown only, and one on a work day means no work
+CALENDAR_MODES = ("mine", "shared", "ask", "show", "ignore", "holidays")  # holidays: shown only, and one on a work
+                                                               # day means no work; ask: ask about each event
+                                                               # (the user's choice); shared: the household's
                                                         # (10-30: a public holiday almost always means
                                                         # no work that day)
 
@@ -65,6 +68,11 @@ CALENDAR_MODES = ("mine", "show", "ignore", "holidays")  # holidays: shown only,
 # the events visible on the Agenda as someone else's, taking no time (the per-calendar "show only"). Dropped is
 # the default because the friction was these events coming back at all (O1).
 NOT_MINE_SERIES_BECOMES = "ignore"
+
+# What someone else's event is when nobody has said (their events go on the user's day only when the user says
+# so): left out of the user's day, shown as theirs (Not yours today). It's asked about only when the user is
+# invited to it themselves (their own RSVP is open), or the calendar is set to "ask".
+OTHERS_UNSET_BECOMES = "show"
 
 
 def series_of(event_id: str) -> str:
@@ -81,7 +89,8 @@ def series_key(event: "CalendarEvent | str") -> str:
 
 
 def calendar_mode(event: CalendarEvent, modes: Optional[Dict[str, str]]) -> str:
-    """The user's choice for the event's calendar: "mine", "show", "ignore", or "" when unset."""
+    """The user's choice for the event's calendar: "mine", "ask", "show", "ignore", "holidays", or "" when
+    unset."""
     if not modes:
         return ""
     for name in (event.calendar_name, event.calendar_id):
@@ -89,6 +98,17 @@ def calendar_mode(event: CalendarEvent, modes: Optional[Dict[str, str]]) -> str:
         if mode in CALENDAR_MODES:
             return mode
     return ""
+
+
+def unread_text(unread: List[str]) -> str:
+    """The plain notice for calendars that couldn't be read ("" names all of them): their time may not be free."""
+    if not unread:
+        return ""
+    if "" in unread:
+        return "Couldn't read your calendars, so events may be missing."
+    if len(unread) == 1:
+        return f"Couldn't read the calendar {unread[0]}, so its events may be missing."
+    return f"Couldn't read the calendars {', '.join(unread[:-1])} and {unread[-1]}, so their events may be missing."
 
 
 def holidays_on(events: List[CalendarEvent], day: date, modes: Optional[Dict[str, str]]) -> List[str]:
@@ -112,26 +132,43 @@ def events_to_spans(
     is "show") become show-only spans: on the Agenda, taking no time, never
     asked about. An occurrence's own decision wins over its series'.
     """
+    from thirties_core import others_events
     decisions = decisions or {}
     spans: List[EventSpan] = []
     pending: List[CalendarEvent] = []
+    events, also_on = others_events.merge_copies(events)  # one item per real event (a family dinner on 3 calendars)
 
     for event in events:
         mode = calendar_mode(event, modes)
         decision = decisions.get(event.id) or decisions.get(series_key(event))
+        if decision == "moved":  # moved to another day on the user's plan (calendar_move.py): off this day
+            decision = "decline"
         if decision == "not_mine":
             decision = None if NOT_MINE_SERIES_BECOMES == "show" else "decline"
             mode = "show" if NOT_MINE_SERIES_BECOMES == "show" else mode
+        unset = mode == ""
+        # whose it is (others_events.py): a shared event becomes the user's; someone else's, unasked, is left out
+        mode, whose, shared = others_events.ownership(event, mode, decision, also_on.get(event.id, []), decisions)
+        if mode == "shared":
+            mode = "mine"
         if mode == "ignore" or event.response_status == "declined" or decision == "decline":
             continue
-        shown_only = mode in ("show", "holidays") and decision != "attend"
+        # someone else's own event (on their calendar, with no RSVP asked of the user) that the user hasn't
+        # answered about: asked about once, and meanwhile shown as theirs, never as one of the user's items
+        # (11-08: other people's events on the user's schedule)
+        theirs = (mode == "" and not event.is_primary and decision is None
+                  and event.response_status not in ("tentative", "needsAction"))
+        shown_only = (mode in ("show", "holidays") and decision != "attend") or theirs
         if mode == "mine":  # the user said the calendar is theirs: only a real RSVP question makes it an invite
             is_invite = event.response_status in ("tentative", "needsAction")
         else:
             is_invite = event.is_ambiguous or event.response_status in ("tentative", "needsAction")
         tentative = is_invite and decision != "attend" and not shown_only
-        if tentative:
+        if tentative or theirs:
             pending.append(event)
+        ask = ""
+        if shown_only and unset and others_events.should_ask(event, decisions, ""):
+            ask = f"{event.calendar_name or event.calendar_id}|{event.series}"  # whose, and which series
         spans.append(EventSpan(
             id=f"cal:{event.id}",
             title=event.summary,
@@ -143,6 +180,9 @@ def events_to_spans(
             is_firm=not tentative and not shown_only,
             tentative=tentative,
             shown_only=shown_only,
+            whose=whose,
+            shared=shared and not shown_only and not tentative,
+            ask=ask,
         ))
 
     return spans, pending
@@ -187,6 +227,9 @@ class EDSCalendarEngine:
         self.cal_config: CalendarConfig = self.config.calendar
         self._available = False
         self._clients: Dict[str, Any] = {}
+        # the calendars the last fetch couldn't read, as (uid, name); ("", "") when none could be read at all
+        self.unread: List[Tuple[str, str]] = []
+        self.read: List[str] = []  # the calendars (uids) the last fetch read, even those with nothing that day
         self._init_eds()
 
     def _init_eds(self) -> None:
@@ -299,13 +342,25 @@ class EDSCalendarEngine:
         return None
 
     @staticmethod
+    def _occupies(icomp) -> bool:
+        """False for an event that takes no time: cancelled, or marked free (transparent)."""
+        from gi.repository import ICalGLib
+        if icomp.get_status() == ICalGLib.PropertyStatus.CANCELLED:
+            return False
+        prop = icomp.get_first_property(ICalGLib.PropertyKind.TRANSP_PROPERTY)
+        return prop is None or prop.get_transp() not in (ICalGLib.PropertyTransp.TRANSPARENT,
+                                                         ICalGLib.PropertyTransp.TRANSPARENTNOCONFLICT)
+
+    @staticmethod
     def _to_datetime(itime, tz: ZoneInfo) -> datetime:
         zone = itime.get_timezone()
         epoch = itime.as_timet_with_zone(zone) if zone is not None else itime.as_timet()
         return datetime.fromtimestamp(epoch, timezone.utc).astimezone(tz)
 
     def fetch_events_for_day(self, target_date: date, tz: ZoneInfo) -> List[CalendarEvent]:
-        """Occurrences overlapping the calendar date target_date (recurrences expanded)."""
+        """Occurrences overlapping the calendar date target_date (recurrences expanded). A calendar that can't be
+        read is named in ``unread`` (never silently an empty day)."""
+        self.unread, self.read = [], []
         if not self._available:
             return []
         start = datetime.combine(target_date, time.min, tzinfo=tz)
@@ -321,10 +376,13 @@ class EDSCalendarEngine:
                     continue
                 try:
                     events.extend(self._source_events(source, mine, emails, start, end, tz))
+                    self.read.append(source.get_uid())
                 except Exception as inner_e:
-                    logger.debug("Could not read calendar %s: %s", source.get_display_name(), inner_e)
+                    logger.warning("Couldn't read the calendar %s: %s", source.get_display_name(), inner_e)
+                    self.unread.append((source.get_uid(), source.get_display_name()))
         except Exception as e:
-            logger.warning("Error fetching events from EDS: %s", e)
+            logger.warning("Couldn't read the calendars from EDS: %s", e)
+            self.unread = [("", "")]
         return events
 
     def _source_events(self, source, mine: bool, emails: set, start: datetime, end: datetime,
@@ -335,6 +393,8 @@ class EDSCalendarEngine:
         def on_instance(icomp, instance_start, instance_end, *_args) -> bool:
             if instance_start.is_date():
                 return True  # all-day: a note about the day, not time it occupies
+            if not self._occupies(icomp):
+                return True  # cancelled, or marked free: no time taken
             summary = icomp.get_summary() or "Untitled event"
             begin = self._to_datetime(instance_start, tz)
             finish = self._to_datetime(instance_end, tz) if instance_end else begin + timedelta(minutes=30)
@@ -354,6 +414,7 @@ class EDSCalendarEngine:
                 response_status=status,
                 is_ambiguous=ambiguous,
                 series_id=icomp.get_uid() or "",
+                invited=partstat is not None,
             ))
             return True
 

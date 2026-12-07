@@ -58,7 +58,11 @@ HORIZONS = {
 }
 LEVELS = ("day", "week", "month", "year")  # the plannable horizons, finest first
 _RANK = {h: i for i, h in enumerate(LEVELS + ("someday",))}
-PARENT = {"day": "week", "week": "month", "month": "year"}
+PARENT = {"day": "week", "week": "month", "month": "year", "year": "years"}
+# Above the year: a span of years ("2027 to 2029", "the next 3 years"), for efforts that outlast one. It's a plan
+# level only (an item's horizon is at most a year); its rows keep the span's last day in the slot.
+YEARS = "years"
+_NUMBER_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
 
 # Urgency is the older, coarser axis; each maps onto a horizon and back, so callers that read urgency keep working.
 # "whenever" is "no particular hurry": the year, not the month (most items on a list are "whenever"; a month plan
@@ -79,6 +83,7 @@ PICKS = {"day": 3, "week": 5, "month": 6, "year": 8}
 # still offered this many days in. One session a morning, the biggest first.
 SESSION_GRACE_DAYS = {"week": 2, "month": 4, "year": 10}
 PROPOSAL_FRESH_HOURS = 4  # like the day's rollover: a morning offer left unanswered doesn't catch a "yes" at night
+DRAWN_SAME_RUN = timedelta(minutes=10)  # a stored proposal this close to its session's start was that session's
 
 _WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 _MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
@@ -195,6 +200,18 @@ def parse_period(text: Any, today: date, week_start: int = 0) -> Period:
         if not m.group(2) and p.end < today:
             p = period_of("quarter", date(year + 1, 3 * q - 2, 1), week_start)
         return p
+    m = re.fullmatch(r"(\d{4}) ?(?:-|–|to|through|thru|until) ?(\d{4})", raw)
+    if m and int(m.group(2)) > int(m.group(1)):
+        return years_period(int(m.group(1)), int(m.group(2)))
+    m = re.fullmatch(r"(?:the )?next (\d+|[a-z]+) years", raw)
+    if m:
+        n = int(m.group(1)) if m.group(1).isdigit() else _NUMBER_WORDS.get(m.group(1), 0)
+        if n >= 2:
+            return years_period(today.year, today.year + n - 1)
+    m = re.fullmatch(r"(?:by|until|through|before) (\d{4})", raw)
+    if m and int(m.group(1)) > today.year:
+        last = int(m.group(1)) - (1 if raw.startswith("before") else 0)
+        return years_period(today.year, last) if last > today.year else period_of("year", today, week_start)
     m = re.fullmatch(r"(\d{4})", raw)
     if m:
         return period_of("year", date(int(m.group(1)), 1, 1), week_start)
@@ -212,6 +229,11 @@ def parse_period(text: Any, today: date, week_start: int = 0) -> Period:
     except ClockError:
         raise ValueError(f"Could not read the period '{text}'. Say e.g. 'this week', 'Thursday', 'next week', "
                          "'November', 'Q1' or 'next year'.") from None
+
+
+def _upper_first(text: str) -> str:
+    """'this month (October)' → 'This month (October)': only the first letter changes."""
+    return text[:1].upper() + text[1:]
 
 
 def period_label(p: Period, today: date, week_start: int = 0) -> str:
@@ -240,7 +262,26 @@ def period_label(p: Period, today: date, week_start: int = 0) -> str:
         return f"Q{(p.start.month - 1) // 3 + 1} {p.start.year}"
     if p.level == "year":
         return "this year" if p.start.year == today.year else str(p.start.year)
+    if p.level == YEARS:
+        return f"{p.start.year}–{p.end.year}"
     return p.key
+
+
+# A candidate's reason when it comes from a longer plan: "from the plan for this month (November)", with what's
+# left of its budget or when that plan ends
+_FROM_PLAN_RE = re.compile(r"^from the plan for (?P<plan>.+?)(?:, which ends (?P<ends>\w+)|, "
+                           r"(?P<left>\d+ of \d+ sessions? still to place))?$")
+
+
+def from_plan_heading(plan: str) -> str:
+    """The heading over what a longer plan contributed: "From this month's plan:", "From next week's plan:",
+    "From the November plan:", "From the plan for the week of Nov 9:"."""
+    name = re.sub(r"\s*\([^)]*\)$", "", plan.strip())
+    if name.startswith(("this ", "next ")):
+        return f"From {name}'s plan:"
+    if name.startswith("the "):
+        return f"From the plan for {name}:"
+    return f"From the {name} plan:"
 
 
 def due_horizon(due: date, today: date, week_start: int = 0) -> str:
@@ -376,11 +417,40 @@ class HorizonCatalog:
             return URGENCY_HORIZON[urgency]
         return ROLE_HORIZON.get(t.list_role, "year")
 
+    def guessed(self, t: TaskItem, items: Optional[Dict[str, Dict[str, str]]] = None,
+                notes: Optional[Dict[str, Dict[str, str]]] = None,
+                urgencies: Optional[Dict[str, Dict[str, str]]] = None) -> bool:
+        """The horizon ``effective`` gives the item is only a guess (the list sorter's, for the item or its note).
+        Not a guess: the user's own horizon or urgency, a due date, a Someday heading, a heading's or the list's
+        role, or "as soon as possible" in the item's own words. A guess may order the week's options; it never makes
+        an item pressing or meant for today."""
+        items = self.items() if items is None else items
+        notes = self.notes() if notes is None else notes
+        urgencies = _urgencies(self.db) if urgencies is None else urgencies
+        mark, u = items.get(t.id), urgencies.get(t.id)
+        if mark and mark["source"] == "user":
+            return False
+        from thirties_core.carry import ASAP_RE
+        if _as_date(t.due or (u or {}).get("due")) or ASAP_RE.search(t.title or ""):
+            return False
+        if (u and u["source"] == "user") or t.someday:
+            return False
+        if mark:
+            return True
+        urgency = (u or {}).get("urgency") or t.urgency
+        if urgency in ("now", "soon", "someday"):
+            return u is not None  # the sorter's row; without one, it came from a heading in the note
+        note = notes.get(t.parent_note_id if t.is_checkbox_item else t.id or "")
+        if note:
+            return note["source"] != "user"
+        return u is not None and urgency in URGENCY_HORIZON
+
     def apply(self, tasks: List[TaskItem], today: date, week_start: int = 0) -> List[TaskItem]:
-        """Set each task's horizon (TaskItem.horizon), for every brain to read."""
+        """Set each task's horizon (TaskItem.horizon), and whether it's only a guess, for every brain to read."""
         items, notes, urgencies = self.items(), self.notes(), _urgencies(self.db)
         for t in tasks:
             t.horizon = self.effective(t, today, week_start, items, notes, urgencies)
+            t.guessed = self.guessed(t, items, notes, urgencies)
         return tasks
 
     # --- what still needs a guess ---
@@ -397,6 +467,7 @@ class HorizonCatalog:
         """Items the model should judge, by note: in planned roles, with no horizon yet, and nothing Python can
         default from (a due date, the user's urgency, a Someday heading, an urgency guess of now or someday)."""
         known, urgencies = self.items(), _urgencies(self.db)
+        from thirties_core.list_reading import offerable
         out: Dict[str, List[TaskItem]] = {}
         for t in tasks:
             note = t.parent_note_id if t.is_checkbox_item else t.id
@@ -404,7 +475,7 @@ class HorizonCatalog:
                 continue
             u = urgencies.get(t.id) or {}
             if t.id.startswith("media:") or t.someday or t.due or u.get("due") or u.get("source") == "user" \
-                    or u.get("urgency") in ("now", "someday"):
+                    or u.get("urgency") in ("now", "someday") or not offerable(t):
                 continue
             out.setdefault(note, []).append(t)
         return out
@@ -477,6 +548,16 @@ class HorizonPlans:
         self.db = db
         with db._get_connection() as conn:
             conn.executescript(_SCHEMA)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(horizon_plan)").fetchall()}
+            for col in ("sessions", "minutes"):  # an effort budget (budgets.py); 0 means none
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE horizon_plan ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+
+    def set_effort(self, row_id: str, sessions: int, minutes: int) -> None:
+        """How much the item gets in that period: ``sessions`` of ``minutes`` each (0 clears it)."""
+        with self.db._get_connection() as conn:
+            conn.execute("UPDATE horizon_plan SET sessions = ?, minutes = ?, updated_at = ? WHERE id = ?",
+                         (max(0, int(sessions)), max(0, int(minutes)), utc_now_iso(), row_id))
 
     def rows(self, level: Optional[str] = None, item_id: Optional[str] = None, active: bool = True
              ) -> List[Dict[str, str]]:
@@ -511,23 +592,32 @@ class HorizonPlans:
         return self.rows(active=False)
 
     def merge_record(self, record: Dict[str, Any]) -> bool:
-        cols = ["id", "item_id", "title", "note_id", "list_title", "level", "period", "slot", "state", "updated_at"]
+        cols = ["id", "item_id", "title", "note_id", "list_title", "level", "period", "slot", "state", "updated_at",
+                "sessions", "minutes"]
         with self.db._get_connection() as conn:
             row = conn.execute("SELECT updated_at FROM horizon_plan WHERE id = ?", (record["id"],)).fetchone()
             if row and row["updated_at"] >= record["updated_at"]:
                 return False
             conn.execute(f"INSERT OR REPLACE INTO horizon_plan ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                         [record.get(c, "") for c in cols])
+                         [record.get(c, 0 if c in ("sessions", "minutes") else "") for c in cols])
         return True
 
 
+def years_period(first: int, last: int) -> Period:
+    return Period(YEARS, date(first, 1, 1), date(last, 12, 31))
+
+
 def row_period(r: Dict[str, str], week_start: int = 0) -> Period:
+    if r["level"] == YEARS:
+        start = date.fromisoformat(r["period"])
+        last = date.fromisoformat(r["slot"]).year if r.get("slot") else start.year + 2
+        return years_period(start.year, last)
     return period_of(r["level"], date.fromisoformat(r["period"]), week_start)
 
 
 def slot_period(r: Dict[str, str], week_start: int = 0) -> Optional[Period]:
     """A week plan's day, or a year plan's quarter; None when the item is in the period as a whole."""
-    if not r.get("slot"):
+    if not r.get("slot") or r["level"] == YEARS:  # a span of years keeps its last day there, not a slot
         return None
     level = "day" if r["level"] == "week" else "quarter"
     return period_of(level, date.fromisoformat(r["slot"]), week_start)
@@ -548,11 +638,15 @@ class Candidate:
     deferred: int = 0       # times put off on a day (task history)
     carried: int = 0        # earlier periods at this level it was planned for and not done
     slot: str = ""          # for a week: the day it's pinned to (ISO date)
+    sessions: int = 0       # an effort budget's share for this period (budgets.py): sessions of ``minutes``
+    minutes: int = 0
     score: float = 0.0
     task: Optional[TaskItem] = field(default=None, repr=False, compare=False)
 
-    def facts(self) -> str:
-        bits = [self.why]
+    def facts(self, why: Optional[str] = None) -> str:
+        """The facts in brief; ``why`` in place of the reason (a list under its own heading says it once)."""
+        bits = [f"{self.sessions} session{'s' if self.sessions != 1 else ''} of {self.minutes} min"
+                if self.sessions else "", self.why if why is None else why]
         if self.due and "due" not in self.why:
             bits.append(f"due {_as_date(self.due).strftime('%a %b %-d')}" if _as_date(self.due) else "")
         if self.deferred:
@@ -561,16 +655,31 @@ class Candidate:
             bits.append(f"carried {self.carried}x")
         return "; ".join(b for b in bits if b)
 
-    def line(self) -> str:
-        """For a model: '- Call the ENT [Medical] (due Tue Nov 3; from the November plan) id=t_ent'."""
+    def line(self, name: str = "") -> str:
+        """For a model: '- Call the ENT [Medical] (due Tue Nov 3; from the November plan) id=t_ent'. ``name``: how
+        the user reads it, when not by its title (a nested item with its parents, item_path.py)."""
         where = f" [{self.list}]" if self.list else ""
-        return f"- {self.title}{where} ({self.facts()}) id={self.task_id}"
+        return f"- {name or self.title}{where} ({self.facts()}) id={self.task_id}"
 
     def to_dict(self) -> Dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if k != "task"}
 
 
-_SOURCE_SCORE = {"pinned": 100.0, "due": 80.0, "carried": 65.0, "from_plan": 55.0, "belongs": 40.0, "upper": 20.0}
+_SOURCE_SCORE = {"pinned": 100.0, "due": 80.0, "carried": 65.0, "from_plan": 55.0, "belongs": 40.0, "upper": 20.0,
+                 "guessed": 10.0, "someday": 5.0}
+# A month, year or span of years also offers a few someday items, last of all, so they fill room a plan has rather
+# than waiting for a once-a-year look. Which ones turns over each period (a stable shuffle by period), so each gets
+# its turn.
+SOMEDAY_PER_PERIOD = 2
+# How many open items a plan holds before it's full: below this, work is pulled forward into it (adjust). A quarter
+# is the year plan's slot for it.
+ROOM = {"month": 6, "quarter": 4, "year": 8, YEARS: 8}
+# Light reviews between the big ones at each period's start: the month and quarter weekly, the year and a span of
+# years monthly; and at once whenever something that matters changes (review).
+REVIEW_DAYS = {"month": 7, "quarter": 7, "year": 30, YEARS: 30}
+# What a plan is never filled with by itself: work from the level above stays there until it's pulled down a level,
+# and a span of years takes only what's due, left over or someday (everything "belongs" at so long a horizon).
+_NOT_PULLED = {"month": {"upper"}, "quarter": {"upper"}, "year": {"upper"}, YEARS: {"upper", "belongs", "from_plan"}}
 
 
 class HorizonPlanner:
@@ -609,8 +718,8 @@ class HorizonPlanner:
     def _horizon_maps(self):
         return self.catalog.items(), self.catalog.notes(), _urgencies(self.db)
 
-    def horizon_of(self, t: TaskItem, maps=None) -> str:
-        return self.catalog.effective(t, self.today(), self.week_start, *(maps or self._horizon_maps()))
+    def horizon_of(self, t: TaskItem, maps=None, today: Optional[date] = None) -> str:
+        return self.catalog.effective(t, today or self.today(), self.week_start, *(maps or self._horizon_maps()))
 
     def _done_since(self, since: date) -> set:
         return self.db.completed_since(since)
@@ -643,12 +752,15 @@ class HorizonPlanner:
             raise ToolError(f"There is no item '{ref}' on the user's lists.")
         return found
 
-    def pin(self, task: TaskItem, p: Period) -> Tuple[Period, str]:
+    def pin(self, task: TaskItem, p: Period, sessions: Optional[int] = None, minutes: Optional[int] = None
+            ) -> Tuple[Period, str]:
         """Drop an item into a period: a day goes into its week's plan on that day; a quarter into its year's plan;
         a week, month or year into its own plan. Its other placements that this one replaces (another period at
         the same level, or anything that doesn't overlap the new one) are taken out: one place per thing."""
         if p.level == "day":
             plan, slot = period_of("week", p.start, self.week_start), p.start.isoformat()
+        elif p.level == YEARS:
+            plan, slot = p, p.end.isoformat()
         elif p.level == "quarter":
             plan, slot = period_of("year", p.start, self.week_start), p.start.isoformat()
         else:
@@ -661,7 +773,70 @@ class HorizonPlanner:
                 self.plans.take_out(r["id"])
         note_id = task.parent_note_id if task.is_checkbox_item else task.id
         self.plans.put(task.id, task.title, note_id or "", task.parent_note_title or "", plan, slot)
+        if sessions is not None:  # an effort budget for the period (budgets.py)
+            self.plans.set_effort(f"{plan.key}|{task.id}", sessions, minutes or 0)
         return plan, slot
+
+    def months_of(self, t: TaskItem) -> set:
+        """The months an item is in season (seasons.py): what the user said, or its own text's mark; empty for
+        all year."""
+        from thirties_core.item_facts import LastingFacts, item_name
+        from thirties_core.seasons import from_text, marked
+        if not hasattr(self, "_months"):
+            self._months: Dict[str, set] = {}
+            # every stored fact, in one query rather than one query per item
+            self._lasting = {f.name: f for f in LastingFacts(self.db).all()}
+        if t.id not in self._months:
+            name = item_name(t.title)
+            own = self._lasting.get(name) if name else None
+            said = from_text(own.months if own is not None else "")
+            self._months[t.id] = said or marked(t.title, float(self.pt.scheduler.config.general.latitude))
+        return self._months[t.id]
+
+    LOST_KEY = "lost_pins"  # sync meta: [{"title", "where"}] taken out because their item is on no list, to say once
+
+    def tidy_pins(self) -> None:
+        """Pins don't outlive their period: one a period has passed by more than a whole period (a week's, a week
+        after it ended) is taken out; the one just past still offers its items as left over. A pin whose item is on
+        no list any more (and no single item has its wording) is taken out too, and said once (lost_pins_text):
+        it's never found again, so it's let go rather than warned about on every look."""
+        if not self.tasks:
+            return  # the lists aren't read yet: no pin can be judged lost
+        today = self.today()
+        ids = {t.id for t in self.tasks}
+        wording: Dict[str, int] = {}
+        for t in self.tasks:
+            wording[t.title.strip().lower()] = wording.get(t.title.strip().lower(), 0) + 1
+        lost = []
+        for r in self.plans.rows():
+            where = self.where_pinned(r)
+            period = row_period(r, self.week_start)
+            after = next_period(period, self.week_start) if period.level in ("week", "month", "year") else period
+            if after.end < today:
+                self.plans.take_out(r["id"])  # its period and the one after are over: it has expired
+                continue
+            if r["item_id"] not in ids and wording.get((r["title"] or "").strip().lower(), 0) != 1:
+                self.plans.take_out(r["id"])
+                lost.append({"title": r["title"], "where": self.label(where)})
+        if lost:
+            try:
+                had = json.loads(self.db.get_sync_meta(self.LOST_KEY) or "[]")
+            except ValueError:
+                had = []
+            self.db.set_sync_meta(self.LOST_KEY, json.dumps(had + lost))
+
+    def lost_pins_text(self) -> str:
+        """The one mention of pins let go because their item is on no list; cleared once said."""
+        try:
+            lost = json.loads(self.db.get_sync_meta(self.LOST_KEY) or "[]")
+        except ValueError:
+            lost = []
+        if not lost:
+            return ""
+        self.db.set_sync_meta(self.LOST_KEY, "[]")
+        from thirties_core.titles import title_of
+        return "No longer on any list, so taken off its plan: " + "; ".join(
+            f"{title_of(x['title'])} ({x['where']})" for x in lost) + "."
 
     def unpin(self, task_id: str, p: Optional[Period] = None) -> List[Dict[str, str]]:
         """Take an item out of a period's plan (and out of any finer plan inside it), or out of every plan."""
@@ -698,7 +873,7 @@ class HorizonPlanner:
 
     def describe_plan(self, p: Period, with_context: bool = True) -> str:
         items = self.plan_items(p)
-        head = f"{self.label(p).capitalize()} ({_span_text(p)})"
+        head = f"{_upper_first(self.label(p))} ({_span_text(p)})"
         lines = []
         for r in items:
             slot = slot_period(r, self.week_start)
@@ -706,7 +881,29 @@ class HorizonPlanner:
             status = {"done": " (done)", "gone": " (no longer on the lists)",
                       "scheduled": f" (on the plan {r['on'].strftime('%a')})" if r.get("on") else " (on the plan)"
                       }.get(r["status"], "")
-            lines.append(f"- {where}{r['title']}{status}")
+            effort = ""
+            if int(r.get("sessions") or 0):
+                from thirties_core.budgets import budget_of, budget_period, session_days
+                t = next((x for x in self.tasks if x.id == r["item_id"]), None)
+                bp = budget_period(r, self.week_start)
+                b = budget_of(self, t, bp.start, level=bp.level) if t is not None else None
+                if b is not None:
+                    effort = f" ({b.line()}"
+                    days = session_days(self, t, bp) if bp.level == "week" else []
+                    effort += (": " + ", ".join(d.strftime("%a") for d in days) if days else "") + ")"
+            lines.append(f"- {where}{r['title']}{effort}{status}")
+        if p.level != "day":  # each budget reaching this period (its own or one from above), down to the days
+            from thirties_core.budgets import budget_period, trickle_line
+            seen = set()
+            for r in self.plans.rows():
+                t = next((x for x in self.tasks if x.id == r["item_id"]), None)
+                if t is None or t.id in seen or not int(r.get("sessions") or 0) or \
+                        not budget_period(r, self.week_start).overlaps(p):
+                    continue
+                seen.add(t.id)
+                way = trickle_line(self, t, max(p.start, self.today()))
+                if way:
+                    lines.append(f"  {r['title']}: {way}")
         from thirties_core.on_track import track_line
         how = track_line(self, p) if p.level != "day" else ""  # how on track it is (C2), counted by Python
         out = head + ":\n" + (how + "\n" if how else "") + (
@@ -739,8 +936,8 @@ class HorizonPlanner:
             while w.start <= p.end:
                 if w.end >= today:
                     n = len(self.plans.in_period(w))
-                    lines.append(f"{self.label(w).capitalize()}: {_brief(self, w) or f'{n} planned'}" if n else
-                                 f"{self.label(w).capitalize()}: nothing planned yet")
+                    lines.append(f"{_upper_first(self.label(w))}: {_brief(self, w) or f'{n} planned'}" if n else
+                                 f"{_upper_first(self.label(w))}: nothing planned yet")
                 w = next_period(w, self.week_start)
             return lines
         if p.level == "year":
@@ -752,6 +949,13 @@ class HorizonPlanner:
                 n = len(self.plans.in_period(month))
                 if n:
                     lines.append(f"{month.start.strftime('%B')}: {_brief(self, month) or f'{n} planned'}")
+            return lines
+        if p.level == YEARS:
+            lines = []
+            for y in range(max(p.start.year, today.year), p.end.year + 1):
+                year = period_of("year", date(y, 1, 1), self.week_start)
+                n = len(self.plans.in_period(year))
+                lines.append(f"{y}: {_brief(self, year) or f'{n} planned'}" if n else f"{y}: nothing planned yet")
             return lines
         return []
 
@@ -775,14 +979,17 @@ class HorizonPlanner:
 
     # --- candidates ---
 
-    def candidates(self, p: Period, limit: Optional[int] = 12) -> List[Candidate]:
+    def candidates(self, p: Period, limit: Optional[int] = 12, say_who_drew: bool = False) -> List[Candidate]:
         """What could go into the period, best first. Pinned to it; due by its end; left over from earlier periods
         at this level; in the plan one level up and not placed lower yet; then what belongs at this horizon (and,
         last, at the one above). Never: what's done, gone, someday, routine, reference, or already placed in
-        another period, or already on the schedule within this one."""
+        another period, or already on the schedule within this one. ``say_who_drew`` (a day): an item the week's
+        own planning session put in, untouched since, says so in its reason (week_plan_why)."""
         today = self.today()
         level = "week" if p.level == "day" else p.level  # a day is planned out of its week plan
         maps = self._horizon_maps()
+        self.tidy_pins()
+        drawn = self.week_plan_why(p) if say_who_drew and p.level == "day" else (lambda r: "")
         rows = self.plans.rows()
         pinned_ids = {r["item_id"] for r in rows}
         tasks = {t.id: t for t in self.tasks if not t.id.startswith("media:") or t.id in pinned_ids}
@@ -797,7 +1004,7 @@ class HorizonPlanner:
                 if len(same) == 1:
                     tasks[r["item_id"]] = same[0]
                 else:
-                    logger.warning("A plan item can't be found on any list: %s (%s %s)", r["title"], r["level"],
+                    logger.debug("A plan item can't be found on any list: %s (%s %s)", r["title"], r["level"],
                                    r["period"])
         # Done lately (since the week before this period, or this week's): an item done long ago and open again
         # in the list is a new round of it (backlog.DONE_HIDES_DAYS hides the recent ones the same way).
@@ -806,14 +1013,41 @@ class HorizonPlanner:
         on_today = self._on_today() if p.level == "day" else set()
         out: Dict[str, Candidate] = {}
 
-        def add(t: TaskItem, source: str, why: str, slot: str = "") -> None:
-            if t.id in done or t.id in scheduled or t.id in on_today:
+        from thirties_core.seasons import overlaps as season_overlaps, pulled_due
+        from thirties_core.list_reading import do_now
+
+        def add(t: TaskItem, source: str, why: str, slot: str = "", share: Optional[Tuple[int, int]] = None
+                ) -> None:
+            # an effort with sessions left isn't placed by one session on the schedule, nor done by one
+            if share is None and (t.id in done or t.id in scheduled or t.id in on_today):
                 return
+            if not season_overlaps(self.months_of(t), p.start, p.end):
+                return  # out of season: it waits for its months (not someday, not missed, never offered daily)
+            if p.level == "day" and source != "pinned" and not do_now(t):
+                return  # waiting on something (list_reading.py): not for today, unless the user put it there
             c = out.get(t.id)
             if c is not None and _SOURCE_SCORE[c.source] >= _SOURCE_SCORE[source]:
                 return
             out[t.id] = Candidate(t.id, t.title, t.parent_note_title or "", source, why,
-                                  self.horizon_of(t, maps), t.due or "", t.deferred_count, 0, slot, task=t)
+                                  self.horizon_of(t, maps, today), t.due or "", t.deferred_count, 0, slot,
+                                  sessions=share[0] if share else 0, minutes=share[1] if share else 0, task=t)
+
+        from thirties_core.budgets import (DEFAULT_SESSION_MINUTES, budget_of, budget_period, session_days,
+                                           share_this)
+
+        def share_of(t: TaskItem, r: Dict[str, Any]) -> Optional[Tuple[int, int]]:
+            """(sessions, minutes) the period gets from a budgeted plan row one level up; (0, m) when it's used up;
+            None for an item with no budget there."""
+            if not int(r.get("sessions") or 0):
+                return None
+            minutes = int(r.get("minutes") or 0) or DEFAULT_SESSION_MINUTES
+            where = budget_period(r, self.week_start)
+            up = budget_of(self, t, where.start, level=where.level)
+            if up is not None and up.left <= 0:
+                return 0, minutes  # every session up there is done or already on the schedule
+            if p.level == "day" and where.level == "week":  # the week plan says which days get one
+                return (1 if p.start in session_days(self, t, where) else 0), minutes
+            return share_this(self, t, p) or 0, minutes
 
         placed_elsewhere = set()
         for r in rows:
@@ -829,16 +1063,24 @@ class HorizonPlanner:
             where = self.where_pinned(r)
             if p.level == "day":
                 if r["level"] == "week" and r["slot"] == p.start.isoformat():
-                    add(t, "pinned", f"pinned to {self.label(p)}", r["slot"])
+                    by_itself = drawn(r)
+                    add(t, "pinned", f"{by_itself}; set there for {self.label(p)}" if by_itself else f"pinned to {self.label(p)}",
+                        r["slot"])
             elif r["level"] == p.level and r["period"] == p.start.isoformat():
                 slot = r["slot"]
-                add(t, "pinned", f"pinned to {self.label(where) if slot else self.label(p)}", slot)
+                share = None
+                if int(r.get("sessions") or 0):
+                    b = budget_of(self, t, p.start, level=p.level)
+                    if b is not None and b.left <= 0 and b.done >= b.sessions:
+                        continue  # its budget here is spent
+                    share = (int(r["sessions"]), int(r.get("minutes") or 0) or DEFAULT_SESSION_MINUTES)
+                add(t, "pinned", f"pinned to {self.label(where) if slot else self.label(p)}", slot, share)
 
         # 2. due by the end of the period (or overdue); for a day, within two days (what today_carryover calls
         # pressing): due tomorrow means today is when there's still room for it
         due_by = p.end + timedelta(days=2 if p.level == "day" else 0)
         for t in tasks.values():
-            due = _as_date(t.due)
+            due = pulled_due(self.months_of(t), _as_date(t.due))  # a deadline out of season: its last in-season day
             if due and due <= due_by and t.id not in placed_elsewhere and self._plannable(t):
                 add(t, "due", "overdue" if due < today else f"due {self.label(period_of('day', due))}")
 
@@ -868,13 +1110,26 @@ class HorizonPlanner:
                 if p.level == "day" and slot is not None:
                     continue  # pinned to this very day: step 1
                 where = row_period(r, self.week_start)
+                share = share_of(t, r)
+                by_itself = drawn(r)
+                if share is not None:
+                    if share[0] <= 0:
+                        continue  # the budget up there is used up (done or already planned)
+                    bp = budget_period(r, self.week_start)
+                    b = budget_of(self, t, bp.start, level=bp.level)
+                    add(t, "from_plan", (by_itself if by_itself and bp == where
+                                         else f"from the plan for {self.label(bp)}")
+                        + (f", {b.left} of {b.sessions} sessions still to place" if b is not None else ""),
+                        share=share)
+                    continue
                 if p.level == "day" and where.end <= p.end + timedelta(days=1):
                     # The plan's period ends today or tomorrow ("this weekend", asked on Friday night): there's
                     # still room only now, so it's pressing, like something due (10-31)
                     left = "today" if where.end <= p.end else "tomorrow"
-                    add(t, "due", f"from the plan for {self.label(where)}, which ends {left}")
+                    add(t, "due", f"{by_itself}; that week ends {left}" if by_itself
+                        else f"from the plan for {self.label(where)}, which ends {left}")
                 else:
-                    add(t, "from_plan", f"from the plan for {self.label(where)}")
+                    add(t, "from_plan", by_itself or f"from the plan for {self.label(where)}")
 
         # 5. what belongs at this horizon now, then at the one above
         here = "day" if p.level == "day" else p.level
@@ -882,11 +1137,26 @@ class HorizonPlanner:
         for t in tasks.values():
             if t.id in placed_elsewhere or not self._plannable(t):
                 continue
-            h = self.horizon_of(t, maps)
+            h = self.horizon_of(t, maps, today)
+            if p.level == "day" and (finer(h, here) or h == above) and self.catalog.guessed(t, *maps):
+                add(t, "guessed", GUESSED_WHY)  # only a guess: an option for the week, never pressing today
+                continue
             if finer(h, here):
                 add(t, "belongs", HORIZON_WHY[h])
             elif above and h == above:
                 add(t, "upper", HORIZON_WHY[h])
+
+        # 6. a month, year or span of years: a few someday items, last of all, for room the plan has (which ones
+        # turns over by period)
+        if p.level in ("month", "year", YEARS):
+            import hashlib
+            from thirties_core.list_reading import offerable
+            someday = [t for t in tasks.values() if t.id not in placed_elsewhere and not t.id.startswith("media:")
+                       and (t.someday or self.horizon_of(t, maps, today) == "someday") and t.list_role != "reference"
+                       and offerable(t)]
+            someday.sort(key=lambda t: hashlib.sha1(f"{p.key}|{t.id}".encode()).hexdigest())
+            for t in someday[:SOMEDAY_PER_PERIOD]:
+                add(t, "someday", "someday: there's room for it now")
 
         for c in out.values():
             c.carried = carried.get(c.task_id, 0)
@@ -899,6 +1169,12 @@ class HorizonPlanner:
         """Not pinned: only items from lists and projects (and, when due, menus), never someday."""
         if t.someday or t.id.startswith("media:"):
             return False
+        from thirties_core.list_reading import offerable
+        if not offerable(t):
+            return False  # a label, a link, an option, a container, or held (dropped, on hold...): list_reading.py
+        from thirties_core.backlog_tickets import reads_like_ticket
+        if reads_like_ticket(t.title):
+            return False  # an agent's ticket in an ordinary list: never offered on its own (backlog_tickets.py)
         if t.list_role not in CANDIDATE_ROLES and not (t.list_role == "menu" and t.due):
             return False
         return True
@@ -931,31 +1207,34 @@ class HorizonPlanner:
         head = f"Planning {self.label(p)} ({_span_text(p)})."
         if not cands:
             return head + " Nothing is waiting for it: no item is pinned, due, carried over or at this horizon.", []
-        lines = [head, "Candidates (best first; facts from Python):"] + [c.line() for c in cands[:15]]
+        lines = [head, "Candidates (best first; facts from Python):"] + [c.line(self.named(c)) for c in cands[:15]]
         if len(cands) > 15:
             lines.append(f"(and {len(cands) - 15} more at this horizon)")
         context = self.context(p)
         if context:
             lines += ["Room:"] + context
-        lines.append("Suggested: " + "; ".join(c.title for c in picks) + ". apply_period_proposal applies this "
+        lines.append("Suggested: " + "; ".join(self.named(c) for c in picks) + ". apply_period_proposal applies this "
                      "suggestion (skip what the user doesn't want, or pass items to apply your own picks).")
         return "\n".join(lines), picks
 
     def session_text(self, p: Period, picks: List[Candidate]) -> str:
-        """The offer at the natural moment, in the user's words: short, one proposal."""
-        opening = {"week": "A new week", "month": f"A new month ({p.start.strftime('%B')})",
-                   "year": f"A new year ({p.start.year})"}[p.level]
+        """What a planning session put in the period, as one line: a notice, never a question. The schedule just
+        is the schedule: the plan applies at once and the user corrects it if it's wrong."""
         from thirties_core.on_track import track_line
         before = previous_period(p, self.week_start)
         last = track_line(self, before, {"week": "last week", "month": before.start.strftime("%B"),
                                          "year": str(before.start.year)}[p.level])  # how the last one went (C2)
-        lines = [f"{opening}." + (f" {last}" if last else "") + f" For {self.label(p)} I'd plan:"]
+        names = [self.named(c) for c in picks]
+        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" and {names[-1]}"
+        return (f"{last} " if last else "") + f"{_upper_first(self.label(p))}: {listed}."
+
+    def named(self, c: "Candidate") -> str:
+        """A candidate as the user reads it: a nested list item with its parents (item_path.py), else its short
+        title."""
         from thirties_core.assistant_tools import _short  # a list line in brief (11-04 replay: whole paragraphs)
-        for c in picks:
-            why = c.facts()
-            lines.append(f"- {_short(c.title)}" + (f" ({why})" if why else ""))
-        lines.append(f"Want {self.label(p)} like that?")
-        return "\n".join(lines)
+        from thirties_core.item_path import label
+        task = c.task if c.task is not None else next((t for t in self.tasks if t.id == c.task_id), None)
+        return label(task, self.tasks) if task is not None else _short(c.title)
 
     def pending(self) -> Optional[Period]:
         """The period whose proposal was offered and not yet answered (and is still fresh), if any."""
@@ -985,12 +1264,13 @@ class HorizonPlanner:
                 ref, when = (entry.get("task") or entry.get("item") or "", entry.get("when")) if isinstance(entry, dict) \
                     else (str(entry), None)
                 t = self.find_task(ref)
-                chosen.append((t, self.period(when) if when else p))
+                n = entry.get("sessions") if isinstance(entry, dict) else None
+                chosen.append((t, self.period(when) if when else p, int(n) if n not in (None, "") else None, None))
         else:
             if not data:
                 raise ToolError(f"There's no proposal for {self.label(p)}; make one with propose_period first.")
             if data.get("state") == "applied":
-                return f"{self.label(p).capitalize()} is already planned like that."
+                return f"{_upper_first(self.label(p))} is already planned like that."
             words = _stem_words(" ".join(map(str, skip)) if isinstance(skip, list) else str(skip or ""))
             by_id = {t.id: t for t in self.tasks}
             chosen = []
@@ -1000,13 +1280,17 @@ class HorizonPlanner:
                 t = by_id.get(c["task_id"]) or TaskItem(id=c["task_id"], source_notebook="", title=c["title"],
                                                           parent_note_title=c.get("list") or None)
                 slot = period_of("day", date.fromisoformat(c["slot"])) if c.get("slot") else p
-                chosen.append((t, slot if p.level == "week" else p))
+                chosen.append((t, slot if p.level == "week" else p, c.get("sessions") or None, c.get("minutes") or None))
         names = []
-        for t, where in chosen:
+        for t, where, sessions, minutes in chosen:
             if not where.overlaps(p):
                 raise ToolError(f"{self.label(where)} isn't within {self.label(p)}.")
-            self.pin(t, where)
-            names.append(t.title + (f" ({self.label(where)})" if where != p else ""))
+            if sessions and where.level == "day":
+                sessions = None  # a day takes no budget: the week's share stays on the week
+            self.pin(t, where, sessions, minutes)
+            from thirties_core.item_path import label  # a nested item with its parents
+            names.append(label(t, self.tasks) + (f" ({self.label(where)})" if where != p else "")
+                         + (f" ({sessions} session{'s' if sessions != 1 else ''})" if sessions else ""))
         if data:
             self.db.set_sync_meta(self._proposal_key(p), json.dumps({**data, "state": "applied"}))
         if self.db.get_sync_meta("horizon_pending") == p.key:
@@ -1025,6 +1309,16 @@ class HorizonPlanner:
             self.db.set_sync_meta(self._proposal_key(p), json.dumps({**json.loads(raw), "state": "declined"}))
         self.db.set_sync_meta("horizon_pending", "")
 
+    # --- keeping the longer plans current: pulling work forward when there's room ---
+
+    def current(self, level: str) -> Optional[Period]:
+        """This month, quarter or year; for a span of years, the one a plan holds today (None if there's none)."""
+        today = self.today()
+        if level != YEARS:
+            return period_of(level, today, self.week_start)
+        spans = [row_period(r, self.week_start) for r in self.plans.rows(level=YEARS)]
+        return next((sp for sp in spans if sp.contains(today)), None)
+
     # --- sessions at the natural moment ---
 
     def session_due(self) -> Optional[Period]:
@@ -1040,18 +1334,55 @@ class HorizonPlanner:
                 return p
         return None
 
-    def offer_session(self) -> Optional[str]:
-        """Called by the background service each tick in the morning: the text to send, once, or None. A period
-        with nothing to plan is marked offered and skipped silently."""
-        p = self.session_due()
-        if p is None:
-            return None
-        self.db.set_sync_meta(f"horizon_session:{p.key}", self.pt._now().isoformat())
-        _, picks = self.propose(p)  # remembered: a "yes" applies exactly this
-        if not picks:
-            return None
-        self.db.set_sync_meta("horizon_session_day", self.today().isoformat())
-        return self.session_text(p, picks)
+
+    @staticmethod
+    def _drawn_key(p: Period) -> str:
+        return f"horizon_drawn:{p.key}"
+
+    def drawn_by_itself(self, p: Period) -> Tuple[Optional[datetime], set, Dict[str, str]]:
+        """When Thirties planned the period by itself at its start (offer_session), the items that session put in,
+        and each of their rows as the session left it: (None, set(), {}) when no such session ran. No stored state
+        records the user confirming such a plan: the session applies it at once and stores it as applied."""
+        try:
+            data = json.loads(self.db.get_sync_meta(self._drawn_key(p)) or "{}")
+        except ValueError:
+            data = {}
+        if isinstance(data, dict) and data.get("at"):
+            try:
+                return (datetime.fromisoformat(data["at"]), set(data.get("ids") or []),
+                        dict(data.get("rows") or {}))
+            except (TypeError, ValueError):
+                return None, set(), {}
+        # a session that ran before this record was kept: its stored proposal, applied as the session ran
+        ran = self.db.get_sync_meta(f"horizon_session:{p.key}")
+        try:
+            prop = json.loads(self.db.get_sync_meta(self._proposal_key(p)) or "{}")
+            ran_at = datetime.fromisoformat(ran) if ran else None
+            offered = datetime.fromisoformat(prop["offered_at"]) if prop.get("offered_at") else None
+        except (TypeError, ValueError, KeyError):
+            return None, set(), {}
+        if ran_at is None or offered is None or prop.get("state") != "applied" \
+                or abs(offered - ran_at) > DRAWN_SAME_RUN:
+            return None, set(), {}
+        return ran_at, {c.get("task_id") for c in prop.get("picks", []) if c.get("task_id")}, {}
+
+    def week_plan_why(self, day: Period) -> Callable[[Dict[str, Any]], str]:
+        """For the day's options: a test of a week plan row that gives, for an item the week's own planning session
+        put in (and nobody has set again since), what's true about it: Thirties drew that plan up by itself, on
+        that date, and the user hasn't confirmed it. '' for any other row."""
+        week = period_of("week", day.start, self.week_start)
+        at, ids, rows = self.drawn_by_itself(week)
+        if at is None or not ids:
+            return lambda r: ""
+        on = at.astimezone(self.pt.day_plan.day_start.tzinfo) if at.tzinfo else at
+
+        def why(r: Dict[str, Any]) -> str:
+            if r.get("level") != "week" or r.get("period") != week.start.isoformat() or r.get("item_id") not in ids:
+                return ""
+            if rows and rows.get(r.get("id")) != r.get("updated_at"):
+                return ""  # set again since the session: no longer only its doing
+            return f"on the week plan Thirties drew up by itself on {on:%a %b} {on.day}, which the user hasn't confirmed"
+        return why
 
     # --- for the Frontier prompt ---
 
@@ -1066,10 +1397,14 @@ class HorizonPlanner:
                 continue
             from thirties_core.on_track import summary, track
             how = summary(track(self, p))
-            lines.append(f"{self.label(p).capitalize()}" + (f" ({how})" if how else "") + ":")
+            lines.append(f"{_upper_first(self.label(p))}" + (f" ({how})" if how else "") + ":")
+            from thirties_core.item_path import label  # a nested item with its parents
+            by_id = {t.id: t for t in self.tasks}
             for r in rows[:15]:
                 slot = slot_period(r, self.week_start)
-                lines.append(f"- {r['title']}" + (f" ({self.label(slot)})" if slot else "")
+                task = by_id.get(r["item_id"])
+                name = label(task, by_id) if task is not None else r["title"]
+                lines.append(f"- {name}" + (f" ({self.label(slot)})" if slot else "")
                              + (" (on the plan)" if r["status"] == "scheduled" else "") + f" id={r['item_id']}")
         if not lines:
             return ""
@@ -1079,6 +1414,8 @@ class HorizonPlanner:
 
 HORIZON_WHY = {"day": "can't wait", "week": "for this week", "month": "for this month", "year": "for this year",
                "someday": "someday"}
+# How a day's option reads when only a guessed urgency or horizon brought it: one for the week, not pressing.
+GUESSED_WHY = "could go this week"
 
 
 def _score(c: Candidate, today: date) -> float:
@@ -1093,7 +1430,7 @@ def _score(c: Candidate, today: date) -> float:
 
 def _brief(planner: "HorizonPlanner", p: Period) -> str:
     from thirties_core.on_track import summary, track
-    return summary(track(planner, p))
+    return summary(track(planner, p), plan=True)  # its lines name nothing else
 
 
 def _span_text(p: Period) -> str:
@@ -1108,13 +1445,15 @@ def _span_text(p: Period) -> str:
 
 # --- entry points for other parts of the core ------------------------------------------------------------------------
 
-def candidates_for_day(pt: "PlanTools", day: Optional[date] = None, limit: Optional[int] = 12) -> List[Candidate]:
+def candidates_for_day(pt: "PlanTools", day: Optional[date] = None, limit: Optional[int] = 12,
+                       say_who_drew: bool = False) -> List[Candidate]:
     """For the morning day proposal: what the day could hold beyond its routines, best first. Pinned to the day in
     the week plan, due, left over from an earlier day of the plan, the week plan's unplaced items, then what can't
     wait and what's for this week. Excludes what's done, already on the day's schedule or on the Today note.
-    Each Candidate has .line() for a prompt, .why, .source, .task (the TaskItem) and .score."""
+    Each Candidate has .line() for a prompt, .why, .source, .task (the TaskItem) and .score. ``say_who_drew``: the
+    reasons say which items the week's own planning session put in (HorizonPlanner.week_plan_why)."""
     planner = HorizonPlanner(pt)
-    return planner.candidates(period_of("day", day or planner.today()), limit)
+    return planner.candidates(period_of("day", day or planner.today()), limit, say_who_drew=say_who_drew)
 
 
 def candidates_for_week(pt: "PlanTools", day: Optional[date] = None, limit: Optional[int] = 12) -> List[Candidate]:
@@ -1141,7 +1480,8 @@ def day_context(pt: "PlanTools", day: Optional[date] = None) -> List[str]:
 
 # --- tools for the model ---------------------------------------------------------------------------------------------
 
-_PERIOD_HELP = "'this week', 'Thursday', 'next week', 'the week of Nov 9', 'this month', 'November', 'Q1', 'next year'"
+_PERIOD_HELP = ("'this week', 'Thursday', 'next week', 'the week of Nov 9', 'this month', 'November', 'Q1', 'next year', "
+                "or several years for a long effort ('2027 to 2029', 'the next 3 years')")
 
 HORIZON_TOOL_SPECS: List[Dict[str, Any]] = [
     {
@@ -1160,7 +1500,10 @@ HORIZON_TOOL_SPECS: List[Dict[str, Any]] = [
         "description": "Drop an item from the user's lists into a period's plan: a day (it goes into that week's "
                        "plan on that day), a week, a month, a quarter or a year. It then comes up when that period "
                        "is planned. Moving it to another period takes it out of the old one.",
-        "parameters": {"task": "The item (title or task_id).", "when": f"The period: {_PERIOD_HELP}."},
+        "parameters": {"task": "The item (title or task_id).", "when": f"The period: {_PERIOD_HELP}.",
+                       "sessions": "Optional, for ongoing efforts: how many sessions it gets in that period "
+                                   "(\"3 sessions this month\"). Python counts what's done and what's left.",
+                       "length": "Optional, with sessions: how long each one is (\"1 hour\")."},
         "required": ["task", "when"],
     },
     {
@@ -1226,7 +1569,7 @@ def horizon_handlers(assistant) -> Dict[str, Callable[..., str]]:
                 if t.parent_note_id == note["id"]:
                     t.horizon = hp.horizon_of(t)
             return f"Noted: {note['title']} is {HORIZON_WHY[h]}" + (
-                f" (its {cleared} guessed item{'s' if cleared != 1 else ''} follow it)." if cleared else ".")
+                f" (its {cleared} guessed item{'s follow' if cleared != 1 else ' follows'} it)." if cleared else ".")
         if not task:
             raise ToolError("Say which item (task) or which list.")
         t = hp.find_task(task)
@@ -1238,13 +1581,38 @@ def horizon_handlers(assistant) -> Dict[str, Callable[..., str]]:
         t.horizon, t.urgency, t.someday = h, HORIZON_URGENCY[h], h == "someday"
         return f"Noted: '{t.title}' is {HORIZON_WHY[h]}."
 
-    def pin_to_period(task: str = "", when: Any = "", **_: Any) -> str:
+    def pin_to_period(task: str = "", when: Any = "", sessions: Any = None, length: Any = None, **_: Any) -> str:
         hp = planner()
         t = hp.find_task(task)
         p = hp.period(when)
         if p.end < hp.today():
             raise ToolError(f"{hp.label(p)} is over.")
-        hp.pin(t, p)
+        n = minutes = None
+        if sessions not in (None, ""):
+            try:
+                n = int(str(sessions).strip())
+            except ValueError:
+                raise ToolError(f"sessions is a whole number of sessions, not '{sessions}'.")
+            if p.level == "day":
+                raise ToolError("A budget of sessions is for a week, month, quarter or year, not a day.")
+            if length not in (None, ""):
+                from thirties_core.clock import parse_duration_minutes
+                try:
+                    minutes = parse_duration_minutes(str(length))
+                except (ValueError, TypeError):
+                    minutes = 0
+                if not minutes:
+                    raise ToolError(f"length is how long each session is ('1 hour', '90 min'), not '{length}'.")
+        # --- due today: a later period takes it off today only on a clear word (due_today.py) ---
+        from thirties_core.due_today import move_check
+        due = move_check(hp.pt, t.title, t.id, p.start, t.due) if p.start > hp.today() else ""
+        # --- end due today ---
+        hp.pin(t, p, n, minutes)
+        if due:
+            return f"'{t.title}' is planned for {hp.label(p)}.{due}"
+        if n:
+            each = f" of {minutes} min" if minutes else ""
+            return f"'{t.title}' is planned for {hp.label(p)}: {n} session{'s' if n != 1 else ''}{each}."
         return f"'{t.title}' is planned for {hp.label(p)}."
 
     def unpin_from_period(task: str = "", when: Any = None, **_: Any) -> str:
@@ -1274,7 +1642,7 @@ def horizon_handlers(assistant) -> Dict[str, Callable[..., str]]:
             "apply_period_proposal": apply_period_proposal}
 
 
-__all__ = ["HORIZONS", "LEVELS", "URGENCY_HORIZON", "HORIZON_URGENCY", "Period", "period_of", "parse_period",
+__all__ = ["YEARS", "years_period", "HORIZONS", "LEVELS", "URGENCY_HORIZON", "HORIZON_URGENCY", "Period", "period_of", "parse_period",
            "period_label", "due_horizon", "HorizonCatalog", "HorizonPlans", "HorizonPlanner", "Candidate",
            "sort_horizons", "candidates_for_day", "candidates_for_week", "candidates_for_month",
            "candidates_for_year", "day_context", "HORIZON_TOOL_SPECS", "HORIZON_READ_ONLY", "horizon_handlers"]

@@ -116,6 +116,20 @@ class TestTheDay(DayCase):
         self.assertTrue(day_layout(self.plan(), at("12:00")).now_daylight)
         self.assertIsNone(day_layout(self.plan(), at("12:00", 1)).now_row)  # not this day
 
+    def test_a_minute_on_moves_only_the_hand_until_a_thirty_ends_or_an_item_begins(self):
+        from thirties_core.timeline_layout import moment_of, now_mark
+        span(self.sched, "short", "Short task", "20:45", "21:00", SpanCategory.TASK)
+        d = day_layout(self.plan(), at("20:31"))
+        moment = moment_of(d, at("20:31"))
+        self.assertEqual(moment_of(d, at("20:44")), moment)  # the same thirty, nothing begun or ended
+        self.assertNotEqual(moment_of(d, at("20:45")), moment)  # the short task begins mid-thirty
+        self.assertNotEqual(moment_of(d, at("21:00")), moment_of(d, at("20:59")))  # a thirty went by
+        for t in ("07:00", "12:10", "19:15", "22:59", "23:00"):  # the hand where a fresh layout puts it
+            fresh = day_layout(self.plan(), at(t))
+            self.assertEqual(now_mark(d, at(t)), (fresh.now_row, fresh.now_daylight))
+        self.assertEqual(now_mark(d, None), (None, True))
+        self.assertEqual(moment_of(d, None), ())
+
     def test_ticking_now_means_it_finished_at_the_tick(self):
         d = day_layout(self.plan(), at("18:20"))
         dinner = next(c for c in d.cards if c.span.title == "Dinner")
@@ -153,10 +167,16 @@ class TestTheDay(DayCase):
         self.assertFalse(d.slots[-1].free)
 
     def test_the_tooltip_has_the_real_times_and_what_really_happened(self):
-        self.mark("movie", SpanStatus.DONE, actual_start=at("20:10"), actual_end=at("21:40"))
+        self.mark("movie", SpanStatus.DONE, actual_start=at("20:10"), actual_end=at("21:40"), time_source="reported")
         card = next(c for c in day_layout(self.plan(), at("22:00")).cards if c.span.title == "Movie")
-        self.assertEqual(card.times, "8:00 PM – 9:30 PM (really 8:10 PM – 9:40 PM)")
+        self.assertEqual(card.times, "8:00 PM – 9:30 PM (really 8:10 PM – 9:40 PM)")  # what the user said
         self.assertEqual((card.state, card.tickable), ("done", False))
+
+    def test_a_guessed_time_never_shows_to_the_minute(self):
+        self.mark("movie", SpanStatus.DONE, start_dt=at("20:07"), end_dt=at("21:37"), actual_start=at("20:07"),
+                  actual_end=at("21:37"), time_source="estimated")
+        card = next(c for c in day_layout(self.plan(), at("22:00")).cards if c.span.title == "Movie")
+        self.assertEqual(card.times, "8:00 PM – 10:00 PM")  # its blocks
 
     def test_no_sleep_shows_the_whole_canvas(self):
         sched = make_scheduler()
@@ -184,21 +204,23 @@ class TestChangingThePlanByHand(DayCase):
 
     def test_a_drag_moves_it_to_the_thirty_it_lands_on_keeping_its_length(self):
         movie = self.cards["Movie"]  # rows 26-28, 8 PM
-        self.assertEqual(move_call(self.d, movie, 0, 28.3), ("update_event", {"event": "movie", "start": "9:00 PM"}))
+        self.assertEqual(move_call(self.d, movie, 0, 28.3),
+                         ("update_event", {"event": "movie", "start": "9:00 PM", "alongside": True}))
         # grabbed by its second thirty: the card keeps its place under the pointer
-        self.assertEqual(move_call(self.d, movie, 1, 28.3), ("update_event", {"event": "movie", "start": "8:30 PM"}))
+        self.assertEqual(move_call(self.d, movie, 1, 28.3)[1]["start"], "8:30 PM")
         self.assertIsNone(move_call(self.d, movie, 0, 26.7))  # same thirty: nothing to do
         self.assertEqual(move_call(self.d, movie, 0, 22.5, push=True),  # onto dinner, Shift held: push what follows
                          ("update_event", {"event": "movie", "start": "6:00 PM", "push_later": True}))
-        self.assertEqual(move_call(self.d, movie, 0, 22.5)[1], {"event": "movie", "start": "6:00 PM"})  # shares it
+        self.assertEqual(move_call(self.d, movie, 0, 22.5)[1],  # shares it, a fixed item too: placed by hand
+                         {"event": "movie", "start": "6:00 PM", "alongside": True})
 
     def test_a_resize_changes_one_edge_on_thirties(self):
         movie = self.cards["Movie"]
         self.assertEqual(resize_extent(self.d, movie, "bottom", 30.2), (26, 4))
-        self.assertEqual(resize_call(self.d, movie, "bottom", 30.2), ("update_event", {"event": "movie",
-                                                                                         "end": "10:00 PM"}))
+        self.assertEqual(resize_call(self.d, movie, "bottom", 30.2),
+                         ("update_event", {"event": "movie", "end": "10:00 PM", "alongside": True}))
         self.assertEqual(resize_call(self.d, movie, "top", 25.1),
-                         ("update_event", {"event": "movie", "start": "7:30 PM", "end": "9:30 PM"}))
+                         ("update_event", {"event": "movie", "start": "7:30 PM", "end": "9:30 PM", "alongside": True}))
         self.assertEqual(resize_extent(self.d, movie, "top", 31), (28, 1))  # never less than one thirty
         self.assertEqual(resize_extent(self.d, movie, "bottom", 2), (26, 1))
         self.assertIsNone(resize_call(self.d, movie, "bottom", 29.1))  # unchanged
@@ -309,3 +331,119 @@ class TestUnits(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheNightAndThePast(DayCase):
+    """The night (the user's own sleep window) is a folded strip until opened; empty past thirties take a record of
+    what happened; the free time counted is the same as ever."""
+
+    def test_the_night_is_a_folded_strip_until_opened(self):
+        plan = self.plan()
+        folded = day_layout(plan, at("19:10"))
+        self.assertEqual(len(folded.slots), 32)  # the waking day, as before
+        self.assertIsNotNone(folded.night)
+        self.assertFalse(folded.night.open)
+        self.assertEqual(folded.night.start, at("23:00"))
+        opened = day_layout(plan, at("19:10"), night_open=True)
+        self.assertTrue(opened.night.open)
+        night_rows = [s for s in opened.slots if s.start >= at("23:00")]
+        self.assertTrue(night_rows and all(s.sleep for s in night_rows))
+        self.assertEqual(opened.slots[:32], folded.slots)  # the night only adds rows after the day: nothing moves
+        self.assertEqual([(f.row, f.rows) for f in opened.free], [(f.row, f.rows) for f in folded.free])
+        night = [f for f in opened.stretches if f.kind == "night"]
+        self.assertEqual(night[0].start, at("23:00"))  # empty but for Sleep: you can plan in it
+
+    def test_the_sleep_window_is_the_users_own(self):
+        sleep = next(s for s in self.plan().spans if s.title == "Sleep")
+        sleep.start_dt = at("21:30")
+        self.sched.state_db.upsert_span(sleep)
+        d = day_layout(self.plan(), at("12:00"))
+        self.assertEqual(d.night.start, at("21:30"))
+        self.assertEqual(d.end, at("21:30"))
+
+    def test_empty_past_thirties_take_a_record_and_the_future_ones_a_plan(self):
+        d = day_layout(self.plan(), at("19:10"))
+        past = [f for f in d.stretches if f.kind == "past"]
+        self.assertIn((at("16:00"), at("18:00")), [(f.start, f.end) for f in past])  # after work, before dinner
+        self.assertTrue(all(f.kind == "free" for f in d.free))
+        self.assertFalse(any(f.start < at("19:00") for f in d.free))  # nothing past is free time
+
+    def test_a_record_is_the_drawn_times_marked_as_happened(self):
+        from thirties_core.timeline_layout import record_call
+        self.assertEqual(record_call(" Fixed the bike chain ", at("16:00"), 60),
+                         ("add_event", {"title": "Fixed the bike chain", "start": "4:00 PM", "duration": "60 minutes",
+                                        "happened": True}))
+
+
+class TestTheNightsHours(DayCase):
+    def test_the_opened_night_marks_its_hours_on_the_rail(self):
+        from thirties_core.timeline_layout import night_marks
+        plan = self.plan()
+        self.assertEqual(night_marks(day_layout(plan, at("19:10"))), [])  # folded: nothing to mark
+        opened = day_layout(plan, at("19:10"), night_open=True)
+        marks = night_marks(opened)
+        self.assertEqual([t for t, _ in marks[:3]], [at("23:00"), at("00:00", 1), at("01:00", 1)])  # sparse: hours
+        self.assertEqual(marks[0][1], 32.0)  # bedtime: the night's first row
+        self.assertEqual(marks[1][1], 34.0)  # midnight, two rows on
+        self.assertTrue(all(row < len(opened.slots) for _, row in marks))
+
+
+class TestTheViewsLane(DayCase):
+    """Not reported can be ticked, the one switch for other people's events, the
+    hand never covers a mark's words."""
+
+    def test_an_item_gone_by_unreported_can_still_be_ticked(self):
+        from thirties_core.timeline_layout import tickable
+        self.mark("dinner", SpanStatus.UNKNOWN)
+        cards = {c.span.title: c for c in day_layout(self.plan(), at("19:10")).cards}
+        self.assertEqual(cards["Dinner"].status, "Not reported")
+        self.assertTrue(cards["Dinner"].tickable)  # the Agenda can tick it, so the Timeline can
+        self.mark("audio", SpanStatus.DONE)
+        self.mark("movie", SpanStatus.SKIPPED)
+        cards = {c.span.title: c for c in day_layout(self.plan(), at("19:10")).cards}
+        self.assertFalse(cards["Audiobook"].tickable)  # what's said stays said
+        self.assertFalse(cards["Movie"].tickable)
+        theirs = EventSpan("cal-r", "Book group", at("19:00"), at("21:00"), SpanCategory.CALENDAR,
+                           source="calendar", shown_only=True, status=SpanStatus.UNKNOWN)
+        self.assertFalse(tickable(theirs))  # someone else's, never
+
+    def test_other_peoples_events_go_with_the_one_switch_but_invites_stay(self):
+        plan = self.plan()
+        plan.spans.append(EventSpan("cal-r", "Book group", at("19:00"), at("21:00"), SpanCategory.CALENDAR,
+                                    source="calendar", shown_only=True))
+        plan.spans.append(EventSpan("cal-i", "Team drinks", at("20:00"), at("21:00"), SpanCategory.CALENDAR,
+                                    source="calendar", tentative=True))
+        shown = day_layout(plan, at("19:10"))
+        hidden = day_layout(plan, at("19:10"), show_theirs=False)
+        self.assertEqual([n.text for n in shown.notes], ["Book group (not yours)"])
+        self.assertEqual(hidden.notes, [])
+        movie = {c.span.title: c for c in hidden.cards}["Movie"]
+        self.assertEqual(movie.notes, ["Team drinks (invite, not answered), 8:00 PM – 9:00 PM"])  # theirs to answer
+        self.assertEqual([f.start for f in hidden.free], [f.start for f in shown.free])  # never made you busy anyway
+
+    def test_a_marks_words_step_clear_of_the_hand(self):
+        from thirties_core.timeline_layout import mark_label_top
+        self.assertEqual(mark_label_top(100, 30, None, 18), 85)  # no hand: centred on its mark
+        self.assertEqual(mark_label_top(100, 30, 300, 18), 85)  # the hand far away: centred
+        self.assertEqual(mark_label_top(100, 30, 106, 18), 106 - 18 - 30)  # the hand just below: the words above it
+        self.assertEqual(mark_label_top(110, 30, 104, 18), 104 + 18)  # just above: the words below it
+        for mark in range(60, 150, 3):  # wherever the hand is, the words never overlap it
+            top = mark_label_top(mark, 30, 104, 18)
+            self.assertTrue(top + 30 <= 104 - 18 or top >= 104 + 18, mark)
+
+
+class TestPencilledIn(DayCase):
+    """A later day's draft (week draft) on the Day tab: in pencil, placed to the minute, never a card."""
+
+    def test_marks_on_the_waking_day_only(self):
+        from thirties_core.timeline_layout import pencil_marks
+        d = day_layout(self.plan(), at("19:10"))
+        drafts = [{"title": "Call the plumber", "start": at("17:30").isoformat(), "minutes": 30},
+                  {"title": "Shed clear-out", "start": at("14:00").isoformat(), "minutes": 90},
+                  {"title": "At 3 AM", "start": at("03:00", 1).isoformat(), "minutes": 30},  # in the folded night
+                  {"title": "Broken", "start": "not a time"}]
+        marks = pencil_marks(d, drafts)
+        self.assertEqual([m.title for m in marks], ["Shed clear-out", "Call the plumber"])  # earliest first
+        self.assertEqual(marks[0].top, d.row_at(at("14:00")))
+        self.assertEqual(marks[0].bottom - marks[0].top, 3.0)
+        self.assertEqual(d.cards, day_layout(self.plan(), at("19:10")).cards)  # the plan itself is untouched

@@ -7,7 +7,7 @@ import unittest
 from datetime import date, timedelta
 from unittest.mock import MagicMock
 
-from tests.fixtures import DAY, at, make_scheduler
+from tests.fixtures import DAY, at, line_with, make_scheduler
 from thirties_core.assistant_tools import Services
 from thirties_core.astronomy import set_debug_time
 from thirties_core.horizons import (HorizonCatalog, HorizonPlanner, HorizonPlans, candidates_for_day,
@@ -249,15 +249,15 @@ class TestBubblingDown(PlannerCase):
         self.hp.pin(self.tasks[0], parse_period("this week", DAY))        # door: this week, no day yet
         self.hp.pin(self.tasks[5], parse_period("Saturday", DAY))         # paint: another day of the week
         self.hp.pin(self.tasks[2], parse_period("next week", DAY))        # gutters: placed elsewhere
-        ListCatalog(self.sched.state_db).set_urgency("cards", "soon", source="guess")  # for this week
+        ListCatalog(self.sched.state_db).set_urgency("cards", "soon", source="guess")  # a guess: an option for the week
         got = candidates_for_day(self.t)
         self.assertEqual(self.ids(got), ["garage", "tax", "door", "cards"])
         c = self.by_id(got)
         self.assertEqual((c["garage"].source, c["garage"].why), ("pinned", "pinned to today"))
         self.assertEqual(c["tax"].why, "due tomorrow")
         self.assertEqual(c["door"].why, "from the plan for this week")
-        self.assertEqual((c["cards"].source, c["cards"].why), ("upper", "for this week"))
-        self.assertIn("Call the garage [Car] (pinned to today) id=garage", c["garage"].line())
+        self.assertEqual((c["cards"].source, c["cards"].why), ("guessed", "could go this week"))
+        line_with(c["garage"].line(), "Call the garage", "[Car]", "pinned to today", "id=garage")
 
     def test_a_week_plan_ending_tomorrow_is_pressing(self):
         # 10-31: an item asked for this weekend, on Friday night, wasn't offered on Saturday
@@ -289,6 +289,47 @@ class TestBubblingDown(PlannerCase):
         from thirties_core.today import TodayLinks
         TodayLinks(self.sched.state_db).link("File the taxes", self.tasks[6])
         self.assertEqual(self.ids(candidates_for_day(self.t)), [])
+
+    def test_someday_items_fill_room_in_a_month_a_year_or_a_span_of_years(self):
+        """Not only once a year: whenever a longer plan has room, last of all, turning over by period."""
+        from thirties_core.horizons import SOMEDAY_PER_PERIOD
+        self.tasks += [item(f"maybe{i}", f"Someday thing {i}", someday=True) for i in range(6)]
+        self.build()
+        for text in ("this month", "this year"):
+            p = parse_period(text, DAY)
+            offered = [c for c in self.hp.candidates(p, limit=None) if c.source == "someday"]
+            self.assertEqual(len(offered), SOMEDAY_PER_PERIOD, text)
+            self.assertTrue(all(c.why == "someday: there's room for it now" for c in offered))
+            self.assertNotIn("lamp", self.ids(offered))  # reference lists stay out
+            rest = [c for c in self.hp.candidates(p, limit=None) if c.source != "someday"]
+            self.assertLess(max(c.score for c in offered), min(c.score for c in rest))  # last, after everything else
+        seen = set()
+        for m in range(1, 13):  # month by month, each gets its turn
+            seen |= {c.task_id for c in self.hp.candidates(period_of("month", date(2027, m, 1)), limit=None)
+                     if c.source == "someday"}
+        self.assertGreater(len(seen), 4, seen)
+        week = parse_period("this week", DAY)
+        self.assertFalse([c for c in self.hp.candidates(week, limit=None) if c.source == "someday"])  # a week: full
+
+    def test_a_pin_expires_a_period_after_its_own(self):
+        last = parse_period("this week", DAY - timedelta(days=7))
+        older = parse_period("this week", DAY - timedelta(days=14))
+        self.hp.pin(self.tasks[0], last)
+        self.hp.pin(self.tasks[2], older)
+        week = parse_period("this week", DAY)
+        cands = self.by_id(self.hp.candidates(week, limit=None))
+        self.assertEqual(cands["door"].source, "carried")  # last week's: still offered as left over
+        live = {r["item_id"] for r in HorizonPlans(self.sched.state_db).rows()}
+        self.assertNotIn("gutter", live)  # two weeks back: expired, taken out
+
+    def test_a_pin_whose_item_is_gone_is_let_go_and_said_once(self):
+        week = parse_period("this week", DAY)
+        self.hp.pin(item("vanished", "Return the borrowed ladder"), week)  # pinned, then gone from every list
+        self.hp.candidates(week, limit=None)
+        self.assertNotIn("vanished", {r["item_id"] for r in HorizonPlans(self.sched.state_db).rows()})
+        said = self.hp.lost_pins_text()
+        line_with(said, "Return the borrowed ladder", "this week")
+        self.assertEqual(self.hp.lost_pins_text(), "")  # once
 
     def test_done_long_ago_and_open_again_is_a_new_round(self):
         self.hp.pin(self.tasks[0], parse_period("this week", DAY))
@@ -337,8 +378,21 @@ class TestBubblingDown(PlannerCase):
         self.assertNotIn("Mon Oct 12", text)  # past days aren't room
 
 
+
+
+LEFT, AHEAD = "4 days left", 4  # DAY is a Thursday: four days of the week to go, four to the next one
+
+
 class TestOnTrack(PlannerCase):
     """C2: "how on track are we" at each level, counted by Python."""
+
+    def test_every_slipped_item_by_name(self):
+        from thirties_core.on_track import Track, summary
+        slipped = [f"Garden task {n}" for n in range(6)]
+        text = summary(Track(planned=8, done=1, slipped=slipped, days_left=3))
+        self.assertIn("not done by the day they were meant for: " + ", ".join(slipped[:-1]) + " and Garden task 5;",
+                      text)
+        self.assertNotIn("more", text)
 
     def test_the_week_says_whats_done_what_slipped_and_whats_left(self):
         from thirties_core.on_track import track_line
@@ -349,28 +403,23 @@ class TestOnTrack(PlannerCase):
         self.hp.pin(self.tasks[5], week)                            # paint: done
         self.sched.state_db.record_task_completed("paint", DAY)
         self.assertEqual(track_line(self.hp, week, "this week"),
-                         "This week: behind, 1 of 3 done; slipped: Fix the door; 4 days left.")
+                         "Planned for this week: Paint the hall, Fix the door and Call the garage; done: Paint the "
+                         f"hall; not done by the day it was meant for: Fix the door; {LEFT}.")
         out = self.t.execute("show_period", {"when": "this week"})
-        self.assertTrue(out.startswith("This week (Oct 12 – 18):\nBehind, 1 of 3 done; slipped: Fix the door; "
-                                       "4 days left.\n"), out)
+        self.assertTrue(out.startswith("This week (Oct 12 – 18):\nDone: Paint the hall; not done by the day it was "
+                                       f"meant for: Fix the door; {LEFT}.\n"), out)
         self.hp.unpin("door")
-        self.assertEqual(track_line(self.hp, week), "On track, 1 of 2 done, 4 days left.")
+        self.assertEqual(track_line(self.hp, week), f"Done: Paint the hall; {LEFT}.")
 
     def test_each_week_of_the_month_and_the_year_in_natural_units(self):
         from thirties_core.on_track import track_line
         self.hp.pin(self.tasks[0], parse_period("next week", DAY))
         self.hp.pin(self.tasks[2], parse_period("this year", DAY))
         out = self.t.execute("show_period", {"when": "this month"})
-        self.assertIn("Next week: 1 planned, starts in 4 days", out)
-        self.assertEqual(track_line(self.hp, parse_period("this year", DAY)),
-                         "On track, 0 of 1 done, about 3 months left.")
-        self.assertEqual(track_line(self.hp, parse_period("next week", DAY)), "1 planned, starts in 4 days.")
+        line_with(out, "Next week", "Fix the door planned", f"starts in {AHEAD} days")
+        self.assertEqual(track_line(self.hp, parse_period("this year", DAY)), "None done yet; about 3 months left.")
+        self.assertEqual(track_line(self.hp, parse_period("next week", DAY)), f"Starts in {AHEAD} days.")
 
-    def test_the_morning_mentions_the_week(self):
-        from thirties_core.day_proposal import week_line
-        self.assertEqual(week_line(self.t), "")
-        self.hp.pin(self.tasks[0], parse_period("Monday", MON))
-        self.assertEqual(week_line(self.t), "This week: behind, 0 of 1 done; slipped: Fix the door; 4 days left.")
 
 
 class TestTools(PlannerCase):
@@ -390,7 +439,9 @@ class TestTools(PlannerCase):
         catalog = HorizonCatalog(self.sched.state_db)
         catalog.set_item("door", "week", note_id="n_home", source="guess")
         out = self.run_tool("set_horizon", list="Home", horizon="someday")
-        self.assertEqual(out, "Noted: Home is someday (its 1 guessed item follow it).")
+        line_with(out, "Home", "someday", "1 guessed item follows")  # the list's horizon, and its one guess
+        self.assertEqual(HorizonCatalog(self.sched.state_db).notes()["n_home"]["horizon"], "someday")
+        self.assertNotIn("door", HorizonCatalog(self.sched.state_db).items())  # the guess is cleared: it follows Home
         self.assertEqual(self.hp.horizon_of(self.tasks[0]), "someday")
         self.assertTrue(self.run_tool("set_horizon", list="Garage", horizon="year").startswith(NOT_DONE))
 
@@ -409,8 +460,8 @@ class TestTools(PlannerCase):
         self.hp.pin(self.tasks[2], parse_period("this month", DAY))
         out = self.run_tool("propose_period", when="this week")
         self.assertIn("Candidates (best first", out)
-        self.assertIn("- Clean the gutters [Home] (from the plan for this month (October)) id=gutter", out)
-        self.assertIn("Suggested: File the taxes; Clean the gutters", out)
+        line_with(out, "Clean the gutters", "[Home]", "this month", "id=gutter")
+        line_with(out, "Suggested", "File the taxes", "Clean the gutters")
         out = self.run_tool("apply_period_proposal", skip="taxes")
         self.assertEqual(out, "Planned for this week: Clean the gutters.")
         self.assertEqual(self.run_tool("apply_period_proposal", when="this week"), "This week is already planned like that.")
@@ -432,123 +483,26 @@ class TestTools(PlannerCase):
         from thirties_core.brains.frontier import FrontierBrain
         self.hp.pin(self.tasks[0], parse_period("Saturday", DAY))
         self.hp.pin(self.tasks[2], parse_period("November", DAY))
-        text = FrontierBrain(self.t, None, tasks=self.tasks, active_notes=[]).build_backlog_summary()
-        self.assertIn("PLANS FOR THE WEEK, MONTH AND YEAR", text)
-        self.assertIn("This week (on track, 0 of 1 done, 4 days left):\n- Fix the door (Saturday) id=door", text)
-        self.assertNotIn("Clean the gutters", text.split("PLANS FOR")[1].split("\n\n")[0])  # November isn't now
+        text = FrontierBrain(self.t, None, tasks=self.tasks, active_notes=[]).build_system_prompt()
+        self.assertIn("This week (pinned):", text)
+        self.assertIn("Fix the door", text)
+        self.assertNotIn("Clean the gutters", text)  # November isn't this week
 
 
 class TestSessions(PlannerCase):
 
     when = at("10:00", 4)  # Monday Oct 19: a new week
 
-    def test_offered_once_on_the_weeks_first_morning_and_applied_on_yes(self):
-        text = self.hp.offer_session()
-        self.assertTrue(text.startswith("A new week. For this week I'd plan:\n- File the taxes (overdue)"), text)
-        self.assertTrue(text.endswith("Want this week like that?"))
-        self.assertIsNone(self.hp.offer_session())  # once
-        self.assertEqual(self.hp.pending(), period_of("week", self.when.date()))
-        out = self.t.execute("apply_period_proposal", {})
-        self.assertTrue(out.startswith("Planned for this week: File the taxes"), out)
-        self.assertIsNone(self.hp.pending())
-
-    def test_the_new_weeks_offer_says_how_last_week_went(self):
-        HorizonPlans(self.sched.state_db).put("door", "Fix the door", "n_home", "Home", period_of("week", MON),
-                                              slot=(MON + timedelta(days=3)).isoformat())
-        HorizonPlans(self.sched.state_db).put("paint", "Paint the hall", "n_home", "Home", period_of("week", MON))
-        self.sched.state_db.record_task_completed("paint", MON + timedelta(days=2))
-        text = self.hp.offer_session()
-        self.assertTrue(text.startswith("A new week. Last week: 1 of 2 done; slipped: Fix the door. For this week "
-                                        "I'd plan:"), text)
-
-    def test_a_declined_offer_isnt_pending(self):
-        self.hp.offer_session()
+    def test_a_proposal_asked_for_can_be_declined(self):
+        self.hp.propose(period_of("week", self.when.date()))
         self.hp.decline()
         self.assertIsNone(self.hp.pending())
 
-    def test_an_unanswered_offer_goes_stale(self):
-        self.hp.offer_session()
+    def test_an_unapplied_proposal_goes_stale(self):
+        self.hp.propose(period_of("week", self.when.date()))
         set_debug_time(at("15:00", 4))
         self.assertIsNone(self.hp.pending())
 
-    def test_nothing_to_plan_is_silent(self):
-        self.tasks[:] = [self.tasks[3]]  # only a someday item
-        self.build()
-        self.assertIsNone(self.hp.offer_session())
-
-    def test_the_month_comes_first_and_the_week_the_next_morning(self):
-        set_debug_time(at("10:00", 17))  # Sunday Nov 1
-        self.build()
-        self.assertTrue(self.hp.offer_session().startswith("A new month (November). For this month (November)"))
-        set_debug_time(at("10:00", 18))  # Monday Nov 2
-        self.build()
-        self.assertTrue(self.hp.offer_session().startswith("A new week."))
-
-    def test_the_background_offers_it_after_the_days_own_offer(self):
-        from thirties_core.background import BackgroundService
-        from thirties_core.inference import MockInferenceEngine
-        joplin = MagicMock()
-        joplin.fetch_tasks.return_value, joplin.fetch_active_notes.return_value = list(self.tasks), []
-        ListCatalog(self.sched.state_db).set_urgency("tax", "now", date(2026, 10, 16))  # a due date lives here
-        sent = []
-        svc = BackgroundService(self.sched.config, lambda t, b, k: sent.append((k, b)), scheduler=self.sched,
-                                joplin_engine=joplin, inference_engine=MockInferenceEngine(), sync_engine=MagicMock())
-        svc.today = lambda: self.when.date()
-        svc.bridge = MagicMock()
-        svc.horizon_session(self.when)
-        self.assertEqual(sent, [])  # the morning hasn't happened yet
-        from tests.fixtures import mark_up
-        mark_up(self.sched.state_db, self.when)  # the user's first message of the day
-        svc.rollover(self.when)  # nothing from yesterday; the day's own proposal may go out
-        sent[:] = [x for x in sent if x[0] != "rollover"]
-        assistant = svc.manager().tools.assistant
-        if assistant.proposals.pending():
-            svc.horizon_session(self.when)
-            self.assertEqual(sent, [])  # one offer at a time
-            assistant.proposals.decline()
-        svc.horizon_session(self.when)
-        # 11-06: the day's plan is applied at once; if it already put the week's only item on today, the week has
-        # nothing left to plan and the session stays quiet
-        on_today = {s.task_id for s in svc.manager().day_plan.spans if s.task_id}
-        if "tax" in on_today:
-            self.assertEqual(sent, [])
-            return
-        self.assertEqual([k for k, _ in sent], ["horizon"])
-        self.assertTrue(sent[0][1].startswith("📅 A new week."))
-        self.assertIn("A new week.", svc.manager().history()[-1]["content"])
-
-
-class TestSlmAnswersTheOffer(unittest.TestCase):
-
-    def setUp(self):
-        from tests.test_slm_brain import TASKS, FakeRuntime
-        from thirties_core.brains.slm.brain import SlmBrain
-        from thirties_core.conversation import ConversationManager
-        set_debug_time(at("10:00", 4))
-        self.addCleanup(set_debug_time, None)
-        self.rt = FakeRuntime()
-        self.sched = make_scheduler()
-        tasks = [copy.copy(t) for t in TASKS] + [item("door", "Fix the door")]  # never the shared items
-        HorizonCatalog(self.sched.state_db).set_item("door", "week")
-        plan, pending = self.sched.build_day_plan(DAY + timedelta(days=4))
-        self.m = ConversationManager(plan, tasks, pending, self.sched, active_notes=[], brain=None,
-                                     inference_engine=None)
-        self.m.brain = SlmBrain(self.m.tools, tasks=tasks, runtime=self.rt)
-        self.m._load(None)
-        self.m.add_assistant_message("📅 " + HorizonPlanner(self.m.tools).offer_session())
-
-    def say(self, text):
-        from tests.test_slm_brain import actions
-        self.rt.parse_replies.append(actions({"type": "chat"}))
-        self.m.send_user_message(text)
-        return self.m.last_raw_reply
-
-    def test_yes_applies_it(self):
-        self.assertIn("Planned for this week: Fix the door", self.say("yes please"))
-
-    def test_no_declines_it(self):
-        self.assertEqual(self.say("no thanks"), "Okay, no plan for it then. Ask any time.")
-        self.assertIsNone(HorizonPlanner(self.m.tools).pending())
 
 
 class TestSorters(unittest.TestCase):

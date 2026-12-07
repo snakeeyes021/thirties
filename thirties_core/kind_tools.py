@@ -6,7 +6,8 @@ morning proposal and the brains don't have to (AGENTS.md §7: "the kinds of item
 - ``kind_of(item)``: 'once', 'ongoing' or 'daily' for a planned item, a list item or a name (kinds.py);
 - ``is_moot(span, now)`` and ``settle_moot(plan, now)``: gone moot, and storing it as "unknown";
 - ``lasting_facts(title)``: what holds every day for an item by name (item_facts.py);
-- ``put_off_counts(span)``: whether not doing it counts as putting it off.
+- ``put_off_counts(span)``: whether not doing it counts as putting it off;
+- ``carries(item)``: whether, left undone, it waits for another day.
 
 The rules themselves live in kinds.py and item_facts.py; this only gathers what they need (the user's lists,
 routines, Today links and stored facts) from the services.
@@ -56,8 +57,9 @@ class KindTools:
         if self._db is None:
             return {"steps": set(), "roles": {}, "links": None, "lasting": None}
         routines = self._routines()
-        steps = {text.lower() for n in routines for text, _ in note_items(n)} | {n["title"].strip().lower()
-                                                                                for n in routines}
+        from thirties_core.step_times import key as step_key  # a step by name too, without a leading time
+        steps = {k for n in routines for text, _ in note_items(n) for k in (text.lower(), step_key(text))}
+        steps |= {n["title"].strip().lower() for n in routines}
         return {"steps": steps, "roles": ListCatalog(self._db).roles(), "links": TodayLinks(self._db),
                 "lasting": LastingFacts(self._db)}
 
@@ -65,8 +67,32 @@ class KindTools:
         """'once', 'ongoing' or 'daily' (kinds.py) for a planned item (EventSpan), a list item (TaskItem) or a
         name: the user's word if they gave one, else its list's role (a Today line's home list's), else the
         obvious wording, else once."""
-        from thirties_core.kinds import kind_of
         ctx = ctx or self._kind_context()
+        return self._kind_of_parts(self._item_and_home(item, ctx), ctx)
+
+    def carries(self, item: Any, ctx: Optional[Dict[str, Any]] = None) -> bool:
+        """Whether an item left undone waits for another day: a one-off (kinds.rolls_over) that is an item at all.
+        A line that only says what to do with the lines under it (list_reading.says_what_to_do) simply ends."""
+        from thirties_core.kinds import rolls_over
+        from thirties_core.list_reading import says_what_to_do
+        ctx = ctx or self._kind_context()
+        parts = self._item_and_home(item, ctx)
+        line = parts[2] if parts[2] is not None else parts[1]
+        if line is not None and says_what_to_do(line):
+            return False
+        return rolls_over(self._kind_of_parts(parts, ctx))
+
+    def _kind_of_parts(self, parts, ctx: Dict[str, Any]) -> str:
+        from thirties_core.kinds import kind_of
+        title, task, home, home_role, link = parts
+        names = [n for n in (title, task.title if task else None, home.title if home else None,
+                             link["home_title"] if link else None) if n]
+        stored = ctx["lasting"].kind_override(*names) if ctx["lasting"] is not None else ""
+        return kind_of(title, task, home=home, home_role=home_role, routine_steps=ctx["steps"], stored=stored)
+
+    def _item_and_home(self, item: Any, ctx: Dict[str, Any]):
+        """(title, list item, its home item, the home list's role, its Today link) for a planned item, a list item
+        or a name."""
         if isinstance(item, EventSpan):
             title = item.title
             task = next((t for t in self.s.tasks if item.task_id and t.id == item.task_id), None)
@@ -81,10 +107,7 @@ class KindTools:
         if link and (task is None or task.list_role in ("today", "")):
             home = next((t for t in self.s.tasks if t.id == link["home_id"]), None)
             home_role = (ctx["roles"].get(link["home_note_id"]) or {}).get("role", "")
-        names = [n for n in (title, task.title if task else None, home.title if home else None,
-                             link["home_title"] if link else None) if n]
-        stored = ctx["lasting"].kind_override(*names) if ctx["lasting"] is not None else ""
-        return kind_of(title, task, home=home, home_role=home_role, routine_steps=ctx["steps"], stored=stored)
+        return title, task, home, home_role, link
 
     def _link_kind(self, link: Dict[str, str], ctx: Dict[str, Any]) -> str:
         """The kind of a Today item's home item, from the link alone (the home item may be ticked already)."""
@@ -97,11 +120,12 @@ class KindTools:
         """Whether not doing this counts as putting it off (a daily item's doesn't)."""
         return put_off_counts(self.kind_of(span))
 
-    def _worked_on(self, task: TaskItem) -> str:
-        """Done on an ongoing item means a session: today's copy is ticked, the item itself stays open (B2)."""
+    def _worked_on(self, task: TaskItem, on_plan: bool = False) -> str:
+        """Done on an ongoing item means a session: today's copy is ticked, the item itself stays open.
+        ``on_plan``: log_outcome accepted the done on the plan this turn, so the tick follows the plan."""
         writer = self._writer()
         if task.list_role == "today":
-            return self._complete_backlog_task(task, for_good=False)
+            return self._complete_backlog_task(task, for_good=False, on_plan=on_plan)
         if writer is not None:
             self._tick_twin(task, writer)  # its Today copy, if it has one
             if writer.allowed and getattr(writer.cfg, "file_done", True) and not task.id.startswith("media:"):
@@ -136,29 +160,29 @@ class KindTools:
         from thirties_core import kinds
         plan = self._plan_of(span)
         return kinds.is_moot(span, now or self.pt._now(), self.kind_of(span, ctx), plan.day_end, plan.spans,
-                             self.pt._is_fixed(span))
+                             self.pt._is_fixed(span), self._relies(span))
+
+    def _relies(self, span: EventSpan) -> bool:
+        """It depends on someone else (traits.py): the clock never settles it."""
+        try:
+            from thirties_core.traits import relies_on
+            return bool(relies_on(self.pt, span))
+        except Exception:
+            return False
 
     def settle_moot(self, plan=None, now: Optional[datetime] = None,
                     ctx: Optional[Dict[str, Any]] = None) -> List[EventSpan]:
-        """Store what has gone moot with nothing said as "unknown" (not skipped, not put off), on one plan or on
-        yesterday's and today's. The background service runs this every tick; the morning before offering."""
-        from thirties_core import kinds
-        now = now or self.pt._now()
-        if plan is None:
-            today = self._today()
-            plans = [self._plan_peek(today - timedelta(days=1)), self._plan_peek(today)]
-        else:
-            plans = [plan]
-        changed: List[EventSpan] = []
-        for p in plans:
-            if not any(kinds.trackable(s) and s.status == SpanStatus.PLANNED and s.end_dt <= now for s in p.spans):
-                continue
-            ctx = ctx or self._kind_context()
-            changed += kinds.settle_moot(p.spans, now, p.day_end, lambda s: self.kind_of(s, ctx), self.pt._is_fixed,
-                                         self.pt._persist)
-        if changed:
-            logger.info("Gone moot, stored as unknown: %s.", ", ".join(s.title for s in changed))
-        return changed
+        """Runs auto_done (Python-only: items the user asked to finish by themselves). No kinds.settle_moot or
+        planning_tick — those are model decisions. Returns empty list (callers that read it get nothing)."""
+        try:
+            from thirties_core import in_progress
+            pt = self.pt
+            used_plan = plan or pt.day_plan
+            if used_plan is not None and pt.assistant is not None:
+                in_progress.tick(pt, used_plan, now)
+        except Exception:
+            pass
+        return []
 
     def lasting_facts(self, title: str):
         """What holds every day for an item by name (item_facts.Lasting; empty if nothing is known)."""

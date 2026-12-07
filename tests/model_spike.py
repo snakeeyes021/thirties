@@ -50,7 +50,32 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from thirties_core.brains.slm.llama_server import LlamaServerRuntime
-from thirties_core.brains.slm.parse import ACTION_SCHEMA, SYSTEM_PROMPT, build_context, extract_json, parse_actions
+from thirties_core.brains.slm.parse import extract_json
+
+# Design A schema stubs (retired pipeline; kept only for shared_repair's type-coercion table)
+try:
+    from thirties_core.brains.slm.parse import ACTION_SCHEMA, SYSTEM_PROMPT, build_context, parse_actions  # type: ignore[attr-defined]
+except ImportError:
+    ACTION_SCHEMA = {
+        "properties": {
+            "actions": {
+                "items": {
+                    "properties": {
+                        "alongside": {"type": "boolean"},
+                        "push": {"type": "boolean"},
+                        "minutes": {"type": "integer"},
+                        "count": {"type": "integer"},
+                        "option": {"type": "integer"},
+                    }
+                }
+            }
+        }
+    }
+    SYSTEM_PROMPT = ""
+    def build_context(*_a, **_kw):  # type: ignore[misc]
+        return ""
+    def parse_actions(_raw):  # type: ignore[misc]
+        return []
 from thirties_core.brains.slm.speed_probe import PROBE_MESSAGES, PROBE_SCHEDULE, describe, probe
 
 SPIKE = Path.home() / ".local" / "share" / "thirties" / "spike"

@@ -1,5 +1,6 @@
 """Unit tests for thirties_core.sync_engine."""
 
+from tests.fixtures import temp_dir
 import json
 import tempfile
 import unittest
@@ -127,6 +128,21 @@ Here is the sync data:
         self.assertIn("Acme", ProfileStore(desktop.state_db).sections()["Near-term goals"])
         self.assertEqual([n.text for n in MemoryStore(desktop.state_db).notes()], ["Probation items are maybes"])
 
+    def test_people_sync(self) -> None:
+        from datetime import timedelta
+        from thirties_core.people import People
+        laptop, desktop = make_scheduler(), make_scheduler()
+        sam = People(laptop.state_db).add("Sam Rivera")
+        People(laptop.state_db).update(sam, every_days=14)
+        People(laptop.state_db).log(sam, "call", DAY - timedelta(days=3))
+        self._sync_from(laptop.state_db, desktop.state_db)
+        there = People(desktop.state_db).find("Sam")
+        self.assertEqual([(p.name, p.every_days) for p in there], [("Sam Rivera", 14)])
+        self.assertEqual(there[0].last_any, DAY - timedelta(days=3))
+        People(desktop.state_db).log(there[0], "text", DAY)  # a contact logged on the other computer comes back
+        self._sync_from(desktop.state_db, laptop.state_db)
+        self.assertEqual(People(laptop.state_db).find("Sam")[0].last_any, DAY)
+
     def test_day_off_beats_a_device_that_never_saw_the_day(self) -> None:
         laptop, desktop = make_scheduler(), make_scheduler()
         laptop_plan, _ = laptop.build_day_plan(DAY)
@@ -167,19 +183,23 @@ Here is the sync data:
         self.assertIsNotNone(last_push)
 
     def test_pull_and_merge_sync(self) -> None:
-        # Local state: task-1 with deferred_count=1, allocated_thirties=2
+        # Local state: task-1 put off twice (two records), allocated_thirties=2
         self.state_db.upsert_task_history(
             TaskHistoryRecord(
                 task_id="task-1",
                 first_scheduled_date="2026-10-08",
                 last_scheduled_date="2026-10-09",
-                deferred_count=1,
+                deferred_count=0,
                 allocated_thirties=2,
             )
         )
+        today = date.today()
+        self.state_db.record_put_off("task-1", "skipped", span_id="s-both", from_day=today)
+        self.state_db.record_put_off("task-1", "skipped", span_id="s-here", from_day=today)
 
         # Remote payload from Device B:
-        # task-1 has deferred_count=3, allocated_thirties=4 (higher)
+        # task-1 has its own put-off records (one the same as ours) and a stored counter of 6 that is not read,
+        # allocated_thirties=4 (higher)
         # task-2 is a brand new task
         # 2026-10-11 is a new schedule
         remote_payload = {
@@ -201,7 +221,7 @@ Here is the sync data:
                         "task_id": "task-1",
                         "first_scheduled_date": "2026-10-07",  # earlier
                         "last_scheduled_date": "2026-10-10",   # later
-                        "deferred_count": 3,                   # higher
+                        "deferred_count": 6,                   # an old counter: never read
                         "allocated_thirties": 4,               # higher
                         "completed_date": None,
                     },
@@ -213,7 +233,13 @@ Here is the sync data:
                         "allocated_thirties": 1,
                         "completed_date": "2026-10-10",
                     },
-                }
+                },
+                "put_offs": [
+                    {"key": f"task-1|s-both|skipped|{today.isoformat()}", "task_id": "task-1", "kind": "skipped",
+                     "from_day": today.isoformat(), "at": "2026-10-10T15:00:00+00:00"},
+                    {"key": f"task-1|s-there|moved|{today.isoformat()}", "task_id": "task-1", "kind": "moved",
+                     "from_day": today.isoformat(), "at": "2026-10-10T15:00:00+00:00"},
+                ],
             },
             "conversations": {
                 "recent_summaries": [
@@ -236,10 +262,11 @@ Here is the sync data:
         self.assertTrue(ok)
         self.assertIn("device-laptop-b", msg)
 
-        # Verify task-1 merged with union max
+        # Verify task-1: put-offs are the union of both devices' records (3), never the larger counter (6 or 2)
         t1 = self.state_db.get_task_history("task-1")
         self.assertIsNotNone(t1)
         self.assertEqual(t1.deferred_count, 3)
+        self.assertEqual(self.state_db.deferred_counts()["task-1"], 3)
         self.assertEqual(t1.allocated_thirties, 4)
         self.assertEqual(t1.first_scheduled_date, "2026-10-07")
         self.assertEqual(t1.last_scheduled_date, "2026-10-10")
@@ -266,13 +293,13 @@ class TestFolderSync(unittest.TestCase):
         from thirties_core.scheduler import StateDatabase
         cfg = ThirtiesConfig()
         cfg.sync.mode, cfg.sync.enabled, cfg.sync.folder, cfg.sync.device_id = "folder", True, folder, name
-        db = StateDatabase(Path(tempfile.mkdtemp()) / "state.sqlite")
+        db = StateDatabase(Path(temp_dir("thirties_tmp_")) / "state.sqlite")
         return SyncEngine(config=cfg, state_db=db, joplin_engine=MagicMock()), db
 
     def test_two_computers_share_a_folder_without_clobbering(self):
         from datetime import datetime, timezone
         from thirties_core.models import EventSpan, SpanCategory
-        folder = tempfile.mkdtemp()
+        folder = temp_dir("thirties_tmp_")
         laptop, ldb = self._device("laptop", folder)
         desk, ddb = self._device("desk", folder)
         t = datetime(2026, 10, 15, 18, tzinfo=timezone.utc)

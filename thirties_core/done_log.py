@@ -33,6 +33,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from thirties_core.joplin_engine import CHECKBOX_REGEX, DONE_CHECKBOX_REGEX, HEADING_REGEX, item_id
+from thirties_core.item_ids import line_ids
 from thirties_core.note_edits import HeadingTrail, item_end
 from thirties_core.scheduler import utc_now_iso
 
@@ -140,37 +141,58 @@ def merge_done_bodies(older: str, newer: str) -> str:
 
 def _merge_duplicates(api, db, title: str, notes: List[Dict[str, Any]]) -> Optional[str]:
     """Several notes for one month (and merged copies that gained lines since): everything goes into the oldest
-    live one. Returns its id, or None if that couldn't be done (and nothing more was changed). Each write is
-    logged like every other Joplin write."""
+    live one. Returns its id, or None if that couldn't be done. Each write is version-checked like every other
+    Joplin write: both notes are read again just before writing, and if either changed meanwhile (a line ticked
+    back, or one synced in from another device) the merge starts again from fresh copies, so nothing is written
+    over. Each write is logged."""
     from thirties_core.joplin_writeback import WriteLog
-    full = []
-    for n in notes:
-        got = api.get_note(n["id"], fields="id,title,body,created_time")
-        if got:
-            full.append({**n, **got})
-    live = sorted((n for n in full if n.get("title") == title), key=lambda n: (n.get("created_time") or 0, n["id"]))
-    if not live:
-        return None
-    keep = live[0]
-    extra = live[1:] + [n for n in full if n.get("title") == title + MERGED_SUFFIX and _blocks(n.get("body") or "")[1]]
+    fields = "id,title,body,created_time,updated_time"
+
+    def same(note: Dict[str, Any]) -> bool:
+        fresh = api.get_note(note["id"], fields="id,body,updated_time")
+        return bool(fresh) and fresh.get("body") == note.get("body") and \
+            fresh.get("updated_time") == note.get("updated_time")
     log = WriteLog(db)
-    body = keep.get("body") or ""
-    for other in extra:
+    keep_id = None
+    for _ in range(3 + len(notes)):  # one copy merged per pass, plus room to start over if one changes
+        full = []
+        for n in notes:
+            got = api.get_note(n["id"], fields=fields)
+            if got:
+                full.append({**n, **got})
+        live = sorted((n for n in full if n.get("title") == title),
+                      key=lambda n: (n.get("created_time") or 0, n["id"]))
+        if not live:
+            return None
+        keep = live[0]
+        keep_id = keep["id"]
+        extra = live[1:] + [n for n in full if n.get("title") == title + MERGED_SUFFIX
+                            and _blocks(n.get("body") or "")[1]]
+        if not extra:
+            return keep_id
+        other = extra[0]
+        body = keep.get("body") or ""
         merged = merge_done_bodies(body, other.get("body") or "")
         op = {"op": "merge_done_notes", "into": keep["id"], "from": other["id"], "title": title}
+        if not (same(keep) and same(other)):
+            continue  # one of them changed while the merge was worked out: start again from fresh copies
         if merged != body:
             ok = api.update_note(keep["id"], {"body": merged})
             log.record(op, title, ok, "the other copy's lines, in date order", body, merged, note_id=keep["id"])
             if not ok:
                 return None
-            body = merged
+        if not same(other):
+            continue  # it gained a line meanwhile: merged again, from fresh copies, before it's emptied
         pointer = (f"Merged into the older \"{title}\" note (two devices each made one before syncing). Nothing is "
                    f"left here; this note can be deleted.\n")
         ok = api.update_note(other["id"], {"title": title + MERGED_SUFFIX, "body": pointer})
         log.record(op, other.get("title") or title, ok, "emptied, pointing at the older note",
                    other.get("body") or "", pointer, note_id=other["id"])
         logger.info("Merged the duplicate Done note %s into %s", other["id"], keep["id"])
-    return keep["id"]
+        notes = [n for n in notes if n["id"] != other["id"]] + [{**other, "title": title + MERGED_SUFFIX}]
+    else:
+        return None  # the notes kept changing: nothing more is written; tried again next time
+    return keep_id
 
 
 def dropped_line(day: date, title: str, list_title: str, why: str = "") -> str:
@@ -178,10 +200,14 @@ def dropped_line(day: date, title: str, list_title: str, why: str = "") -> str:
 
 
 def done_note_id(api, db, month: str, create: bool = True, title_tpl: str = DONE_NOTE_TITLE,
-                 key_prefix: str = "done_note") -> Optional[str]:
+                 key_prefix: str = "done_note", chosen: bool = True) -> Optional[str]:
     """The id of the month's Done note, made (with the Thirties notebook) the first time it's needed. Joplin must
     be up. The note is marked "ignore", so it's never read as a list. It's looked for by title before one is made,
     and when Joplin has synced in a second one (two devices each made it), they're merged into the older one."""
+    if chosen and title_tpl == DONE_NOTE_TITLE:  # the note the user chose for done items, while it's in Joplin
+        picked = chosen_done_note(api, db)       #
+        if picked is not None:
+            return picked
     key = f"{key_prefix}:{month}"
     cached = db.get_sync_meta(key)
     title = title_tpl.format(month=month)
@@ -221,6 +247,45 @@ def done_note_id(api, db, month: str, create: bool = True, title_tpl: str = DONE
     return note_id
 
 
+def chosen_done_note(api, db) -> Optional[str]:
+    """The id of the note the user chose for done items (list_settings.done_note), if it's still in Joplin and
+    isn't one of their lists; None otherwise (the month's Done note then). It's marked "ignore" unless the user
+    gave it a role, so its dated lines are never read as things to do."""
+    from thirties_core.list_settings import done_note
+    chosen = done_note(db)
+    if not chosen:
+        return None
+    try:
+        got = api.get_note(chosen["id"], fields="id,title")
+    except Exception:
+        got = None
+    if not got or not got.get("id"):
+        logger.warning("The chosen done note isn't in Joplin; filing in the month's Done note")
+        return None
+    from thirties_core.lists import ListCatalog
+    catalog = ListCatalog(db)
+    had = catalog.roles().get(chosen["id"])
+    if had and had.get("role") not in ("ignore", "reference"):
+        logger.warning("The chosen done note is one of the user's lists (%s); filing in the month's Done note",
+                       had.get("role"))
+        return None  # never file done lines into a list or a routine
+    if not had or had.get("role") != "ignore":
+        catalog.set_role(chosen["id"], "ignore", got.get("title") or chosen.get("title", ""), source="user")
+    return chosen["id"]
+
+
+def done_note_ids(api, db, month: str) -> List[str]:
+    """Where a filed line may be, to take it back out: the chosen note, then the month's Done note."""
+    out = []
+    chosen = chosen_done_note(api, db)
+    if chosen:
+        out.append(chosen)
+    monthly = done_note_id(api, db, month, create=False, chosen=False)
+    if monthly and monthly not in out:
+        out.append(monthly)
+    return out
+
+
 def file_done_op(note_id: str, title: str, list_title: str, day: date, occurrence: int = 0) -> Dict[str, Any]:
     return {"op": "file_done", "note_id": note_id, "title": title, "occurrence": occurrence,
             "list_title": list_title, "day": day.isoformat(), "month": day.strftime("%Y-%m"),
@@ -228,10 +293,26 @@ def file_done_op(note_id: str, title: str, list_title: str, day: date, occurrenc
 
 
 def file_dropped_op(note_id: str, title: str, list_title: str, day: date, occurrence: int = 0,
-                    why: str = "") -> Dict[str, Any]:
-    return {"op": "file_dropped", "note_id": note_id, "title": title, "occurrence": occurrence,
-            "list_title": list_title, "day": day.isoformat(), "month": day.strftime("%Y-%m"), "why": why,
-            "key": filed_key(note_id, title, day.isoformat() + "|dropped")}
+                    why: str = "", ticked: bool = False) -> Dict[str, Any]:
+    """``ticked``: the line is already ticked in its list (closed by the user, with a drop word or under a dropped
+    heading), and ``occurrence`` counts ticked copies."""
+    op = {"op": "file_dropped", "note_id": note_id, "title": title, "occurrence": occurrence,
+          "list_title": list_title, "day": day.isoformat(), "month": day.strftime("%Y-%m"), "why": why,
+          "key": filed_key(note_id, title, day.isoformat() + "|dropped")}
+    if ticked:
+        op["ticked"] = True
+    return op
+
+
+def dropped_ticks(body: str) -> Dict[str, str]:
+    """Ticked lines that say they were dropped, not done (a drop word on the line, or a dropped heading above it;
+    list_reading.py): their text, lowered, and why ("" when only the heading says so)."""
+    from thirties_core.list_reading import DROPPED, read_note
+    out: Dict[str, str] = {}
+    for ln in read_note(body).lines:
+        if ln.ticked and ln.state == DROPPED:
+            out[ln.text.strip().lower()] = ln.reading.dropped
+    return out
 
 
 def worked_on_op(title: str, list_title: str, day: date) -> Dict[str, Any]:
@@ -266,6 +347,13 @@ def ticked_to_file(body: str) -> List[tuple]:
             continue
         found.append((text, n))
     return [(text, n) for text, n in found if counts[text.lower()] == 1]
+
+
+def _named_in(text: str, lines: set) -> bool:
+    """A line's name (its words without the notes on it) is one of these lines, or theirs."""
+    from thirties_core.list_reading import read_text
+    name = read_text(text, ticked=True).name.strip().lower()
+    return bool(name) and any(name in (x, read_text(x).name.strip().lower()) for x in lines)
 
 
 class DoneLog:
@@ -373,15 +461,23 @@ class DoneLog:
         by hand in the Done note go back to their lists. Returns what moved, for the log. Runs while Joplin is up
         (every couple of minutes, from the background service)."""
         from thirties_core.lists import ListCatalog
-        writer = assistant._writer()
-        if writer is None or not writer.allowed or not getattr(writer.cfg, "file_done", True):
-            return []
         if not assistant._joplin_up():
             return []
+        # --- a line Thirties ticked and the user unticked: not done after all (unticked.py; it writes nothing) ---
+        from thirties_core.unticked import not_done_after_all
+        try:
+            undone = not_done_after_all(self.db, assistant)
+        except Exception as e:
+            logger.warning("Couldn't check for lines unticked by hand: %s", e)
+            undone = []
+        # --- end not done after all ---
+        writer = assistant._writer()
+        if writer is None or not writer.allowed or not getattr(writer.cfg, "file_done", True):
+            return undone
         roles = ListCatalog(self.db).roles()
         now, today = assistant.pt._now(), assistant._today()
         completed = self.db.completed_since(today - timedelta(days=2))
-        moved: List[str] = []
+        moved: List[str] = list(undone)
         for note in assistant._joplin_notes():
             role = (roles.get(note["id"]) or {}).get("role")
             if role not in FILED_ROLES:
@@ -390,19 +486,27 @@ class DoneLog:
             open_now = {m.group(2).strip().lower() for m in map(CHECKBOX_REGEX.match, body.splitlines()) if m}
             before = self.snapshot(note["id"])
             pending = self.seen_ticked(note["id"])
+            dropped = dropped_ticks(body)  # ticked, but closed as dropped: filed in Dropped, not Done
             for text in pending & open_now:  # unticked again before it was filed
                 self.forget_seen(note["id"], text)
             for text, n in ticked_to_file(body):
                 low = text.lower()
-                ours = any(item_id(note["id"], text, k) in completed for k in range(3))
-                if not (low in pending or ours or (before is not None and low in before)):
+                ours = bool(line_ids(self.db, note["id"], text) & completed) or any(
+                    item_id(note["id"], text, k) in completed for k in range(3))
+                # a drop word typed onto the line as it was ticked ("- cancelled"): it was open under its name
+                was_open = before is not None and (low in before or (low in dropped and _named_in(text, before)))
+                if not (low in pending or ours or was_open):
                     continue  # ticked before Thirties ever saw it open: history, not news
                 if self._daily(assistant, text):
                     continue  # done means done today: it stays on its list for tomorrow (B2)
                 seen, day = self.first_seen(note["id"], text, now, today)
                 if now - seen < FILE_AFTER:
                     continue
-                status, msg = writer.submit(file_done_op(note["id"], text, note.get("title", ""), day, n))
+                if low in dropped:
+                    op = file_dropped_op(note["id"], text, note.get("title", ""), day, n, why=dropped[low], ticked=True)
+                else:
+                    op = file_done_op(note["id"], text, note.get("title", ""), day, n)
+                status, msg = writer.submit(op)
                 if status in ("done", "queued"):
                     self.forget_seen(note["id"], text)
                     moved.append(f"filed {text} from {note.get('title', '')}")
@@ -425,8 +529,11 @@ class DoneLog:
         """A line unticked in the Done note means "not done after all": the item goes back to its list."""
         out = []
         months = sorted({r["month"] for r in self.filed()}, reverse=True)[:2]
-        for month in months:
-            note_id = self.db.get_sync_meta(f"done_note:{month}")
+        from thirties_core.list_settings import done_note
+        chosen = (done_note(self.db) or {}).get("id")  # the note the user chose for done items, too
+        places = [(month, nid) for month in months
+                  for nid in dict.fromkeys(x for x in (self.db.get_sync_meta(f"done_note:{month}"), chosen) if x)]
+        for month, note_id in places:
             note = writer.api.get_note(note_id, fields="id,title,body") if note_id else None
             if not note:
                 continue
@@ -476,6 +583,6 @@ def clear_completed(db, task_id: str) -> None:
 
 
 __all__ = ["DoneLog", "MERGED_SUFFIX", "merge_done_bodies", "DONE_NOTEBOOK", "DONE_NOTE_TITLE", "FILED_ROLES",
-           "FILE_AFTER", "done_note_id", "done_line",
+           "FILE_AFTER", "done_note_id", "done_note_ids", "chosen_done_note", "done_line",
            "file_done_op", "worked_on_op", "ticked_to_file", "clear_completed", "filed_key", "file_dropped_op",
-           "dropped_line", "DROPPED_NOTE_TITLE"]
+           "dropped_line", "DROPPED_NOTE_TITLE", "dropped_ticks"]

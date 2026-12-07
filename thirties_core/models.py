@@ -110,6 +110,11 @@ class EventSpan:
     # Someone else's calendar event, shown for context only ("show only" calendars): it takes no time, is never
     # asked about and never moves anything (O1: the user's partner's rehearsals).
     shown_only: bool = False
+    # Whose calendar it's on, when not only the user's ("Jamie's calendar"), and whether it's shared with the user
+    # (on their plan, also someone else's); ask: someone else's event to ask about once (others_events.py).
+    whose: str = ""
+    shared: bool = False
+    ask: str = ""
     status: SpanStatus = SpanStatus.PLANNED
     notes: str = ""
     # What actually happened, once known. time_source says how reliable the times are:
@@ -121,6 +126,16 @@ class EventSpan:
     # The original plan, kept when an outcome moves the span to when it really happened.
     planned_start: Optional[datetime] = None
     planned_end: Optional[datetime] = None
+    # A start or end the user stated for this item when they placed it ("put the parcel drop at 4:45"), kept as
+    # the time itself: shown to the minute while the item is still there (given_times.py). A time Thirties
+    # picks is never kept here, and once the item moves the kept time no longer matches and stops counting.
+    given_start: Optional[datetime] = None
+    given_end: Optional[datetime] = None
+    # Saying an item is still going only records the fact: the last time the user said it was going (a known time
+    # the activity was occurring), and the end they expect when they said one (what a done-by-itself item is logged
+    # at). Neither moves or stretches anything (in_progress.py).
+    last_going: Optional[datetime] = None
+    expected_end: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         if self.start_dt.timestamp() >= self.end_dt.timestamp():
@@ -159,6 +174,8 @@ class EventSpan:
             "is_firm": self.is_firm,
             "tentative": self.tentative,
             "shown_only": self.shown_only,
+            "whose": self.whose,
+            "shared": self.shared,
             "status": self.status.value,
             "notes": self.notes,
             "actual_start": self.actual_start.isoformat() if self.actual_start else None,
@@ -166,6 +183,10 @@ class EventSpan:
             "time_source": self.time_source,
             "planned_start": self.planned_start.isoformat() if self.planned_start else None,
             "planned_end": self.planned_end.isoformat() if self.planned_end else None,
+            "given_start": self.given_start.isoformat() if self.given_start else None,
+            "given_end": self.given_end.isoformat() if self.given_end else None,
+            "last_going": self.last_going.isoformat() if self.last_going else None,
+            "expected_end": self.expected_end.isoformat() if self.expected_end else None,
         }
 
     @classmethod
@@ -182,6 +203,8 @@ class EventSpan:
             is_firm=data.get("is_firm", False),
             tentative=data.get("tentative", False),
             shown_only=data.get("shown_only", False),
+            whose=data.get("whose", ""),
+            shared=data.get("shared", False),
             status=SpanStatus(data.get("status", "planned")),
             notes=data.get("notes", ""),
             actual_start=datetime.fromisoformat(data["actual_start"]) if data.get("actual_start") else None,
@@ -189,6 +212,10 @@ class EventSpan:
             time_source=data.get("time_source", ""),
             planned_start=datetime.fromisoformat(data["planned_start"]) if data.get("planned_start") else None,
             planned_end=datetime.fromisoformat(data["planned_end"]) if data.get("planned_end") else None,
+            given_start=datetime.fromisoformat(data["given_start"]) if data.get("given_start") else None,
+            given_end=datetime.fromisoformat(data["given_end"]) if data.get("given_end") else None,
+            last_going=datetime.fromisoformat(data["last_going"]) if data.get("last_going") else None,
+            expected_end=datetime.fromisoformat(data["expected_end"]) if data.get("expected_end") else None,
         )
 
 
@@ -212,7 +239,20 @@ class TaskItem:
     urgency: str = ""                     # now / soon / whenever / someday (lists.URGENCIES), once known
     due: str = ""                         # ISO date it's due by, if the user gave one
     horizon: str = ""                     # day / week / month / year / someday (horizons.HORIZONS), once known
+    guessed: bool = False                 # that urgency / horizon is only a guess (horizons.HorizonCatalog.guessed)
     occurrence: int = 0                   # which copy of the same text in its note (0 = the first open one)
+    # How its line reads (list_reading.py). ``title`` stays the whole line: it's the item's link to its note.
+    line_kind: str = ""                   # entry / group / question / link ("" for items not from a checklist)
+    name: str = ""                        # the line without its notes ("" when that's the whole line)
+    notes: List[Dict[str, str]] = field(default_factory=list)  # split off the line: estimate, blocker, when...
+    state: str = ""                       # dropped / on_hold / leftover / option... ("" for a plain open entry)
+    blocker: str = ""                     # what it's waiting for, if anything
+    blocker_last_step: bool = False       # ...and that only holds up its last step (sending), not the rest
+    path: List[str] = field(default_factory=list)  # the names of the lines it's nested under, top first
+    children_done: int = 0                # entries nested directly under it: ticked,
+    children_total: int = 0               # and in all (a container while some are open)
+    progress: str = ""                    # what the note's body shows: not_started / started / drafting / ready
+    estimate_minutes: int = 0             # a time estimate written on the line
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -242,6 +282,8 @@ class DayPlan:
     spans: List[EventSpan] = field(default_factory=list)
     is_finalized: bool = False
     notes: str = ""
+    calendar_unread: List[str] = field(default_factory=list)  # calendars that couldn't be read ("": all of them)
+    holidays: List[str] = field(default_factory=list)  # the day's holidays, by name (calendars marked "holidays")
 
     # --- canvas ---
 

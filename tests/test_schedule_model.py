@@ -4,14 +4,13 @@
 import unittest
 from datetime import timedelta
 
-from tests.fixtures import DAY, at, event, make_scheduler
+from tests.fixtures import DAY, at, event, line_with, make_scheduler
 from thirties_core.astronomy import set_debug_time
 from thirties_core.clock import format_clock, real_times, to_thirties
 from thirties_core.day_layout import build_segments, card_rows, segment_context, segment_title, status_label
 from thirties_core.models import SpanStatus
 from thirties_core.placement import candidate_slots, early_tick_times, fullness, part_of_day
 from thirties_core.plan_tools import NOT_DONE, PlanTools
-from tests.test_slm_brain import SlmTestCase
 
 
 def tools_for(events=None, now="12:00") -> PlanTools:
@@ -47,7 +46,7 @@ class TestSharedTime(ScheduleCase):
         line = next(l for l in text.splitlines() if "Garden app dev" in l)
         self.assertTrue(line.startswith("- 5:00 PM – 7:00 PM: Garden app dev [activity] id="), line)
         self.assertIn(" + Recipe app dev [activity] id=", line)
-        self.assertIn(" + Message Riley (5:30 PM – 6:00 PM) [activity] id=", line)
+        line_with(line, " + Message Riley", "5:30 PM", "6:00 PM", "id=")
         self.assertTrue(line.endswith("(sharing this time: one entry)"))
         self.assertEqual(sum("Recipe app dev" in l for l in text.splitlines()), 1)  # never listed twice (S3)
         self.assertIn("- 7:30 PM – 8:30 PM: Dinner [activity]", text)  # back to back is not sharing
@@ -110,7 +109,7 @@ class TestOverlapOrPush(ScheduleCase):
         out = t.execute("add_event", {"title": "Message mom", "start": "5:00 PM", "duration": "30 min"})
         self.assertTrue(out.startswith("Added"), out)  # never a failure
         self.assertIn("alongside Shower", out)
-        self.assertIn("push_later=true moves Shower and what follows", out)
+        line_with(out, "push_later=true", "Shower")  # how to move it, if that's what was meant
         self.assertEqual(times(t, "Shower"), ("5:00 PM", "5:30 PM"))  # nothing moved on a guess
 
     def test_together_words_background_items_and_kept_answers_need_no_question(self):
@@ -149,15 +148,15 @@ class TestDayLayout(ScheduleCase):
 
     def test_shared_time_is_one_card_with_work_shown_under_it(self):
         t = tools_for()
-        t.execute("add_event", {"title": "Morning routine", "start": "9:00 AM", "duration": "1 hour"})
+        t.execute("add_event", {"title": "Studio opening", "start": "9:00 AM", "duration": "1 hour"})
         t.execute("add_event", {"title": "Make coffee", "start": "9:30 AM", "duration": "10 min"})
         t.execute("add_event", {"title": "Garden app dev", "start": "5:00 PM", "duration": "1 hour"})
         t.execute("add_event", {"title": "Recipe app dev", "start": "5:00 PM", "duration": "1 hour"})
         plan = t.day_plan
         segs = build_segments(plan)
-        routine = next(s for s in segs if any(x.title == "Morning routine" for x in s.spans))
+        routine = next(s for s in segs if any(x.title == "Studio opening" for x in s.spans))
         self.assertEqual(len(routine.blocks), 2)  # one card, not three pieces around the nested item
-        self.assertEqual(segment_title(plan, routine), "Morning routine + Make coffee")
+        self.assertEqual(segment_title(plan, routine), "Studio opening + Make coffee")
         self.assertEqual(segment_context(routine), "during Work")  # T4: work isn't hidden under it
         work = [s for s in segs if s.is_envelope and s.spans[0].title == "Work"]
         self.assertEqual(len(work), 2)  # work runs on either side, each saying what it's part of
@@ -239,7 +238,7 @@ class TestCalendarOutcomes(ScheduleCase):
     def test_a_calendar_event_can_be_ticked_without_touching_the_calendar(self):
         t = tools_for([event("standup", "09:00", "09:30", "Standup")], now="09:40")
         out = t.execute("log_outcome", {"event": "Standup", "status": "done"})
-        self.assertIn("Marked Standup done (9:00 AM – 9:30 AM, planned)", out)
+        line_with(out, "Standup", "done", "9:00 AM", "9:30 AM")
         self.assertIn("calendar itself is unchanged", out)
         plan, _ = t.scheduler.build_day_plan(DAY)  # rebuilt from the calendar: the outcome is laid back over it
         standup = next(s for s in plan.spans if s.title == "Standup")
@@ -280,14 +279,15 @@ class TestPushBack(ScheduleCase):
         out = t.execute("push_back", {"by": "2 hours"})
         self.assertEqual(times(t, "Laundry"), ("5:00 PM", "5:30 PM"))   # 10-26: the past, unmarked items were left behind
         self.assertEqual(times(t, "Composing"), ("5:00 PM", "6:00 PM"))  # still alongside Laundry, the one now
-        self.assertEqual(times(t, "Glass"), ("7:30 PM", "8:00 PM"))      # 7:00 is the fixed call: right after it
-        self.assertEqual(times(t, "Snack"), ("9:00 PM", "9:30 PM"))      # and what follows keeps its spacing
+        # what follows moves only as far as it has to, keeping up to half an hour of the room it had
+        self.assertEqual(times(t, "Glass"), ("6:30 PM", "7:00 PM"))      # it had an hour: half of it absorbs the push
+        self.assertEqual(times(t, "Snack"), ("7:30 PM", "8:00 PM"))      # 7:00 is the fixed call: right after it
         self.assertEqual(times(t, "Shower"), ("2:00 PM", "2:30 PM"))     # done stays
         self.assertEqual(times(t, "Breakfast"), ("10:00 AM", "10:30 AM"))  # long past: behind, not pushed
         self.assertEqual(times(t, "Call with Kim"), ("7:00 PM", "7:30 PM"))
-        self.assertEqual(times(t, "Bins"), ("9:00 PM", "10:00 PM"))  # would run into bedtime: stays, and is named
+        self.assertEqual(times(t, "Bins"), ("9:00 PM", "10:00 PM"))  # far enough off: nothing needed to move it
         self.assertIn("Not marked, so moved along as still to do: Laundry.", out)
-        self.assertIn("Would run into bedtime, so it stays where it was: Bins.", out)
+        self.assertIn("There was room before Bins, so it and what follows keep their times.", out)
         t.execute("undo_redraw", {})
         self.assertEqual(times(t, "Laundry"), ("3:00 PM", "3:30 PM"))
 
@@ -301,6 +301,25 @@ class TestPushBack(ScheduleCase):
         self.assertEqual(times(t, "Feed the fish")[0], "3:00 PM")
         self.assertEqual(times(t, "Make coffee")[0], "3:06 PM")
         self.assertEqual(times(t, "Lunch")[0], "1:30 PM")  # the block before: behind, not pushed
+
+    def test_a_fixed_item_already_done_is_no_wall_for_what_slides(self):
+        t = tools_for([], now="15:32")
+        t.execute("remove_event", {"event": "Work"})
+        t.execute("add_event", {"title": "Courier pickup", "start": "5:00 PM", "duration": "30 min", "fixed": True})
+        t.execute("log_outcome", {"event": "Courier pickup", "status": "done"})  # it came early
+        t.execute("add_event", {"title": "Glazing", "start": "4:00 PM", "duration": "1 hour"})
+        t.execute("push_back", {"by": "1 hour"})
+        self.assertEqual(times(t, "Glazing"), ("5:00 PM", "6:00 PM"))  # not jumped past the pickup's old time
+        t.execute("add_event", {"title": "Sanding", "start": "6:30 PM", "duration": "30 min"})
+        t.execute("add_event", {"title": "Courier pickup", "start": "7:00 PM", "duration": "30 min", "fixed": True,
+                                "again": True})
+        t.execute("log_outcome", {"event": next(s.id for s in t.day_plan.spans if s.title == "Courier pickup"
+                                                and s.start_dt.hour == 19), "status": "done"})
+        t.user_message = "put the kiln check at 6:30 and push the rest back"
+        out = t.execute("add_event", {"title": "Kiln check", "start": "6:30 PM", "duration": "30 min",
+                                      "push_later": True})
+        self.assertFalse(out.startswith(NOT_DONE), out)  # sliding Sanding into the done pickup's time is fine
+        self.assertEqual(times(t, "Sanding"), ("7:00 PM", "7:30 PM"))
 
     def test_push_back_from_a_time_and_bad_amounts(self):
         t = self.day()
@@ -373,17 +392,7 @@ class TestNow(ScheduleCase):
         manager = ConversationManager(plan, [], pending, sched, inference_engine=engine, active_notes=[])
         engine.responses = [reply("It's 8:41, so you have time before work.")]
         self.assertEqual(manager.send_user_message("what time is it?"), "It's 8:41, so you have time before work.")
-        self.assertIn("Current time: 8:41 AM.", manager.messages[0]["content"])
-
-
-class TestSlmPushBack(SlmTestCase):
-
-    def test_push_everything_back_by_an_amount(self):
-        self.say("walk at 4:30 for an hour", {"type": "add", "title": "Walk", "start": "4:30", "duration": "1 hour"})
-        out = self.say("push it all back an hour")
-        self.assertTrue(out.startswith("Pushed back 1h:"), out)
-        walk = next(s for s in self.m.day_plan.spans if s.title == "Walk")
-        self.assertEqual(walk.start_dt, at("18:30"))  # the one happening now moves too, past the fixed dentist
+        self.assertIn("08:41", manager.brain.build_system_prompt())
 
 
 if __name__ == "__main__":

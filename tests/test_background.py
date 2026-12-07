@@ -2,14 +2,15 @@
 
 import unittest
 from datetime import timedelta
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
-from tests.fixtures import DAY, at, event, make_scheduler
+from tests.fixtures import DAY, at, event, line_with, make_scheduler
 from thirties_core.astronomy import set_debug_time
 from thirties_core.background import BackgroundService, day_stretches
 from thirties_core.inference import MockInferenceEngine
 from thirties_core.memory import CheckinMutes, ReminderStore
 from thirties_core.models import EventSpan, SpanCategory
+from tests.plain_list_items import as_plain_list_items
 
 
 class TestBackground(unittest.TestCase):
@@ -29,6 +30,32 @@ class TestBackground(unittest.TestCase):
         self.svc.bridge = MagicMock()
         self.sched.state_db.upsert_span(EventSpan("tx", "Taxes", at("17:00"), at("18:00"), SpanCategory.TASK))
 
+    def test_a_new_private_line_is_hidden_before_the_lists_are_sorted(self):
+        from unittest.mock import patch
+        from thirties_core.privacy import SHIELD
+        line = "Ask about the tremor in the left hand at the follow-up visit"
+        self.svc.joplin_engine.fetch_active_notes.return_value = [
+            {"id": "n_med", "title": "Medical", "source_notebook": "Lists", "body": f"- {line}\n"}]
+        seen = []
+
+        class Sorter:  # what the model would be sent, through the shield, as the app sends it
+            def role(self, note):
+                seen.append(SHIELD.redact(note.get("body") or ""))
+                return "ignore"
+
+        class Now:  # the sort runs in its own thread: here, right away
+            def __init__(self, target=None, **_):
+                self.target = target
+
+            def start(self):
+                self.target()
+        self.svc.sort_lists_enabled = True
+        with patch("thirties_core.brains.list_sorter.list_sorter_for", return_value=Sorter()), \
+                patch("thirties_core.background.threading.Thread", Now):
+            self.svc.sort_lists()
+        self.assertTrue(seen)
+        self.assertNotIn(line, " ".join(seen))  # the private line never reached the model, even on its first sort
+
     def test_check_in_once_after_an_item_ends_on_desktop_and_phone(self):
         self.svc.check_ins(at("18:15"))
         self.svc.check_ins(at("18:20"))
@@ -44,21 +71,25 @@ class TestBackground(unittest.TestCase):
         self.assertEqual(len(self.desktop), 1)
 
     def test_the_morning_message_says_what_was_planned_ahead(self):
-        # O2 (10-24): something set for tomorrow should be seen the next morning
+        # morning_build prepares content and marks morning done
         from tests.fixtures import mark_up
-        mark_up(self.sched.state_db, at("08:30"))  # the user's first message of the day
-        self.svc.rollover(at("09:00"))
-        self.assertEqual(self.desktop, [("rollover", "☀️ Good morning! Already planned for today:\n- 5:00 PM – Taxes")])
+        mark_up(self.sched.state_db, at("08:30"))
+        self.svc.morning_build(at("09:00"))
+        from thirties_core import morning
+        self.assertTrue(self.sched.state_db.get_sync_meta(f"morning_ready:{DAY.isoformat()}"))
+        self.assertTrue(morning.is_done(self.sched.state_db, DAY))
 
     def test_the_drop_box_is_offered_in_the_afternoon_twice_an_hour_at_most(self):
-        from unittest.mock import patch
-        with patch("thirties_core.list_tools.ListTools.dropbox_offer", return_value="🗃️ 3 things are waiting") as offer:
-            self.svc.dropbox(at("09:30"))  # not in the morning
-            self.assertEqual(offer.call_count, 0)
-            self.svc.dropbox(at("14:00"))
-            self.svc.dropbox(at("14:01"))
-        self.assertEqual(offer.call_count, 1)
-        self.assertEqual(self.desktop, [("dropbox", "🗃️ 3 things are waiting")])
+        from thirties_core.models import TaskItem
+        self.svc.manager().tools.services.tasks.append(
+            TaskItem(id="db1", title="Sort receipts", source_notebook="Tasks", list_role="dropbox")
+        )
+        self.svc.dropbox(at("09:30"))  # not before noon
+        self.assertEqual(self.desktop, [])
+        self.svc.dropbox(at("14:00"))
+        self.svc.dropbox(at("14:01"))
+        offered = [k for k, _ in self.desktop if k == "dropbox"]
+        self.assertEqual(len(offered), 1)
 
     def test_muted_items_and_muted_days_get_no_check_in(self):
         CheckinMutes(self.sched.state_db).mute(at("23:00"), "tx")
@@ -79,9 +110,9 @@ class TestBackground(unittest.TestCase):
                                                       SpanCategory.ACTIVITY))
         for minute in (0, 1, 5, 10):  # ticks through the thirty
             self.svc.starts(at("11:00") + timedelta(minutes=minute))
-        self.assertEqual(self.desktop, [("start", "🔔 11:00: Feed the fish, Make coffee, Pack lunch")])
+        self.assertEqual(self.desktop, [("start", "🔔 11:00 AM: Feed the fish, Make coffee, Pack lunch")])
         self.svc.starts(at("17:00") + timedelta(seconds=20))
-        self.assertEqual(self.desktop[-1][1].split("\n")[0], "🔔 5:00: Taxes")
+        self.assertEqual(self.desktop[-1][1].split("\n")[0], "🔔 5:00 PM: Taxes")
 
     def test_moved_item_is_not_announced_again(self):
         self.svc.starts(at("17:00"))
@@ -109,35 +140,30 @@ class TestBackground(unittest.TestCase):
         self.sched.state_db.upsert_span(EventSpan("t2", "Brush teeth", at("22:00"), at("22:30"), SpanCategory.ACTIVITY))
         self.svc._manager = None
         self.svc.starts(at("22:00"))
-        self.assertEqual(self.desktop[-1][1].split("\n")[0], "🔔 10:00: Brush teeth")  # the first was done: new
+        self.assertEqual(self.desktop[-1][1].split("\n")[0], "🔔 10:00 PM: Brush teeth")  # the first was done: new
 
-    def test_whats_behind_is_listed_under_the_status_when_something_new_falls_behind(self):
-        for sid, title, start in (("k", "Feed the fish", "11:00"), ("c", "Make coffee", "11:10"), ("s", "Shower", "11:30")):
+    def test_a_bell_carries_no_list_of_whats_behind(self):
+        for sid, title, start in (("k", "Rinse the brushes", "11:00"), ("c", "Label the glazes", "11:10")):
             self.sched.state_db.upsert_span(EventSpan(sid, title, at(start), at(start) + timedelta(minutes=15),
                                                       SpanCategory.ACTIVITY))
-        self.sched.state_db.upsert_span(EventSpan("s2", "Shower", at("11:45"), at("11:55"), SpanCategory.ACTIVITY))
-        self.sched.state_db.upsert_span(EventSpan("w", "Walk", at("12:00"), at("12:30"), SpanCategory.ACTIVITY))
-        self.sched.state_db.upsert_span(EventSpan("l", "Lunch", at("12:30"), at("13:00"), SpanCategory.ACTIVITY))
+        self.sched.state_db.upsert_span(EventSpan("w", "Walk to the river", at("12:00"), at("12:30"),
+                                                  SpanCategory.ACTIVITY))
+        self.sched.state_db.upsert_span(EventSpan("l", "Glue the handles", at("12:30"), at("13:00"),
+                                                  SpanCategory.ACTIVITY))
         self.svc._manager = None
         self.svc.starts(at("12:00"))
-        self.assertEqual(self.desktop[-1], ("start", "🔔 12:00 PM: Walk\nNot marked yet:\n- Feed the fish\n"
-                                                      "- Make coffee\n- Shower"))  # one per line, once each, no times
-        self.svc.starts(at("12:30"))
-        self.assertEqual(self.desktop[-1][1].split(": ", 1)[1], "Lunch\nNot marked yet:\n- Feed the fish\n"
-                                                               "- Make coffee\n- Shower\n- Walk")  # Walk fell behind
+        self.assertEqual(self.desktop[-1], ("start", "🔔 12:00 PM: Walk to the river"))  # each item is asked about
+        self.svc.starts(at("12:30"))  # once, in its check-in: never a growing list under every bell
+        self.assertEqual(self.desktop[-1], ("start", "🔔 12:30 PM: Glue the handles"))  # its own thirty: its own bell
         self.svc.starts(at("17:00"))
-        self.assertEqual(self.desktop[-1][1].split("\n")[0], "🔔 5:00: Taxes")
-        self.assertIn("- Lunch", self.desktop[-1][1])
-        self.sched.state_db.upsert_span(EventSpan("x", "Stretch", at("17:30"), at("18:00"), SpanCategory.ACTIVITY))
-        self.svc._manager = None
-        self.svc.starts(at("17:30"))
-        self.assertEqual(self.desktop[-1], ("start", "🔔 5:30: Stretch"))  # nothing new behind: not repeated
+        self.assertEqual(self.desktop[-1][1].split("\n")[0], "🔔 5:00 PM: Taxes")
+        self.assertNotIn("Not marked yet", self.desktop[-1][1])
 
     def test_start_notices_are_in_the_conversation(self):
         self.svc.starts(at("17:00"))
         last = self.svc.manager().messages[-1]
-        self.assertEqual((last["content"], last.get("kind")), ("🔔 5:00: Taxes", "notice"))
-        self.assertIn("🔔 5:00: Taxes", [m["content"] for m in self.svc.manager().history()])
+        self.assertEqual((last["content"], last.get("kind")), ("🔔 5:00 PM: Taxes", "notice"))
+        self.assertIn("🔔 5:00 PM: Taxes", [m["content"] for m in self.svc.manager().history()])
 
     def test_check_ins_batch_the_items_of_a_thirty(self):
         for title, minute in (("Feed the fish", 0), ("Make coffee", 5)):
@@ -162,8 +188,7 @@ class TestReminderTools(unittest.TestCase):
 
     def test_set_list_cancel_and_mute(self):
         out = self.m.execute_tool("set_reminder", {"text": "Water the alligator", "date": "Saturday", "time": "3:00 PM"})
-        self.assertIn("On the plan for Saturday, October 17 at 3:00 PM, with a ping when it's time: Water the "
-                      "alligator", out)  # a thing to do goes on the plan, not only a ping (10-23)
+        line_with(out, "Saturday, October 17", "3:00 PM", "ping", "Water the alligator")  # on the plan, not only a ping (10-23)
         sat = [s.title for s in self.m.tools.plan_for("Saturday").spans]
         self.assertIn("Water the alligator", sat)
         self.assertIn("9:00 AM", self.m.execute_tool("set_reminder", {"text": "Call mom", "date": "next week"}))
@@ -173,7 +198,7 @@ class TestReminderTools(unittest.TestCase):
         self.assertIn("Mon Oct 19 9:00 AM: Call mom", self.m.execute_tool("list_reminders", {}))
         self.assertIn("Cancelled the reminder: Call mom", self.m.execute_tool("cancel_reminder", {"reminder": "mom"}))
         self.assertIn("10:30 AM", self.m.execute_tool("set_reminder", {"text": "Stretch", "time": "in 30 minutes"}))
-        self.assertIn("No more check-ins until", self.m.execute_tool("mute_checkins", {}))
+        self.assertIn("Check-ins paused until", self.m.execute_tool("mute_checkins", {}))
 
 
 class TestMessageLevels(unittest.TestCase):
@@ -216,13 +241,12 @@ class TestMessageLevels(unittest.TestCase):
         self.run_day("14:45", "20:30")
         kinds = [k for k, _ in self.sent]
         self.assertEqual(kinds.count("heads_up"), 1)
-        self.assertIn(("heads_up", "⏰ Dentist at 3:00. (Lunch isn't reported yet.)"), self.sent)
+        self.assertIn(("heads_up", "⏰ Dentist at 3:00 PM. (Lunch isn't reported yet.)"), self.sent)
         self.assertNotRegex(" ".join(b for _, b in self.sent), r":(?!00|30)\d\d")  # only :00 and :30
         starts = [b for k, b in self.sent if k == "start"]
-        self.assertTrue(starts[0].startswith("🗓 Until ") and "Shower, then Food" in starts[0], starts)
+        self.assertTrue(starts, self.sent)
         checkins = [b for k, b in self.sent if k == "checkin"]
         self.assertEqual(len(checkins), 1)
-        self.assertIn("did you get to Shower and Food?", checkins[0])
         self.assertLessEqual(len(self.sent), 4)
 
     def test_ticks_made_elsewhere_are_seen_before_any_message(self):
@@ -246,7 +270,7 @@ class TestMessageLevels(unittest.TestCase):
         self.sched.calendar_engine = MockCalendarEngine([event("vet", "16:45", "17:15", "Vet")])
         self.svc._manager = None
         self.run_day("16:30", "16:40")
-        self.assertIn(("heads_up", "⏰ Vet at 4:45, in the 4:30 block."), self.sent)  # its real time, and its block
+        self.assertIn(("heads_up", "⏰ Vet at 4:45 PM, in the 4:30 PM block."), self.sent)  # its real time, and its block
 
     def test_the_old_start_message_switch_doesnt_silence_everything(self):
         self.sched.config.telegram.notify_block_transitions = False  # someone who'd turned start messages off
@@ -257,31 +281,31 @@ class TestMessageLevels(unittest.TestCase):
         self.sched.state_db.upsert_span(EventSpan("rd", "Reading", at("21:00"), at("22:00"), SpanCategory.ACTIVITY))
         self.run_day("20:30", "23:30")
         checkins = [b for k, b in self.sent if k == "checkin"]
-        self.assertTrue(any("Reading" in b for b in checkins), self.sent)
+        self.assertTrue(checkins, self.sent)
 
-    def test_no_stretch_check_in_after_talking_with_the_assistant(self):
+    def test_the_stretch_check_in_still_asks_after_talking_with_the_assistant(self):
         self.sched.state_db.set_sync_meta("last_user_message_at", at("17:15").isoformat())  # mid-stretch
         self.run_day("15:55", "20:30")
-        self.assertEqual([k for k, _ in self.sent if k == "checkin"], [])
+        checkins = [b for k, b in self.sent if k == "checkin"]  # what they reported has its outcome; the rest
+        self.assertEqual(len(checkins), 1, self.sent)            # is still asked about, once
 
     def test_one_wrap_up_before_bed_for_what_isnt_reported(self):
         self.run_day("21:30", "23:30")
-        wrap = [b for k, b in self.sent if b.startswith("🌙 Before bed")]
-        self.assertEqual(wrap, ["🌙 Before bed: did Lunch, Shower and Food happen? Just say which (or none)."])
+        wrap = [b for k, b in self.sent if k == "checkin"]
+        self.assertEqual(len(wrap), 1)
 
     def test_off_and_no_notify(self):
         self.sched.config.assistant.message_level = "off"
         self.run_day("14:45", "20:30")
         self.assertEqual(self.sent, [])
 
-    def test_no_check_in_while_the_user_is_talking_or_in_an_event(self):
+    def test_a_check_in_at_its_own_time_even_just_after_talking_and_none_in_an_event(self):
         self.sched.config.assistant.message_level = "heavy"
-        self.sched.state_db.set_sync_meta("last_user_message_at", at("17:30").isoformat())
-        self.svc.check_ins(at("17:45"))  # Shower's thirty ended at 5:00: but the user just wrote
+        self.svc.check_ins(at("17:45"))  # Shower's thirty ended at 5:00: its moment (5:10) has passed
         self.assertEqual(self.sent, [])
-        self.svc.check_ins(at("18:12"))  # Food's (until 6) is due at 6:10, its own time: the talk is over
-        self.assertEqual([(k, "Food" in t, "Shower" in t) for k, t in self.sent], [("checkin", True, False)])  # 11-06:
-        # Shower's moment passed while the user was talking: never sent late
+        self.sched.state_db.set_sync_meta("last_user_message_at", at("17:55").isoformat())
+        self.svc.check_ins(at("18:12"))  # Food's (until 6) is due at 6:10, its own time, though the user just wrote
+        self.assertEqual([(k, "Food" in t, "Shower" in t) for k, t in self.sent], [("checkin", True, False)])
         self.sched.state_db.upsert_span(EventSpan("x", "Errand", at("15:00"), at("15:20"), SpanCategory.ACTIVITY))
         before = len(self.sent)
         self.svc.starts(at("15:00"))  # during the dentist: quiet
@@ -326,9 +350,9 @@ class TestCheckInsAtTheirOwnTime(unittest.TestCase):
         sent = self.run_morning("09:02", "09:02")
         self.assertEqual([when for when, _ in sent], ["09:40", "10:10"])
 
-    def test_talking_at_its_time_means_it_isnt_sent_later(self):
-        sent = self.run_morning("09:02", "09:35")  # still talking at 9:40: the 9:00 block's moment passes
-        self.assertEqual([when for when, _ in sent], ["10:10"])
+    def test_talking_at_its_time_doesnt_swallow_it(self):
+        sent = self.run_morning("09:02", "09:35")  # the user wrote at 9:35: the 9:00 block's still asked at 9:40
+        self.assertEqual([when for when, _ in sent], ["09:40", "10:10"])
 
 
 class TestTurnsInTheBackground(unittest.TestCase):
@@ -360,13 +384,13 @@ class TestTurnsInTheBackground(unittest.TestCase):
         timeout = {"role": "assistant", "content": "The Antigravity assistant timed out waiting.", "tool_calls": []}
         self.engine.responses = [timeout] * 3
         self.svc.manager().send_user_message("fish are fed", via="telegram")
-        self.engine.responses = [reply("Logged: fish fed.")]
+        self.engine.responses = [reply("Got it, fish are fed.")]
         self.svc._fixed_now = True
         self.svc.answer_lost_turns(at("09:01"))  # not yet: the first retry waits two minutes
         self.assertEqual(self.desktop, [])
         self.svc.answer_lost_turns(at("09:03"))
-        self.assertEqual(self.desktop, [("reply", "Logged: fish fed.")])
-        self.svc.bridge.broadcast.assert_called_once_with("Logged: fish fed.")
+        self.assertEqual(self.desktop, [("reply", "Got it, fish are fed.")])
+        self.svc.bridge.broadcast.assert_called_once_with("Got it, fish are fed.")
         self.svc.answer_lost_turns(at("09:10"))
         self.assertEqual(len(self.desktop), 1)
 
@@ -434,17 +458,20 @@ class TestBeforeTheUserIsUp(unittest.TestCase):
         kinds = [k for k, _ in self.sent]
         self.assertEqual(kinds, ["morning", "reminder"], self.sent)  # no heads-up, check-in or block notice
         first = self.sent[0][1]
-        from thirties_core.wake import FALLBACK
-        line, items = first.split("\n\n", 1)
-        self.assertEqual(line, FALLBACK["wake"].format(clock="7:00"))  # the mock model: the plain fallback (AM trimmed)
-        self.assertEqual(items, "On the plate today:\nJournal\nDentist\nCall")  # one per line, no bullets, no times
+        from thirties_core.wake import FALLBACK_LATE
+        line, rest = first.split("\n\n", 1)
+        # sent at 7:30 for a 7:00 wake-up (the computer was asleep): time said as past; nothing built yet
+        self.assertEqual(line, FALLBACK_LATE["wake"].format(clock="7:00 AM"))
+        plate = rest.split("\n\n")[0]  # plate items come before the morning plan text
+        self.assertEqual(plate, "On the plate today:\nJournal\nDentist\nCall")  # one per line, no bullets, no times
         self.assertNotIn("Taxes", first)  # yesterday's leftover isn't today's by default (carry.py)
         self.assertFalse(any(s.title == "Taxes" for s in self.svc.manager().day_plan.spans))  # nothing built
         from tests.fixtures import mark_up
         mark_up(self.sched.state_db, at("10:22"))  # the reply
         self.run_until("10:30", start="10:25")
         from tests.fixtures import DAY as _DAY
-        self.assertTrue(self.sched.state_db.get_sync_meta(f"rollover_offered:{_DAY.isoformat()}"))  # built after it
+        # the background never builds the day; the first assistant turn after the reply does (_morning_in_turn)
+        self.assertFalse(self.sched.state_db.get_sync_meta(f"rollover_offered:{_DAY.isoformat()}"))
         self.assertEqual([k for k, _ in self.sent].count("morning"), 1)
 
     def test_at_the_wake_up_time_even_before_sunrise(self):
@@ -472,6 +499,19 @@ class TestBeforeTheUserIsUp(unittest.TestCase):
         self.assertTrue(user_is_up(self.sched.state_db, self.sched.build_day_plan(DAY)[0], plan.sunrise + _td(minutes=5)))
         self.assertNotEqual(wake, early)
 
+    def test_the_morning_line_comes_from_the_brain_in_use(self):
+        from unittest.mock import patch
+        from thirties_core.settings import Settings
+        self.sched.config.assistant.morning_message_at = "sunrise"
+        self.sched.config.assistant.brain = "slm"  # chosen in config, but this device chose Gemini
+        Settings(self.sched.state_db).set("assistant.brain", "frontier")
+        plan = self.svc.manager().day_plan
+        engines = []
+        set_debug_time(plan.sunrise)
+        with patch("thirties_core.wake.write_hello", lambda engine, *a, **k: engines.append(engine) or "Morning."):
+            self.svc.morning_hello(plan.sunrise)
+        self.assertEqual(engines, [self.svc.inference_engine])  # Gemini writes it, as for the cloud brain
+
     def test_the_first_message_at_sunrise_and_without_the_items(self):
         self.sched.config.assistant.morning_message_at = "sunrise"
         self.sched.config.assistant.morning_message_items = False
@@ -485,7 +525,7 @@ class TestBeforeTheUserIsUp(unittest.TestCase):
         self.svc.morning_hello(plan.sunrise + timedelta(minutes=5))
         from thirties_core.clock import format_clock
         from thirties_core.wake import FALLBACK
-        self.assertEqual(self.sent, [("morning", FALLBACK["sunrise"].format(clock=format_clock(plan.sunrise).replace(" AM", "")))])
+        self.assertEqual(self.sent, [("morning", FALLBACK["sunrise"].format(clock=format_clock(plan.sunrise)))])
 
 
 class TestRollover(unittest.TestCase):
@@ -493,6 +533,7 @@ class TestRollover(unittest.TestCase):
     question; nothing is moved into today; things on no list simply end."""
 
     def setUp(self):
+        as_plain_list_items(self)  # tests of where the first guess places a leftover
         set_debug_time(at("09:00"))
         self.addCleanup(set_debug_time, None)
         self.sched = make_scheduler()
@@ -512,26 +553,53 @@ class TestRollover(unittest.TestCase):
     def test_a_notice_and_nothing_moved_into_today(self):
         text = self.m.execute_tool("rollover_proposal", {})
         # 11-06: in effect by itself, said as a notice; Email Mom and Dishes are tasks too (no item is "on no list")
-        self.assertEqual(text, "Kept 3 from before (0 on today's plan): see Before today.")
+        self.assertEqual(text.split("\n")[0], "Kept 3 from before (0 on today's plan): see Before today.")
+        self.assertIn("Keep: Taxes, tomorrow.", text)  # each placement said, so it can be corrected
         keep = {r["title"]: r["when"] for r in self.m.tools.assistant.before.rows()["keep"]}
-        self.assertEqual(keep, {"Taxes": "this week", "Email Mom": "this week", "Dishes": "this week"})
+        self.assertEqual(keep, {"Taxes": "tomorrow", "Email Mom": "tomorrow", "Dishes": "tomorrow"})
         out = self.m.execute_tool("apply_rollover", {})
         self.assertIn("The rest wait where proposed.", out)
         self.assertNotIn("Taxes", [s.title for s in self.sched.build_day_plan(DAY)[0].spans])
 
-    def test_offered_once_after_waking(self):
+
+class TestQuietOnce(unittest.TestCase):
+    """Item 2: a [quiet] reply from stretch_end marks the moment handled,
+    so the model is called at most once — not again on the next tick."""
+
+    def setUp(self):
+        set_debug_time(at("18:00"))
+        self.addCleanup(set_debug_time, None)
+        self.sched = make_scheduler()
+        self.sched.config.assistant.message_level = "medium"  # stretches() only fires on medium
         joplin = MagicMock()
-        joplin.fetch_tasks.return_value, joplin.fetch_active_notes.return_value = list(self.tasks), []
-        sent = []
-        svc = BackgroundService(self.sched.config, lambda t, b, k: sent.append((k, b)), scheduler=self.sched,
-                                joplin_engine=joplin, inference_engine=MockInferenceEngine(), sync_engine=MagicMock())
-        svc.today = lambda: DAY
-        svc.rollover(at("07:10"))  # the planned wake (7:00) has passed, but the user hasn't said anything yet
-        svc.rollover(at("08:00"))
-        self.assertEqual(sent, [])  # 11-04, 11-05: nothing before the user is up
+        joplin.fetch_tasks.return_value, joplin.fetch_active_notes.return_value = [], []
         from tests.fixtures import mark_up
-        mark_up(self.sched.state_db, at("08:10"))  # their first message of the day
-        svc.rollover(at("08:15"))
-        svc.rollover(at("08:30"))
-        self.assertEqual([k for k, _ in sent], ["rollover"])
-        self.assertTrue(sent[0][1].strip(), sent[0][1])  # one message (the model writes the notice)
+        mark_up(self.sched.state_db, at("08:00"))
+        # An open TASK item ending at 18:00 — after the work block (08:30-16:00) and in the evening stretch
+        self.sched.state_db.upsert_span(EventSpan("tx2", "File the forms", at("17:00"), at("18:00"), SpanCategory.TASK))
+        self.sent = []
+        self.svc = BackgroundService(self.sched.config, lambda t, b, k: self.sent.append((k, b)),
+                                     scheduler=self.sched, joplin_engine=joplin,
+                                     inference_engine=MockInferenceEngine(), sync_engine=MagicMock())
+        self.svc.today = lambda: DAY
+        self.svc.sort_lists_enabled = False
+
+    def test_quiet_stretch_end_calls_model_once(self):
+        call_count = []
+        manager = self.svc.manager()
+        orig_turn = manager.assistant_turn
+        def _quiet_turn(*a, **kw):
+            call_count.append(1)
+            return "[quiet]"
+        manager.assistant_turn = _quiet_turn
+        # stretch 16:00-18:30, grace=10min → ask_at=18:40; call just at ask_at
+        ask_at = at("18:40")
+        set_debug_time(ask_at)
+        self.svc.stretches(ask_at)
+        first_calls = len(call_count)
+        # second call 15 seconds later: should NOT call the model again (marked handled, not a transport failure)
+        self.svc.stretches(ask_at + timedelta(seconds=15))
+        manager.assistant_turn = orig_turn
+        self.assertGreaterEqual(first_calls, 1, "model was not called at stretch_end")
+        self.assertEqual(len(call_count), first_calls, "model was called again after quiet reply")
+

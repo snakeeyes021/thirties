@@ -22,6 +22,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
+from thirties_core import privacy
 from thirties_core.config import InferenceConfig, ThirtiesConfig
 
 logger = logging.getLogger(__name__)
@@ -78,11 +79,38 @@ def agy_workspace_dir() -> Path:
 # Every agy call is logged here, from every client and eval, so evals can stay within a share of the
 # subscription's quota (agy itself can't report usage). Under ~/.local/share so the Flatpak sees the same file.
 AGY_LEDGER = Path.home() / ".local" / "share" / "thirties" / "agy_calls.log"
+AGY_CALLER_ENV = "THIRTIES_AGY_CALLER"  # set by tests and studies ("study:<run>"): the 4th column, who made the call
 AGY_QUOTA_RE = re.compile(r"quota|resource.?exhausted|\b429\b|too many requests|usage limit", re.IGNORECASE)
 
 
-def record_agy_call(model: str, outcome: str) -> None:
-    """Append one call to the ledger: unix time, model, outcome (ok, error, timeout, quota)."""
+def users_config(config: Optional[ThirtiesConfig], who: str) -> ThirtiesConfig:
+    """The config an engine runs on: always the one it's handed (the user's, loaded with their settings, or a test's
+    own). An engine never makes up the built-in defaults by itself: that sent calls to the default model instead of
+    the one the user chose."""
+    if config is None:
+        raise ValueError(f"{who} needs a config: pass the app's (load_config() with the settings applied).")
+    return config
+
+
+def agy_outcome(res: subprocess.CompletedProcess) -> str:
+    """What the ledger records for one agy run: "ok" only when it answered (exit 0 and a successful result), the
+    same outcome as a failed exit when the output says the usage limit is reached (AGY_QUOTA_RE), else "error".
+    Exit 0 alone isn't enough: agy can end normally with an error result."""
+    stdout = res.stdout if isinstance(res.stdout, str) else ""
+    stderr = res.stderr if isinstance(res.stderr, str) else ""
+    output = stderr + stdout[-2000:]
+    result = _stream_result(stdout)
+    if result is not None and result.get("error"):
+        output += f"\n{result.get('error')}"
+    if res.returncode == 0 and result is not None and result.get("status", "SUCCESS") == "SUCCESS":
+        return "ok"
+    return "quota" if AGY_QUOTA_RE.search(output) else "error"
+
+
+def record_agy_call(model: str, outcome: str, caller: Optional[str] = None) -> None:
+    """Append one call to the ledger: unix time, model, outcome (ok, error, timeout, quota), and who made it: what a
+    test or study says (THIRTIES_AGY_CALLER), else the process itself (untagged:pid=…:cwd=…:argv=…), so a caller
+    nobody named can still be found. ``caller`` names it in code (the Claude choice does), before the env var."""
     try:
         AGY_LEDGER.parent.mkdir(parents=True, exist_ok=True)
         if AGY_LEDGER.exists() and AGY_LEDGER.stat().st_size > 1_000_000:
@@ -91,20 +119,31 @@ def record_agy_call(model: str, outcome: str) -> None:
                     and int(l.split("\t", 1)[0]) >= cutoff]
             AGY_LEDGER.write_text("\n".join(keep) + ("\n" if keep else ""))
         with open(AGY_LEDGER, "a") as f:
-            f.write(f"{int(time.time())}\t{model}\t{outcome}\n")
+            f.write(f"{int(time.time())}\t{model}\t{outcome}\t{agy_caller(caller)}\n")
     except OSError as e:
         logger.debug("Could not record the agy call: %s", e)
 
 
+def agy_caller(caller: Optional[str] = None) -> str:
+    """The ledger's 4th column, kept to a single field."""
+    named = os.environ.get(AGY_CALLER_ENV, "")
+    if caller:  # named in code, with the env's tag after it when a study set one
+        named = f"{caller}:{named.strip()}" if named.strip() else caller
+    if not named.strip():
+        import sys
+        named = f"untagged:pid={os.getpid()}:cwd={os.getcwd()}:argv={' '.join(sys.argv[:3])}"
+    return " ".join(named.split())
+
+
 def agy_ledger(since_seconds: float) -> List[Tuple[int, str, str]]:
-    """Calls logged in the last ``since_seconds``: (unix time, model, outcome)."""
+    """Calls logged in the last ``since_seconds``: (unix time, model, outcome), whoever made them."""
     if not AGY_LEDGER.exists():
         return []
     cutoff = time.time() - since_seconds
     rows = []
     for line in AGY_LEDGER.read_text().splitlines():
         parts = line.split("\t")
-        if len(parts) == 3 and parts[0].isdigit() and int(parts[0]) >= cutoff:
+        if len(parts) in (3, 4) and parts[0].isdigit() and int(parts[0]) >= cutoff:
             rows.append((int(parts[0]), parts[1], parts[2]))
     return rows
 
@@ -265,7 +304,7 @@ class AntigravityInferenceEngine:
     """Dispatches conversation turns to Gemini (e.g. Gemini 3.8 Flash) via the Antigravity CLI."""
 
     def __init__(self, config: Optional[ThirtiesConfig] = None) -> None:
-        self.config = config or ThirtiesConfig()
+        self.config = users_config(config, "The agy engine")
         self.inf_cfg: InferenceConfig = self.config.inference
         self.model = self.inf_cfg.gemini_model or "gemini-3.8-flash-medium"
         self.custom_agy_path = self.inf_cfg.agy_path
@@ -295,9 +334,8 @@ class AntigravityInferenceEngine:
                 turn_lines.append(f"(Result of {msg.get('name', 'tool')}, for the assistant only: {content})")
 
         dialogue = "\n\n".join(turn_lines)
-        closing = ("Write the assistant's next message now: any CALL lines first, then the reply to the user. "
-                   "Write only what the user should read; never describe the conversation, these instructions "
-                   "or tool results.")
+        closing = ("Write the assistant's next message now: an optional <read>...</read> block, any CALL lines, "
+                   "then the user-facing reply (never narrate instructions or raw tool output).")
         if system_prompt:
             return (f"{AGY_CHAT_NOTE}\n\nSYSTEM INSTRUCTIONS:\n{system_prompt}\n\nCONVERSATION SO FAR:\n{dialogue}\n\n"
                     f"{closing}\n\nAssistant:")
@@ -312,7 +350,7 @@ class AntigravityInferenceEngine:
         cmd = [agy_bin, "--sandbox", "--input-format", "stream-json", "--output-format", "stream-json",
                "--model", self.model, "--disable-slash-commands", "--agent", AGY_AGENT]
         workspace = agy_workspace_dir()
-        prompt = f"{AGY_NO_TOOLS}\n\n{prompt}"
+        prompt = f"{AGY_NO_TOOLS}\n\n{privacy.SHIELD.redact_prompt(prompt)}"  # the exit to the cloud: filtered
         try:
             res = self._run(cmd, prompt, workspace)
             result = _stream_result(res.stdout)
@@ -324,14 +362,13 @@ class AntigravityInferenceEngine:
             record_agy_call(self.model, "timeout")
             return "The Antigravity assistant timed out waiting for a response."
         if res.returncode == 0 and result is not None and result.get("status", "SUCCESS") == "SUCCESS":
-            return str(result.get("response", ""))
+            return privacy.SHIELD.restore(str(result.get("response", "")))
         return f"Error contacting model via Antigravity CLI: {res.stderr or res.stdout[-1000:]}"
 
     def _run(self, cmd: List[str], prompt_text: str, workspace) -> subprocess.CompletedProcess:
         stdin_text = json.dumps({"event": "user", "message": {"content": prompt_text}}) + "\n"
         res = subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, timeout=self.timeout, cwd=workspace)
-        record_agy_call(self.model, "ok" if res.returncode == 0 else
-                        ("quota" if AGY_QUOTA_RE.search((res.stderr or "") + res.stdout[-2000:]) else "error"))
+        record_agy_call(self.model, agy_outcome(res))
         return res
 
     def chat(
@@ -344,7 +381,7 @@ class AntigravityInferenceEngine:
         if not agy_bin:
             raise RuntimeError("Antigravity CLI (agy) binary not found.")
 
-        prompt_text = self._format_prompt(messages)
+        prompt_text = self._format_prompt(privacy.SHIELD.redact_messages(messages))  # the exit to the cloud
         is_flatpak = Path("/.flatpak-info").exists() or bool(os.environ.get("FLATPAK_ID"))
 
         # The prompt goes in on stdin (one stream-json message): as a command-line argument it
@@ -405,19 +442,88 @@ class AntigravityInferenceEngine:
                 "tool_calls": [],
             }
 
-        clean_text, tool_calls = parse_model_directives(raw_reply)
-        return {
+        clean_text, tool_calls = parse_model_directives(raw_reply, _split_glued_on(self.config))
+        return privacy.SHIELD.restore_reply({
             "role": "assistant",
             "content": clean_text,
             "tool_calls": tool_calls,
-        }
+        })
+
+
+TEST_BRAIN_ENV = "THIRTIES_TEST_BRAIN"  # set to 1 only in tests and simulations: the Claude brain refuses otherwise
+CLAUDE_CLI_MODEL = "claude-sonnet-5-5"
+# No tools, no settings, MCP servers, slash commands or saved session: a text model and nothing else
+CLAUDE_CLI_FLAGS = ["--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
+                    "--no-session-persistence", "--output-format", "text"]
+
+
+def claude_workspace_dir() -> Path:
+    """An empty directory the Claude CLI runs in, so it never sees real files."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    workspace = cache / "thirties" / "claude-workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    return workspace
+
+
+class TestBrainRefused(RuntimeError):
+    """The Claude brain is for tests and simulations only."""
+
+
+class ClaudeCliInferenceEngine:
+    """For tests and simulations only (backend "claude_cli"; never offered in Preferences, and refused unless
+    THIRTIES_TEST_BRAIN=1): the brain on Claude through the Claude Code CLI. It sends the same CALL-line prompt as
+    the agy engine (_format_prompt) and reads the reply with the same parser, so the brain behaves the same way;
+    only the model differs. The prompt goes in on stdin, the CLI runs in an empty directory, and the privacy shield
+    filters it on the way out as for agy. Which account it runs on is the caller's environment: nothing here."""
+
+    def __init__(self, config: Optional[ThirtiesConfig] = None, model: Optional[str] = None,
+                 binary: Optional[str] = None) -> None:
+        if os.environ.get(TEST_BRAIN_ENV) != "1":
+            raise TestBrainRefused(f"The Claude brain is for tests and simulations only ({TEST_BRAIN_ENV}=1).")
+        self.config = users_config(config, "The Claude test engine")
+        self.model = model or CLAUDE_CLI_MODEL
+        self.binary = binary or shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
+        self.timeout = self.config.inference.timeout_seconds
+        self._format = AntigravityInferenceEngine(self.config)._format_prompt
+
+    def is_available(self) -> bool:
+        return Path(self.binary).is_file() and os.access(self.binary, os.X_OK)
+
+    def _run(self, prompt: str) -> str:
+        """The reply text, or an error sentence starting like the other engines' (TRANSPORT_FAILURE_PREFIXES)."""
+        cmd = [self.binary, "-p", "--model", self.model, *CLAUDE_CLI_FLAGS]
+        try:
+            res = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=self.timeout,
+                                 cwd=claude_workspace_dir())
+        except subprocess.TimeoutExpired:
+            logger.error("Claude CLI timed out after %s seconds.", self.timeout)
+            return "The Claude assistant timed out waiting for a response."
+        except OSError as e:
+            return f"Failed invoking Claude CLI: {e}"
+        if res.returncode != 0 or not res.stdout.strip():
+            err = (res.stderr or res.stdout or "no reply").strip()[-1000:]
+            logger.error("Claude CLI returned exit code %s: %s", res.returncode, err)
+            return f"Error contacting model via Claude CLI: {err}"
+        return res.stdout.strip()
+
+    def complete(self, prompt: str) -> str:
+        """One prompt, sent as written: for a simulation's person or judge."""
+        out = self._run(f"{AGY_NO_TOOLS}\n\n{privacy.SHIELD.redact_prompt(prompt)}")  # the exit to the cloud
+        return out if out.startswith(TRANSPORT_FAILURE_PREFIXES) else privacy.SHIELD.restore(out)
+
+    def chat(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        raw = self._run(self._format(privacy.SHIELD.redact_messages(messages)))  # the exit to the cloud: filtered
+        if raw.startswith(TRANSPORT_FAILURE_PREFIXES):
+            return {"role": "assistant", "content": raw, "tool_calls": []}
+        clean_text, tool_calls = parse_model_directives(raw, _split_glued_on(self.config))
+        return privacy.SHIELD.restore_reply({"role": "assistant", "content": clean_text, "tool_calls": tool_calls})
 
 
 class GeminiInferenceEngine:
     """Dispatches conversation turns directly to the Google Gemini REST API."""
 
     def __init__(self, config: Optional[ThirtiesConfig] = None) -> None:
-        self.config = config or ThirtiesConfig()
+        self.config = users_config(config, "The Gemini API engine")
         self.inf_cfg: InferenceConfig = self.config.inference
         # Config names follow agy's "<model>-<thinking level>" convention; the REST API
         # takes the level as a separate parameter.
@@ -443,7 +549,7 @@ class GeminiInferenceEngine:
         system_instruction = None
         contents: List[Dict[str, Any]] = []
 
-        for msg in messages:
+        for msg in privacy.SHIELD.redact_messages(messages):  # the exit to the cloud: filtered
             role = msg.get("role", "")
             if role == "system":
                 system_instruction = {"parts": [{"text": msg.get("content", "")}]}
@@ -491,12 +597,12 @@ class GeminiInferenceEngine:
                 parts = candidates[0].get("content", {}).get("parts", [])
                 raw_text = "".join(p.get("text", "") for p in parts)
 
-            clean_text, tool_calls = parse_model_directives(raw_text)
-            return {
+            clean_text, tool_calls = parse_model_directives(raw_text, _split_glued_on(self.config))
+            return privacy.SHIELD.restore_reply({
                 "role": "assistant",
                 "content": clean_text,
                 "tool_calls": tool_calls,
-            }
+            })
         except Exception as e:
             logger.error("Gemini API request failed: %s", e)
             return {
@@ -532,7 +638,7 @@ class LiteRTInferenceEngine:
     """LiteRT-LM on-device inference engine leveraging local GPU acceleration."""
 
     def __init__(self, config: Optional[ThirtiesConfig] = None) -> None:
-        self.config = config or ThirtiesConfig()
+        self.config = users_config(config, "The on-device engine")
         self.inf_cfg: InferenceConfig = self.config.inference
         self.temperature = self.inf_cfg.temperature
         self._engine_instance: Any = None
@@ -701,13 +807,17 @@ class LiteRTInferenceEngine:
                         raw_reply = raw_stdout.strip()
                 else:
                     logger.error("Host runner exited with code %s: %s", res.returncode, res.stderr)
+                    from thirties_core.brains.slm import fit  # out of memory, killed, or a bug: recorded (fit.py)
+                    kind = fit.classify_exit(res.returncode, (res.stderr or "") + (res.stdout or "")[-2000:])
+                    if kind != "ok":
+                        fit.note_event(kind, f"host runner exit {res.returncode}")
             except Exception as runner_err:
                 logger.error("Host runner execution failed: %s", runner_err)
 
         if not raw_reply:
             raw_reply = "I'm ready to help you plan your day. Let me know what you'd like to work on!"
 
-        clean_text, tool_calls = parse_model_directives(raw_reply)
+        clean_text, tool_calls = parse_model_directives(raw_reply, _split_glued_on(self.config))
         return {
             "role": "assistant",
             "content": clean_text,
@@ -719,7 +829,26 @@ _CALL_LINE_RE = re.compile(r"^\s*CALL\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(\s*(\{.*
 _CALL_START_RE = re.compile(r"^\s*CALL\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 
 
-def parse_model_directives(raw_reply: str) -> tuple[str, list[dict[str, Any]]]:
+def _split_glued(line: str, start: "re.Match") -> Optional[tuple]:
+    """A call whose JSON arguments are followed straight away by text: (name, args, the text), or None."""
+    brace = line.find("{", start.end())
+    if brace < 0 or line[start.end():brace].strip(" (") != "":
+        return None
+    try:
+        args, end = json.JSONDecoder().raw_decode(line, brace)
+    except ValueError:
+        return None
+    if not isinstance(args, dict):
+        return None
+    rest = line[end:].lstrip(" );")
+    return start.group(1), args, rest.strip()
+
+
+def _split_glued_on(config) -> bool:
+    return bool(getattr(getattr(config, "assistant", None), "turn_bookkeeping", False))
+
+
+def parse_model_directives(raw_reply: str, split_glued: bool = False) -> tuple[str, list[dict[str, Any]]]:
     """Extract tool calls from a text reply and return (visible_text, tool_calls).
 
     Text transports express a tool call as one line: ``CALL tool_name {json arguments}``.
@@ -745,6 +874,14 @@ def parse_model_directives(raw_reply: str) -> tuple[str, list[dict[str, Any]]]:
                 stripped += " " + lines[i].strip().strip("`")
                 i += 1
         m = _CALL_LINE_RE.match(stripped)
+        if not m and start and split_glued:  # text glued after the arguments ("CALL x {}Sorry, ..."): call, then text
+            glued = _split_glued(stripped, start)
+            if glued is not None:
+                name, args, rest = glued
+                calls.append({"id": f"call_{len(calls) + 1}", "name": name, "arguments": args})
+                if rest:
+                    visible.append(rest)
+                continue
         if not m:
             if start:  # still a call, but not one we can read ("CALL redraw()" went to Telegram, 10-27): never shown
                 calls.append({"id": f"call_{len(calls) + 1}", "name": start.group(1), "arguments": {
@@ -775,6 +912,7 @@ class MockInferenceEngine:
     def __init__(self, responses: Optional[List[Dict[str, Any]]] = None) -> None:
         self.responses: List[Dict[str, Any]] = list(responses) if responses else []
         self.call_history: List[List[Dict[str, Any]]] = []
+        self._call_count = 0
 
     def set_next_response(self, response: Dict[str, Any]) -> None:
         self.responses.append(response)
@@ -788,17 +926,18 @@ class MockInferenceEngine:
         tools: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         self.call_history.append(list(messages))
+        self._call_count += 1
         if self.responses:
             return self.responses.pop(0)
         return {
             "role": "assistant",
-            "content": "I'm ready to help you plan your Thirties today.",
+            "content": f"I'm ready to help you plan your Thirties today. ({self._call_count})",
             "tool_calls": [],
         }
 
 
 TRANSPORT_FAILURE_PREFIXES = ("Error contacting model", "Failed invoking", "The Antigravity assistant timed out",
-                              "Encountered an error communicating with Gemini API")
+                              "Encountered an error communicating with Gemini API", "The Claude assistant timed out")
 GEMINI_SOURCES = {"agy": "Subscription (Antigravity CLI)", "api": "Gemini API key"}
 
 
@@ -840,7 +979,7 @@ class GeminiSourcesEngine:
 
 def get_inference_engine(config: Optional[ThirtiesConfig] = None) -> InferenceEngine:
     """Factory creating the appropriate inference engine backend based on configuration."""
-    cfg = config or ThirtiesConfig()
+    cfg = users_config(config, "get_inference_engine")
     backend = (cfg.inference.backend or "gemini").lower()
 
     if backend == "gemini":
@@ -866,9 +1005,11 @@ def get_inference_engine(config: Optional[ThirtiesConfig] = None) -> InferenceEn
             "Checking LiteRT fallback.",
             backend,
         )
-        litert = LiteRTInferenceEngine(cfg)
-        if litert.is_available():
-            return litert
+        from thirties_core.brains import gemma_chosen  # the on-device model only when the user chose it
+        if gemma_chosen(cfg):
+            litert = LiteRTInferenceEngine(cfg)
+            if litert.is_available():
+                return litert
         return MockInferenceEngine()
 
     elif backend in ("gemini_api", "gemini-api"):
@@ -887,6 +1028,15 @@ def get_inference_engine(config: Optional[ThirtiesConfig] = None) -> InferenceEn
 
     elif backend == "mock":
         return MockInferenceEngine()
+
+    elif backend == "claude_cli":  # tests and simulations only: refused anywhere else
+        if os.environ.get(TEST_BRAIN_ENV) != "1":
+            logger.error("The claude_cli brain is for tests only (%s=1); using Gemini instead.", TEST_BRAIN_ENV)
+            import copy
+            fallback = copy.deepcopy(cfg)
+            fallback.inference.backend = "gemini"
+            return get_inference_engine(fallback)
+        return ClaudeCliInferenceEngine(cfg)
 
     else:
         logger.warning("Unknown backend '%s'. Falling back to Mock.", backend)

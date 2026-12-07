@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests.house_rules import JUDGE_HOUSE_SECTION, drop_house_rule_text, with_house_rules
 from thirties_core.astronomy import set_debug_time
 from thirties_core.backlog import load_backlog
 from thirties_core.brains.slm.parse import extract_json
@@ -265,7 +266,7 @@ SCENARIOS: List[SimScenario] = [
     ),
     SimScenario(
         "sunday_planning", SUN, "10:15",
-        persona="Morgan: still in their morning routine, at the computer, a bit scattered. Gives several requests at "
+        persona="Morgan: still in their studio opening, at the computer, a bit scattered. Gives several requests at "
                 "once, changes order when they notice something, wants a clean overview at the end.",
         situation="Sunday 10:15 AM. Nothing scheduled yet. Grocery store closes around 10 PM.",
         goals=[
@@ -572,7 +573,20 @@ Grade strictly and return ONLY a JSON object:
  "clarity": 1-5 (are replies easy to read and shaped for the question? The user's own units (chunks if they count in chunks); plan lists one item per line led by start times, without durations, block numbers or ids the user didn't need?),
  "efficiency": 1-5 (how much effort did the user need? 5 = minimal back-and-forth),
  "tone": 1-5 (warm, appropriate, not pushy),
- "issues": [<short concrete problems>]}}"""
+ "issues": [<short concrete problems>]}}
+
+""" + JUDGE_HOUSE_SECTION
+
+
+def drop_house_rule_issues(judge: Dict[str, Any]) -> None:
+    """A judge's issues and worst moments without the ones that only complain against a house rule (house_rules.py);
+    how many were dropped is kept as dropped_house_rule."""
+    dropped = 0
+    for key in ("issues", "worst_moments"):
+        if isinstance(judge.get(key), list):
+            judge[key], n = drop_house_rule_text(judge[key])
+            dropped += n
+    judge["dropped_house_rule"] = dropped
 
 
 @dataclass
@@ -677,10 +691,13 @@ class SimJoplin:
 
 def build_manager(scn: SimScenario, brain: str, tasks: List[TaskItem], notes: List[Dict], engine) -> Tuple[Any, Any]:
     cfg = load_config()
+    cfg.general.work_days = ["mon", "tue", "wed", "thu", "fri"]  # the week the simulated person keeps
     cfg.assistant.brain = brain
+    cfg.assistant.offer_pipeline = True  # evals test every brain, offered to users or not
     cfg.sync.enabled = False
     events = (synthetic_calendar(scn.day) if scn.background_calendar else []) + list(scn.extra_events)
-    sched = DeterministicScheduler(cfg, StateDatabase(Path(tempfile.mkdtemp(prefix="sim_")) / "state.sqlite"),
+    from tests.fixtures import temp_dir
+    sched = DeterministicScheduler(cfg, StateDatabase(Path(temp_dir("sim_")) / "state.sqlite"),
                                    MockCalendarEngine(events))
     plan, pending = sched.build_day_plan(scn.day)
     hidden = {h.lower() for h in scn.hide_tasks}
@@ -708,7 +725,8 @@ def run_scenario(scn: SimScenario, brain: str, sim, judge, tasks, notes, frontie
             if turn == 0 and scn.opening:
                 message = scn.opening
             else:
-                message = sim(SIM_PROMPT.format(persona=scn.persona, situation=scn.situation, goals=goals,
+                message = sim(SIM_PROMPT.format(persona=with_house_rules(scn.persona), situation=scn.situation,
+                                                goals=goals,
                                                 transcript=run.transcript_text())).strip().strip('"')
             if not message:
                 run.end_reason = "simulator returned nothing"
@@ -743,6 +761,7 @@ def run_scenario(scn: SimScenario, brain: str, sim, judge, tasks, notes, frontie
         verdict = judge(JUDGE_PROMPT.format(persona=scn.persona, situation=scn.situation, goals=goals,
                                             transcript=run.transcript_text(), schedule=run.schedule_text()))
         run.judge = extract_json(verdict) or {"raw": verdict[:500]}
+        drop_house_rule_issues(run.judge)
     except QuotaExhausted:
         raise
     except Exception as e:
@@ -776,6 +795,7 @@ def choose_scenarios(args) -> List[SimScenario]:
 def run_jobs(args, jobs) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Run (scenario, brain, repeat) jobs in this process. Returns results and a quota message if agy ran out."""
     cfg = load_config()
+    cfg.general.work_days = ["mon", "tue", "wed", "thu", "fri"]  # the week the simulated person keeps
     sched = DeterministicScheduler(cfg, StateDatabase(Path(tempfile.mkdtemp()) / "s.sqlite"), MockCalendarEngine([]))
     tasks, notes = load_backlog(cfg, JoplinEngine(cfg), sched)
     print(f"Backlog: {len(tasks)} tasks from {len(notes)} notes; {len(jobs)} conversations", flush=True)

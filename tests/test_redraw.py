@@ -2,7 +2,7 @@
 
 import unittest
 
-from tests.fixtures import DAY, at, event, make_scheduler
+from tests.fixtures import DAY, at, event, line_with, make_scheduler
 from thirties_core.astronomy import set_debug_time
 from thirties_core.clock import format_clock
 from thirties_core.plan_tools import NOT_DONE, PlanTools
@@ -24,7 +24,7 @@ class TestRedraw(unittest.TestCase):
         return {s.title: (format_clock(s.start_dt), format_clock(s.end_dt)) for s in self.t.day_plan.spans}
 
     def test_not_reported_is_not_assumed_done(self):
-        self.assertIn("Not marked yet (past their time, not assumed done):\n- Shower", self.t.list_schedule())
+        line_with(self.t.list_schedule().split("Not marked yet")[1], "Shower")
 
     def test_redraw_keeps_order_facts_and_fixed_things(self):
         self.t.execute("set_item_facts", {"event": "glass", "after": "Shower"})
@@ -36,16 +36,20 @@ class TestRedraw(unittest.TestCase):
         self.assertTrue(at("19:00") > self.t.day_plan.sunset)       # (the walk can't fit in daylight after the shower)
         self.assertEqual(times["Shower"], ("5:30 PM", "6:00 PM"))   # behind: the next free thirty from now
         self.assertNotIn("Walk", times)                              # after the shower is after sunset: off the plan
-        self.assertIn("Doesn't fit before bedtime, so it's off today's plan: Walk. Plan it tomorrow, or let it go?", out)
+        line_with(out, "Walk", "Saturday")  # where it went is said: a later day, never tomorrow by itself
+        from thirties_core.carry import OpenPool
+        waiting = OpenPool(self.sched.state_db).all()["walk"]  # never lost: in the open pool, for that day
+        self.assertEqual(waiting["when"], "Saturday")
         self.assertEqual(times["Glass"], ("6:30 PM", "7:00 PM"))    # never earlier than planned; before the dinner
         self.assertEqual(times["Dinner with Kim"], ("7:00 PM", "8:00 PM"))
         self.assertEqual(times["Snack"], ("8:00 PM", "8:30 PM"))    # stays put
         self.assertEqual(times["Bins"], ("8:30 PM", "9:00 PM"))
-        self.assertIn("Not reported, so kept as still to do: Shower.", out)
+        line_with(out, "Shower", "still to do")
         out = self.t.execute("undo_redraw", {})
         self.assertTrue(out.startswith("Put back as it was before the redraw"))
         self.assertEqual(self.times()["Shower"], ("4:00 PM", "4:30 PM"))
         self.assertEqual(self.times()["Walk"], ("5:30 PM", "6:30 PM"))  # back, too
+        self.assertNotIn("walk", OpenPool(self.sched.state_db).all())  # and no longer waiting for tomorrow
         self.assertTrue(self.t.execute("undo_redraw", {}).startswith(NOT_DONE))
 
     def test_short_things_share_a_thirty_and_order_holds(self):
@@ -82,27 +86,6 @@ class TestRedraw(unittest.TestCase):
     def test_facts_need_real_items(self):
         self.assertTrue(self.t.execute("set_item_facts", {"event": "walk", "after": "Walk"}).startswith(NOT_DONE))
         self.assertTrue(self.t.execute("set_item_facts", {"event": "walk", "after": "Nap"}).startswith(NOT_DONE))
-
-
-class TestSlmRedraw(unittest.TestCase):
-
-    def test_replan_words_redraw_without_asking_gemma(self):
-        from thirties_core.brains.slm import SlmBrain
-        set_debug_time(at("17:10"))
-        self.addCleanup(set_debug_time, None)
-        sched = make_scheduler()
-        plan, pending = sched.build_day_plan(DAY)
-        tools = PlanTools(plan, pending, sched)
-        tools.execute("add_event", {"title": "Shower", "start": "4:00 PM", "duration": "30 min"})
-        brain = SlmBrain(tools)
-        reply = brain.respond("ugh, still not showered. my god, just figure it out")
-        self.assertTrue(reply.startswith("Redrew the rest of today:\n- 5:30 PM – Shower"), reply)
-        self.assertTrue(brain.respond("undo the replan").startswith("Put back as it was"))
-        from thirties_core.brains.slm.brain import NOT_RE, REDRAW_RE
-        for text in ("please don't replan, I'm fine", "don't push everything back yet", "I can't figure it out"):
-            self.assertFalse(REDRAW_RE.search(text) and not NOT_RE.search(text), text)
-        from thirties_core.brains.slm.brain import BUILD_PLAN_RE
-        self.assertTrue(BUILD_PLAN_RE.search("Just figure it out and lay out the whole day"))  # building, not redrawing
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from thirties_core.brains import BRAINS
 from thirties_core.astronomy import get_diurnal_date
@@ -68,18 +68,103 @@ def telegram_html(text: str) -> str:
 
 THUMBS_UP = {"👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿"}
 YES_TARGETS_KEY = "telegram_yes_targets"  # [[chat_id, message_id], ...]: messages a 👍 answers with "yes"
+OFFSET_KEY = "telegram_offset"  # this device's: the next update to read, per bot ("telegram_offset:<bot id>")
+UNSENT_KEY = "telegram_unsent"  # this device's: replies that never got through, kept across a restart
+# Where the day stands is one tap away in Telegram's menu. No keyboard is ever kept under the chat: a phone that
+# still shows one from an earlier version has it taken away once (remove_old_keyboard).
+KEYBOARD_REMOVED_KEY = "telegram_keyboard_removed"  # per bot: the chat ids whose keyboard was taken away
+REMOVE_KEYBOARD = {"remove_keyboard": True}
+MENU_COMMANDS = [
+    {"command": "now", "description": "What's next"},
+    {"command": "day", "description": "Today's schedule"},
+    {"command": "new", "description": "Start a new conversation"},
+    {"command": "sync", "description": "Sync now"},
+    {"command": "status", "description": "How Thirties is set up"},
+    {"command": "help", "description": "What I can do"},
+]
+# One plain line for each command in the menu, as /help says it.
+HELP_LINES = {
+    "now": "What's on now and what comes next.",
+    "day": "Today's schedule.",
+    "new": "Start a new conversation. The desktop app continues the same one.",
+    "sync": "Sync with your notes now.",
+    "status": "How Thirties is set up.",
+    "help": "Shows these commands.",
+}
+
+
+def help_text() -> str:
+    """The /help text: each menu command on its own line with a plain description, then how to just write to me."""
+    lines = [f"/{c['command']}: {HELP_LINES.get(c['command'], c['description'])}" for c in MENU_COMMANDS]
+    return ("Commands:\n" + "\n".join(lines)
+            + "\n\nOr just write to me, as in \"Plan my evening after 7\" or \"Move the workout to 3:30\".")
+
+
+def is_button(text: str) -> bool:
+    """The words "What's next" typed as they are (or sent by an old keyboard button): answered like /now, at once,
+    by Python."""
+    return (text or "").strip().rstrip("?!. ").lower().replace("’", "'") in ("what's next", "whats next")
+
+
+def _answered_at_once(text: str) -> bool:
+    """A command or the button: answered by itself, never waited on as part of a burst."""
+    return text.strip().startswith("/") or is_button(text)
+
+
+# copy-madlibs T3-047
+EDIT_NOTICE = "That edit came after my reply, so I left it alone: send the change as a new message."
+
+
+def plain_text(text: str) -> str:
+    """What a message says, without its formatting: the words Telegram shows, as the app's chat keeps them."""
+    return html.unescape(re.sub(r"<[^>]+>", "", telegram_html(plain_lists(text))))
 
 
 def plain_lists(text: str) -> str:
-    """Lists in Telegram are one item per line, with no "- " bullets (11-05, the user's firm preference). Code
-    blocks are left as they are."""
-    import re as _re
-    out, code = [], False
-    for line in str(text).split("\n"):
-        if line.lstrip().startswith("```"):
-            code = not code
-        out.append(line if code else _re.sub(r"^(\s*)[-•*]\s+(?=\S)", r"\1", line))
-    return "\n".join(out)
+    """Lists in Telegram are one item per line, with no "- " bullets (11-05, the user's firm preference), the same
+    as the app's chat (messages.plain_lines). Code blocks are left as they are."""
+    from thirties_core.messages import plain_lines
+    return plain_lines(str(text))
+
+def _one_slip(x: str, y: str) -> bool:
+    """At most one slip of the keyboard between two words: a letter added or dropped, two swapped, or a letter
+    changed in a longer word (in a short one that's often another word: "done" and "gone")."""
+    if x == y:
+        return True
+    if abs(len(x) - len(y)) > 1:
+        return False
+    if len(x) == len(y):
+        diff = [i for i in range(len(x)) if x[i] != y[i]]
+        return (len(diff) == 1 and len(x) >= 5) or (len(diff) == 2 and diff[1] == diff[0] + 1
+                                  and x[diff[0]] == y[diff[1]] and x[diff[1]] == y[diff[0]])
+    short, long_ = (x, y) if len(x) < len(y) else (y, x)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def _typo_fix(before: str, after: str) -> bool:
+    """An edit that only fixes typing slips: the same words in the same order, each at most one slip from what it
+    was, and the same numbers ("tomatos" to "tomatoes"; never "at 5" to "at 6", "Tuesday" to "Thursday" or an
+    added "don't")."""
+    a, b = before.lower().split(), after.lower().split()
+    if len(a) != len(b) or re.findall(r"\d+", before) != re.findall(r"\d+", after):
+        return False
+    return all(_one_slip(x, y) for x, y in zip(a, b))
+
+
+def _retry_after(error) -> float:
+    """How long a 429 says to wait: its retry_after, else its Retry-After header, else a few seconds."""
+    try:
+        body = json.loads(error.read().decode("utf-8") or "{}") if error.fp is not None else {}
+        value = (body.get("parameters") or {}).get("retry_after")
+        if value is not None:
+            return float(value)
+    except Exception:
+        pass
+    try:
+        return float((error.headers or {}).get("Retry-After") or 5)
+    except (TypeError, ValueError):
+        return 5.0
+
 
 class TelegramClient:
     """Minimal, dependency-free Telegram Bot API client using urllib.request."""
@@ -89,6 +174,18 @@ class TelegramClient:
         self.api_url = f"{base_url.rstrip('/')}/bot{self.bot_token}"
         self.undelivered: List[tuple] = []  # (chat_id, text, when, expires, parse_mode) that never got through
         self.sent_ids: List[tuple] = []  # (chat_id, message_id) of what was sent, newest last (reactions)
+        self.on_undelivered: Optional[Callable[[List[tuple]], None]] = None  # told whenever `undelivered` changes
+        self.recent: Dict[tuple, float] = {}  # (chat_id, text) -> when it last went out (or very likely did)
+        self.on_late: Optional[Callable[[Any, str], None]] = None  # a kept message got through after all
+        self.on_dropped: Optional[Callable[[Any, str], None]] = None  # a kept notice was dropped as stale
+        self.hold_until = 0.0  # Telegram asked us to wait (HTTP 429) until then
+
+    def _undelivered_changed(self) -> None:
+        if self.on_undelivered is not None:
+            try:
+                self.on_undelivered(list(self.undelivered))
+            except Exception as e:
+                logger.warning("Couldn't keep the unsent Telegram messages: %s", e)
 
     def _request(self, method: str, payload: Optional[Dict[str, Any]] = None, timeout: float = 30.0) -> Dict[str, Any]:
         url = f"{self.api_url}/{method}"
@@ -130,6 +227,15 @@ class TelegramClient:
             logger.debug("getUpdates network or timeout exception: %s", e)
             return []
 
+    def set_my_commands(self, commands: List[Dict[str, str]]) -> bool:
+        """The commands shown in Telegram's menu (setMyCommands)."""
+        try:
+            res = self._request("setMyCommands", {"commands": commands}, timeout=10.0)
+            return bool(res.get("ok"))
+        except Exception as e:
+            logger.warning("Couldn't put the commands in Telegram's menu: %s", e)
+            return False
+
     def send_chat_action(self, chat_id: int | str, action: str = "typing") -> bool:
         """Send chat action (e.g. typing) to indicate work in progress."""
         try:
@@ -139,8 +245,10 @@ class TelegramClient:
             logger.debug("Failed to send chat action: %s", e)
             return False
 
-    RETRY_WAITS = (2.0, 5.0)  # seconds between attempts when the network drops a send
+    RETRY_WAITS = (2.0, 5.0)  # seconds between attempts when a send provably never reached Telegram
     UNDELIVERED_HOURS = 3
+    RETRY_AFTER_MAX = 60.0  # a 429's wait, honoured in place up to this long; a longer one holds sends until then
+    SAME_TEXT_MINUTES = 10  # what went out isn't sent again from the queue within this long
 
     def send_message(
         self,
@@ -148,36 +256,54 @@ class TelegramClient:
         text: str,
         parse_mode: Optional[str] = "Markdown",
         expires: Optional[datetime] = None,
+        reply_markup: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Send a text message, splitting into <= 4000 char chunks. "Markdown" means our light markdown, sent as
         Telegram HTML (telegram_html); if Telegram can't read that, the text goes plain. A send the network drops is
         tried again; one that still fails is kept in `undelivered`, and the bridge sends it once Telegram answers
-        again (a reply reached the app but not the phone, 10-24 9:18), unless it ``expires`` first."""
+        again (a reply reached the app but not the phone, 10-24 9:18), unless it ``expires`` first. ``reply_markup``
+        goes with the message only when given (the one-time removal of an old keyboard); nothing else carries one."""
         success = True
         text = plain_lists(text)
         for chunk in self._chunk_text(text, max_len=4000):
-            sent = self._send_chunk(chat_id, chunk, parse_mode)
+            sent = self._send_chunk(chat_id, chunk, parse_mode, reply_markup=reply_markup)
             if sent is False:
                 logger.error("Telegram never got a message (kept to send later): %r", chunk[:120])
-                self.undelivered.append((chat_id, chunk, time.time(),
-                                         expires.timestamp() if expires is not None else None, parse_mode))
+                kept = (chat_id, chunk, time.time(), expires.timestamp() if expires is not None else None, parse_mode)
+                self.undelivered.append(kept + (reply_markup,) if reply_markup else kept)
+                self._undelivered_changed()
             success = success and bool(sent)
         return success
 
-    def _send_chunk(self, chat_id: int | str, chunk: str, parse_mode: Optional[str]) -> Optional[bool]:
-        """True when sent; False when the network kept failing (worth sending later); None when refused."""
+    def _send_chunk(self, chat_id: int | str, chunk: str, parse_mode: Optional[str],
+                    key: Optional[str] = None, reply_markup: Optional[Dict[str, Any]] = None) -> Optional[bool]:
+        """True when sent (or very likely sent); False when it provably never reached Telegram (worth sending
+        later); None when refused. ``key``: the text it's remembered by (the queue's own words, without its
+        "sent late" note).
+
+        Only a send that never reached Telegram is tried again: it couldn't connect, or the connection broke while
+        the request was going out, or Telegram answered with a server error. Once the request is out, a missing
+        answer (a read timeout) almost always means Telegram got it, so it counts as sent and is never sent again:
+        sending it again is how one message arrived dozens of times. A "too many requests" (429) is waited out once,
+        as Telegram says."""
+        if time.time() < self.hold_until:
+            return False  # Telegram asked us to wait: kept, and sent once the wait is over
         payload: Dict[str, Any] = {"chat_id": chat_id, "text": chunk}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
         if parse_mode == "Markdown":
             payload["text"], payload["parse_mode"] = telegram_html(chunk), "HTML"
         elif parse_mode:
             payload["parse_mode"] = parse_mode
-        for attempt, wait in enumerate((*self.RETRY_WAITS, None)):
+        retries, waited = 0, False
+        while True:
             try:
                 res = self._request("sendMessage", payload, timeout=15.0)
                 if res.get("ok"):
                     mid = (res.get("result") or {}).get("message_id")
                     if mid is not None:
                         self.sent_ids.append((chat_id, mid))
+                    self._went_out(chat_id, key or chunk)
                     return True
                 raise urllib.error.HTTPError(url="", code=400, msg="Telegram API error", hdrs={}, fp=None)  # type: ignore
             except urllib.error.HTTPError as e:
@@ -186,52 +312,97 @@ class TelegramClient:
                     payload.pop("parse_mode")
                     payload["text"] = chunk
                     continue
-                if e.code < 500 and e.code != 429:
+                if e.code == 429:
+                    wait = _retry_after(e)
+                    if waited or wait > self.RETRY_AFTER_MAX:
+                        self.hold_until = time.time() + wait
+                        logger.warning("Telegram asked to wait %ss before sending more; holding sends", wait)
+                        return False
+                    logger.warning("Telegram asked to wait %ss (429); waiting once", wait)
+                    waited = True
+                    time.sleep(wait)
+                    continue
+                if e.code < 500:
                     logger.error("Telegram refused a message: %s", e)
                     return None
-                logger.warning("Telegram send failed (%s), attempt %d", e, attempt + 1)
-            except Exception as e:  # dropped connection, timeout
-                logger.warning("Telegram send failed (%s), attempt %d", e, attempt + 1)
-            if wait is None:
+                logger.warning("Telegram couldn't take a message (%s), attempt %d", e, retries + 1)
+            except urllib.error.URLError as e:  # couldn't connect or send it: it never reached Telegram
+                logger.warning("Telegram send didn't go out (%s), attempt %d", e.reason, retries + 1)
+            except Exception as e:  # out, and no answer (a read timeout, a connection dropped while waiting)
+                logger.warning("Telegram didn't confirm a message (%s): counted as sent, not sent again", e)
+                self._went_out(chat_id, key or chunk)
+                return True
+            if retries >= len(self.RETRY_WAITS):
                 return False
-            time.sleep(wait)
-        return False
+            time.sleep(self.RETRY_WAITS[retries])
+            retries += 1
+
+    def _went_out(self, chat_id: int | str, text: str) -> None:
+        now = time.time()
+        self.recent = {k: t for k, t in self.recent.items() if now - t < self.SAME_TEXT_MINUTES * 60}
+        self.recent[(str(chat_id), text)] = now
+
+    def _just_sent(self, chat_id: int | str, text: str) -> bool:
+        t = self.recent.get((str(chat_id), text))
+        return t is not None and time.time() - t < self.SAME_TEXT_MINUTES * 60
 
     def flush_undelivered(self) -> None:
         """Send what earlier failed, oldest first, marked as late; stop at the first that fails again. A notice
         past its moment is dropped, never sent stale (C3, 10-26 10:03: "(Sent late…) 🔔 9:30: Shower", 33 minutes
         late), and anything older than a few hours is dropped too (the app's chat has it)."""
         now = time.time()
-        self.undelivered = [u for u in self.undelivered if now - u[2] < self.UNDELIVERED_HOURS * 3600
-                            and (len(u) < 4 or u[3] is None or now < u[3])]
+        before = len(self.undelivered)
+        kept = [u for u in self.undelivered if now - u[2] < self.UNDELIVERED_HOURS * 3600
+                and (len(u) < 4 or u[3] is None or now < u[3])]
+        for u in self.undelivered:
+            if u not in kept and self.on_dropped is not None:
+                self.on_dropped(u[0], u[1])
+        self.undelivered = kept
+        if len(self.undelivered) != before:
+            self._undelivered_changed()
         while self.undelivered:
             chat_id, chunk = self.undelivered[0][:2]
             mode = self.undelivered[0][4] if len(self.undelivered[0]) > 4 else None
-            if self._send_chunk(chat_id, "(Sent late: the first try didn't get through.)\n\n" + chunk, mode) is False:
+            markup = self.undelivered[0][5] if len(self.undelivered[0]) > 5 else None
+            if self._just_sent(chat_id, chunk):  # the same words went out minutes ago: never twice
+                logger.info("Dropped a queued message to Telegram that already went out: %r", chunk[:80])
+            elif self._send_chunk(chat_id, "(Sent late: the first try didn't get through.)\n\n" + chunk, mode,
+                                  key=chunk, reply_markup=markup) is False:
                 return
+            elif self.on_late is not None:
+                self.on_late(chat_id, chunk)
             self.undelivered.pop(0)
+            self._undelivered_changed()
 
     @staticmethod
     def _chunk_text(text: str, max_len: int = 4000) -> List[str]:
+        """A message too long for one Telegram message, as several: cut where a paragraph ends if one fits, else
+        where a line ends, else between words. Never inside a word (only a single word longer than a whole message
+        is ever split), and nothing is dropped: the pieces joined are the message."""
         if len(text) <= max_len:
             return [text]
 
+        def units(block: str, level: int) -> List[str]:
+            if len(block) <= max_len:
+                return [block]
+            if level >= 3:  # one word longer than a whole message
+                return [block[i:i + max_len] for i in range(0, len(block), max_len)]
+            cut = (r"(?<=\n\n)", r"(?<=\n)", r"(?<=\s)")[level]  # after a paragraph, a line, a word
+            out: List[str] = []
+            for piece in (p for p in re.split(cut, block) if p):
+                out += units(piece, level + 1)
+            return out
+
         chunks: List[str] = []
         current = ""
-        for line in text.splitlines(keepends=True):
-            if len(current) + len(line) > max_len:
-                if current:
-                    chunks.append(current)
-                    current = ""
-                while len(line) > max_len:
-                    chunks.append(line[:max_len])
-                    line = line[max_len:]
-                current = line
-            else:
-                current += line
+        for unit in units(text, 0):
+            if current and len(current) + len(unit) > max_len:
+                chunks.append(current)
+                current = ""
+            current += unit
         if current:
             chunks.append(current)
-        return chunks
+        return [c for c in chunks if c.strip()]
 
 
 def pair_by_code(client: TelegramClient, code: str, timeout: float = 300.0,
@@ -282,6 +453,7 @@ class ThirtiesTelegramBridge:
             raise ValueError("No Telegram bot token: set one up in Preferences → Phone.")
 
         self.client = TelegramClient(self.bot_token)
+        self._menu_set = False
         self.scheduler = scheduler or DeterministicScheduler(self.config)
         self.joplin_engine = joplin_engine or JoplinEngine(self.config)
         self.inference_engine = inference_engine or get_inference_engine(self.config)
@@ -293,6 +465,12 @@ class ThirtiesTelegramBridge:
 
         self.allowed_chat_ids: Set[int] = set(self.config.telegram.allowed_chat_ids)
         self.active_chats: Set[int] = set(self.allowed_chat_ids)
+        self._bot_id = self.bot_token.split(":", 1)[0]
+        self._answered: Dict[Tuple[int, int], str] = {}  # (chat, message id) -> its text, for the last few messages
+        self._restore_unsent()
+        self.client.on_undelivered = self._save_unsent
+        self.client.on_late, self.client.on_dropped = self._delivered_late, self._dropped
+        self._marked: Set[str] = set()  # replies kept as not delivered, still queued for the phone
         self.current_date: date = self._get_active_diurnal_date()
         self._own_manager: Optional[ConversationManager] = None
         self.running = False
@@ -387,30 +565,35 @@ class ThirtiesTelegramBridge:
         self._check_and_refresh_date()
         self.conv_manager.refresh()
 
+        if is_button(text):  # the "What's next" button: like /now, kept as the words tapped
+            reply, _ = self._cmd_now(chat_id)
+            sent = self.client.send_message(chat_id, reply, parse_mode="Markdown")
+            self._record(text, reply, delivered=sent)
+            return
+
         # Command Dispatch
         if text.startswith("/"):
             parts = text.split(maxsplit=1)
             cmd = parts[0].lower().split("@")[0]
-            if cmd in ("/start", "/help"):
-                self._cmd_help(chat_id)
-            elif cmd == "/now":
-                self._cmd_now(chat_id)
-            elif cmd == "/day":
-                self._cmd_day(chat_id)
-            elif cmd == "/sync":
-                self._cmd_sync(chat_id)
-            elif cmd in ("/new", "/clear"):
-                self._cmd_clear(chat_id)
-            elif cmd == "/status":
-                self._cmd_status(chat_id)
-            elif cmd == "/brain":
-                self.client.send_message(chat_id, self.conv_manager.send_user_message(text, via="telegram"))
+            from thirties_core.agent_demo import UNDO_COMMAND
+            if cmd in ("/brain", UNDO_COMMAND):  # a turn of the conversation: stored by the turn itself
+                self._reply(chat_id, self.conv_manager.send_user_message(text, via="telegram"))
+                return
+            if cmd in ("/new", "/clear"):  # kept at the end of the conversation it closes; the new one starts empty
+                reply = "🆕 Started a new conversation. What's next?"
+                sent = self.client.send_message(chat_id, reply, parse_mode="Markdown")
+                self._record(text, reply, delivered=sent)
+                self.conv_manager.new_conversation()
+                return
+            handlers = {"/start": self._cmd_help, "/help": self._cmd_help, "/now": self._cmd_now,
+                        "/day": self._cmd_day, "/sync": self._cmd_sync, "/status": self._cmd_status}
+            handler = handlers.get(cmd)
+            if handler is None:
+                reply, kept = f"Unknown command `{cmd}`. Send /help to view available commands.", None
             else:
-                self.client.send_message(
-                    chat_id,
-                    f"Unknown command `{cmd}`. Send /help to view available commands.",
-                    parse_mode="Markdown",
-                )
+                reply, kept = handler(chat_id)
+            sent = self.client.send_message(chat_id, reply, parse_mode="Markdown")
+            self._record(text, kept or reply, delivered=sent or kept is not None)  # a short form isn't what's queued
             return
 
         # Natural Conversation with Gemini
@@ -430,7 +613,7 @@ class ThirtiesTelegramBridge:
                 except Exception as e:
                     logger.debug("Post-message sync push failed: %s", e)
 
-            self.client.send_message(chat_id, reply, parse_mode="Markdown")
+            self._reply(chat_id, reply)
         except Exception as e:
             logger.error("Error generating assistant reply: %s", e, exc_info=True)
             self.client.send_message(
@@ -439,87 +622,97 @@ class ThirtiesTelegramBridge:
                 parse_mode="Markdown",
             )
 
-    def _cmd_help(self, chat_id: int) -> None:
-        msg = (
-            "🤖 *Thirties Mobile Planning Assistant*\n\n"
-            "Powered by Gemini & your Joplin backlog.\n\n"
-            "📋 *Commands*:\n"
-            "• `/now` – What's happening now, and time until sleep\n"
-            "• `/day` – Today's schedule\n"
-            "• `/sync` – Push/pull sync with Joplin cross-device state\n"
-            "• `/new` – Start a new conversation (the desktop app continues the same one)\n"
-            "• `/status` – System, model, and sync status\n"
-            "• `/brain` – Which brain answers; `/brain gemma` or `/brain gemini` to switch\n"
-            "• `/help` – Show this guide\n\n"
-            "💬 *Conversation*:\n"
-            "Simply send natural messages to schedule and plan:\n"
-            "• _\"Plan my evening after 7pm\"_\n"
-            "• _\"Move my workout to 3:30pm\"_\n"
-            "• _\"What do I have remaining in my backlog?\"_\n"
-        )
-        self.client.send_message(chat_id, msg, parse_mode="Markdown")
+    def _reply(self, chat_id: int, reply: str) -> None:
+        """A turn's reply, already in the conversation: if the phone didn't get it, the app shows a quiet mark."""
+        if not self.client.send_message(chat_id, reply, parse_mode="Markdown"):
+            try:
+                if self.conv_manager.mark_delivery(reply, undelivered=True):
+                    self._marked.add(plain_lists(reply))
+            except Exception as e:
+                logger.warning("Couldn't mark a reply as not delivered: %s", e)
 
-    def _cmd_now(self, chat_id: int) -> None:
-        from thirties_core.messages import missed_for, with_missed
-        now = self._get_current_time()
-        plan = self.conv_manager.day_plan
-        curr = self._get_current_block()
-
-        if not curr:
-            self.client.send_message(
-                chat_id,
-                f"🕒 *Current Time*: {format_clock(now)}\n\nOutside today's diurnal day.",
-                parse_mode="Markdown",
-            )
+    def _delivered_late(self, chat_id: Any, chunk: str) -> None:
+        """Something queued got to the phone after all."""
+        if self.service is not None and self.service.delivered_late(chunk):
             return
+        found = next((k for k in self._marked if chunk in k), None)
+        if found is not None:
+            self._marked.discard(found)
+            try:
+                self.conv_manager.mark_delivery(chunk, undelivered=False)
+            except Exception as e:
+                logger.warning("Couldn't take the not-delivered mark off: %s", e)
 
-        span = plan.display_span(curr)
-        rem_mins = max(0, int((curr.end_dt - now).total_seconds())) // 60
-        doing = f"{span.title} (until {format_clock(span.end_dt)})" if span else "Open time"
+    def _dropped(self, chat_id: Any, chunk: str) -> None:
+        """A queued message was dropped (stale, or too old): a stored one keeps its mark; a notice is never stored."""
+        if self.service is not None and self.service.dropped_stale(chunk):
+            return
+        found = next((k for k in self._marked if chunk in k), None)
+        if found is not None:
+            self._marked.discard(found)
 
-        sleep = next((s for s in plan.active_spans()
-                      if s.category == SpanCategory.SLEEP and s.start_dt > now), None)
-        sleep_str = ""
-        if sleep:
-            until = int((sleep.start_dt - now).total_seconds() // 60)
-            sleep_str = f"\n🌙 *Until sleep*: {format_duration(until)} (sleep at {format_clock(sleep.start_dt)})"
+    def _record(self, said: str, reply: str, delivered: bool = True) -> None:
+        """What was typed on the phone and the answer, in the one conversation the app shows too."""
+        try:
+            self.conv_manager.record_exchange(said, plain_text(reply), via="telegram", undelivered=not delivered)
+            if not delivered:
+                self._marked.add(plain_lists(reply))
+        except Exception as e:
+            logger.warning("Couldn't keep a Telegram command in the conversation: %s", e)
 
-        msg = with_missed(
-            f"🕒 *Now*: {format_clock(now)} (thirty #{curr.number:02d}, {format_clock(curr.start_dt)} – {format_clock(curr.end_dt)})\n"
-            f"📝 *Doing*: {doing}\n"
-            f"⏳ *Left in this thirty*: {rem_mins} minutes"
-            f"{sleep_str}", missed_for(self.conv_manager.tools, now))  # what's not marked yet, right under it
-        self.client.send_message(chat_id, msg, parse_mode="Markdown")
+    def _cmd_help(self, chat_id: int) -> tuple:
+        """The commands in Telegram's menu, one plain line each; the same text goes to the phone and the chat."""
+        msg = help_text()
+        return msg, msg
 
-    def _cmd_day(self, chat_id: int) -> None:
+    def _cmd_now(self, chat_id: int) -> tuple:
+        """What's next (whats_next.py): what's on now, the rest of today, open stretches, what's on today's list
+        with no time and what's not marked yet, the same as a reply or a notice shows. The "What's next"
+        button sends this too."""
+        from thirties_core import whats_next
+        now = self._get_current_time()
+        tools = self.conv_manager.tools
+        plan = self.conv_manager.day_plan
+        if not (plan.day_start <= now < plan.day_end):
+            return f"It's {format_clock(now)}, and nothing is planned for now.", None
+        mode = whats_next.asked_mode(self.config, getattr(self.scheduler, "state_db", None), plan.target_date)
+        text = whats_next.summary(tools, now, mode)  # asked for: a mode given, so it's whole, whatever the settings
+        whats_next.SentSummaries(getattr(self.scheduler, "state_db", None)).mark(plan, now, mode)
+        return text or f"It's {format_clock(now)}, and nothing is planned for now.", None
+
+    def _cmd_day(self, chat_id: int) -> tuple:
         """The whole day, laid out the same way as the assistant's schedule replies (messages.render_schedule):
         the phone and the app never show the day two different ways (10-24 12:03)."""
         from thirties_core.messages import missed_for, render_schedule
         plan = self.conv_manager.day_plan
         now = self._get_current_time()
         live = plan.day_start <= now < plan.day_end
-        text = render_schedule(plan, now if live else None, whole_day=True,
-                               missed=missed_for(self.conv_manager.tools, now) if live else [], label="today")
+        if live:
+            from thirties_core.whats_next import SentSummaries
+            SentSummaries(getattr(self.scheduler, "state_db", None)).mark(plan, now, whole_day=True)
+        from thirties_core.item_path import labelled, labelled_plan, tasks_of  # a nested item with its parents
+        tasks = tasks_of(self.conv_manager.tools)
+        text = render_schedule(labelled_plan(plan, tasks), now if live else None, whole_day=True,
+                               missed=labelled(missed_for(self.conv_manager.tools, now, muted_too=True)
+                                               if live else [], tasks),
+                               label="today")
+        if live and getattr(self.conv_manager.tools, "assistant", None) is not None:
+            from thirties_core.if_time import text_for
+            text += text_for(self.conv_manager.tools.assistant)  # after the day's timed items
         title = f"📅 *Schedule for {plan.target_date.strftime('%A, %b %d')}*\n\n"
-        self.client.send_message(chat_id, title + text, parse_mode="Markdown")
+        return title + text, None
 
-    def _cmd_sync(self, chat_id: int) -> None:
+    def _cmd_sync(self, chat_id: int) -> tuple:
         self.client.send_chat_action(chat_id, "typing")
         try:
             pull_ok, pull_msg = self.sync_engine.pull()
             push_ok, push_msg = self.sync_engine.push()
             status = "✅ Sync Completed" if (pull_ok and push_ok) else "⚠️ Sync Partially Completed"
-            msg = f"*{status}*\n\n📥 *Pull*: {pull_msg}\n📤 *Push*: {push_msg}"
-            self.client.send_message(chat_id, msg, parse_mode="Markdown")
+            return f"*{status}*\n\n📥 *Pull*: {pull_msg}\n📤 *Push*: {push_msg}", None
         except Exception as e:
-            self.client.send_message(chat_id, f"❌ *Sync Error*: `{e}`", parse_mode="Markdown")
+            return f"❌ *Sync Error*: `{e}`", None
 
-    def _cmd_clear(self, chat_id: int) -> None:
-        self.conv_manager.new_conversation()
-        self.client.send_message(chat_id, "🆕 Started a new conversation. What's next?")
-
-    def _cmd_status(self, chat_id: int) -> None:
-        inf_name = type(self.inference_engine).__name__
+    def _cmd_status(self, chat_id: int) -> tuple:
         model_name = getattr(self.inference_engine, "model_name", "N/A")
         services = self.conv_manager.tools.services
         tasks_count = len(services.tasks) if services else 0
@@ -529,8 +722,7 @@ class ThirtiesTelegramBridge:
 
         msg = (
             "⚙️ *Thirties System Status*\n\n"
-            f"🧠 *Inference Backend*: `{inf_name}`\n"
-            f"🧠 *Brain*: {BRAINS.get(self.conv_manager.brain_name, self.conv_manager.brain_name)}\n"
+            f"🧠 *Assistant*: {BRAINS.get(self.conv_manager.brain_name, self.conv_manager.brain_name)}\n"
             f"🤖 *Model*: `{model_name}`\n"
             f"🔄 *Joplin Sync*: {sync_enabled}\n"
             f"🔔 *Block Buzzes*: {notify_enabled}\n"
@@ -538,7 +730,8 @@ class ThirtiesTelegramBridge:
             f"📒 *Active Notes*: {notes_count}\n"
             f"📱 *Connected Chats*: {len(self.active_chats)}"
         )
-        self.client.send_message(chat_id, msg, parse_mode="Markdown")
+        assistant = BRAINS.get(self.conv_manager.brain_name, self.conv_manager.brain_name)
+        return msg, f"Status: {assistant}, model {model_name}, sync {sync_enabled.lower()}, check-ins {notify_enabled}."
 
     def _asks_yes(self, chat_id, message_id) -> bool:
         db = getattr(self.scheduler, "state_db", None)
@@ -549,10 +742,99 @@ class ThirtiesTelegramBridge:
         except ValueError:
             return False
 
-    def broadcast(self, text: str, expires: Optional[datetime] = None, parse_mode: Optional[str] = "Markdown") -> None:
-        """Send a message to the paired phone(s). A notice that ``expires`` is dropped if it can't go before then."""
-        for chat_id in list(self.allowed_chat_ids):
-            self.client.send_message(chat_id, text, parse_mode=parse_mode, expires=expires)
+    def _keyboard_removed(self) -> Set[str]:
+        db = self._db()
+        try:
+            return {str(c) for c in json.loads(db.get_sync_meta(f"{KEYBOARD_REMOVED_KEY}:{self._bot_id}") or "[]")} \
+                if db is not None else set()
+        except ValueError:
+            return set()
+
+    def _mark_keyboard_removed(self, chat_id: Any) -> None:
+        db = self._db()
+        if db is not None:
+            done = sorted(self._keyboard_removed() | {str(chat_id)})
+            db.set_sync_meta(f"{KEYBOARD_REMOVED_KEY}:{self._bot_id}", json.dumps(done))
+
+    def remove_old_keyboard(self) -> None:
+        """Once per chat, ever: an earlier version kept a "What's next" button under the chat, and Telegram keeps a
+        keyboard until the bot sends a message that removes it. That message says where the day stands (what /now
+        says) and nothing else, goes out the way every message does (so the app's chat has it once too), and is
+        never repeated for a chat it reached. With no phone paired, nothing is sent and nothing is remembered."""
+        pending = [c for c in self.allowed_chat_ids if str(c) not in self._keyboard_removed()]
+        if not pending:
+            return
+        text, _ = self._cmd_now(pending[0])
+        if self.service is not None:
+            self.service.send(text, "notice", desktop=False, phone_chats=pending, reply_markup=REMOVE_KEYBOARD)
+        else:
+            sent = self.broadcast(text, chats=pending, reply_markup=REMOVE_KEYBOARD)
+            try:
+                self.conv_manager.add_assistant_message(plain_text(text), undelivered=not sent)
+            except Exception as e:
+                logger.warning("Couldn't keep a Telegram message in the conversation: %s", e)
+
+    def broadcast(self, text: str, expires: Optional[datetime] = None, parse_mode: Optional[str] = "Markdown",
+                  chats: Optional[Sequence[Any]] = None, reply_markup: Optional[Dict[str, Any]] = None) -> bool:
+        """Send a message to the paired phone(s), or to the ``chats`` given. A notice that ``expires`` is dropped if
+        it can't go before then. True when it reached a phone now. A message that removes the old keyboard
+        (``reply_markup``) is remembered per chat once it got there."""
+        sent = False
+        for chat_id in list(self.allowed_chat_ids if chats is None else chats):
+            extra = {"reply_markup": reply_markup} if reply_markup else {}
+            ok = bool(self.client.send_message(chat_id, text, parse_mode=parse_mode, expires=expires, **extra))
+            if ok and reply_markup == REMOVE_KEYBOARD:
+                self._mark_keyboard_removed(chat_id)
+            sent = ok or sent
+        return sent
+
+    # --- kept on this device across a restart: where reading stopped, and replies not yet delivered ---
+
+    def _db(self):
+        return getattr(self.scheduler, "state_db", None)
+
+    def _saved_offset(self) -> Optional[int]:
+        db = self._db()
+        raw = db.get_setting(f"{OFFSET_KEY}:{self._bot_id}") if db is not None else None
+        return int(raw) if raw and raw.lstrip("-").isdigit() else None
+
+    def _save_offset(self, offset: Optional[int]) -> None:
+        """Saved before the updates are answered: after a crash, a message is never acted on twice."""
+        db = self._db()
+        if db is not None and offset is not None:
+            db.set_setting(f"{OFFSET_KEY}:{self._bot_id}", str(offset))
+
+    def _save_unsent(self, items: List[tuple]) -> None:
+        db = self._db()
+        if db is not None:
+            db.set_setting(UNSENT_KEY, json.dumps([list(i) for i in items]))
+
+    def _restore_unsent(self) -> None:
+        db = self._db()
+        try:
+            items = json.loads(db.get_setting(UNSENT_KEY) or "[]") if db is not None else []
+            self.client.undelivered = [tuple(i) for i in items if isinstance(i, list) and len(i) >= 3]
+        except Exception as e:
+            logger.warning("Couldn't read the unsent Telegram messages: %s", e)
+
+    def _edited(self, chat_id: int, message_id: Any, text: str) -> None:
+        """An edit to a message already answered: never acted on again (that would repeat what it did). A small
+        fix (a typo) passes quietly; any other change gets a note to send it as a new message."""
+        if chat_id not in self.allowed_chat_ids:
+            return
+        before = self._answered.get((chat_id, message_id))
+        if before is not None and _typo_fix(before, text):
+            return
+        logger.info("An edit to an answered message was not acted on")
+        sent = self.client.send_message(chat_id, EDIT_NOTICE, parse_mode=None)
+        self._record(f"(edited) {text}", EDIT_NOTICE, delivered=sent)
+
+    def _remember(self, chat_id: int, message_id: Any, text: str) -> None:
+        if message_id is None:
+            return
+        self._answered[(chat_id, message_id)] = text
+        for key in list(self._answered)[:-50]:
+            del self._answered[key]
 
     def _rest_of_burst(self, offset: Optional[int]) -> tuple:
         """After a message arrives, wait for a few seconds of quiet: quick messages sent one after another are
@@ -571,8 +853,10 @@ class ThirtiesTelegramBridge:
         return more, offset
 
     def handle_updates(self, updates: List[Dict[str, Any]]) -> None:
-        """Answer a batch of updates: commands one by one, and each chat's plain messages as one burst."""
+        """Answer a batch of updates: commands one by one, and each chat's plain messages as one burst. An edit to a
+        message in the same batch replaces it; an edit to one already answered is never acted on again."""
         bursts: Dict[int, List[str]] = {}
+        waiting: Dict[Tuple[int, Any], int] = {}  # (chat, message id) -> its place in the chat's burst
         for u in updates:
             reaction = u.get("message_reaction")
             if reaction:  # a 👍 on a message that asks for a yes (the morning proposal) is that yes
@@ -581,17 +865,30 @@ class ThirtiesTelegramBridge:
                 if chat_id is not None and emojis & THUMBS_UP and self._asks_yes(chat_id, reaction.get("message_id")):
                     bursts.setdefault(chat_id, []).append("👍")
                 continue
-            msg = u.get("message") or u.get("edited_message")
+            edited = u.get("edited_message")
+            msg = u.get("message") or edited
             if not msg:
                 continue
             chat_id = msg.get("chat", {}).get("id")
             text = msg.get("text", "")
+            message_id = msg.get("message_id")
             if chat_id is None or not text:
                 continue
-            if text.strip().startswith("/"):
+            if edited is not None and not u.get("message"):
+                if message_id is not None and (chat_id, message_id) in waiting:  # not answered yet: the edit is it
+                    bursts[chat_id][waiting[(chat_id, message_id)]] = text
+                else:
+                    self._edited(chat_id, message_id, text)
+                continue
+            if _answered_at_once(text):
+                self._remember(chat_id, message_id, text)
                 self.handle_message(chat_id, text)
             else:
                 bursts.setdefault(chat_id, []).append(text)
+                if message_id is not None:
+                    waiting[(chat_id, message_id)] = len(bursts[chat_id]) - 1
+        for (chat_id, message_id), at in waiting.items():
+            self._remember(chat_id, message_id, bursts[chat_id][at])
         for chat_id, texts in bursts.items():
             self.handle_message(chat_id, texts[-1], earlier=texts[:-1])
 
@@ -599,7 +896,12 @@ class ThirtiesTelegramBridge:
         """Answer messages until stopped. Another computer polling the same bot makes Telegram refuse
         one of the two (HTTP 409); then this one backs off, since only one computer should run the bridge."""
         self.running = True
-        offset: Optional[int] = None
+        self.register_commands()
+        try:
+            self.remove_old_keyboard()
+        except Exception as e:
+            logger.warning("Couldn't take the old keyboard away: %s", e)
+        offset: Optional[int] = self._saved_offset()
         while self.running:
             try:
                 updates = self.client.get_updates(offset=offset, timeout=25)
@@ -609,9 +911,11 @@ class ThirtiesTelegramBridge:
                     update_id = u.get("update_id")
                     if update_id is not None:
                         offset = update_id + 1
-                if any(not str(((u.get("message") or {}).get("text") or "/")).startswith("/") for u in updates):
+                if any(not _answered_at_once(str(((u.get("message") or {}).get("text") or "/"))) for u in updates):
                     more, offset = self._rest_of_burst(offset)
                     updates += more
+                if updates:
+                    self._save_offset(offset)
                 self.handle_updates(updates)
             except urllib.error.HTTPError as e:
                 if e.code == 409:
@@ -624,6 +928,12 @@ class ThirtiesTelegramBridge:
                 if self.running:
                     logger.error("Polling error: %s (sleeping 5s)", e)
                     time.sleep(5.0)
+
+    def register_commands(self) -> None:
+        """Once per run: the commands in Telegram's menu, so /now and /day are a tap away."""
+        if self._menu_set:
+            return
+        self._menu_set = self.client.set_my_commands(MENU_COMMANDS)
 
     def start(self) -> None:
         """Run standalone (a developer tool; the app runs the bridge inside its background service)."""
@@ -713,6 +1023,9 @@ def main() -> None:
     args = parser.parse_args()
 
     cfg = load_config(args.config if args.config else None)
+    if cfg.load_error:
+        logger.error("Not starting: the config file couldn't be read: %s", cfg.load_error)
+        sys.exit(1)
     if args.token:
         cfg.telegram.bot_token = args.token
     if args.no_notify:

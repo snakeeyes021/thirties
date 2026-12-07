@@ -38,41 +38,38 @@ def item_id(note_id: str, text: str, occurrence: int = 0) -> str:
 
 
 def checklist_tasks(note_id: str, note_title: str, notebook: str, body: str,
-                    someday_sections: List[str]) -> List[TaskItem]:
-    """Open checklist items in a note body, with heading, nesting and someday context.
+                    someday_sections: List[str], ids: Optional[List[str]] = None) -> List[TaskItem]:
+    """Open checklist items in a note body, with heading, nesting and someday context, each read by
+    list_reading.py (what kind of line it is, its name and notes, its state, its parents).
 
-    Ids are stable across edits elsewhere in the note: they hash the note id, the
-    item text and its occurrence number, not the line number.
+    Only lines that can stand for something are items: entries, group labels, questions and links (the last three
+    are never offered; see list_reading.offerable). An empty checkbox and a condition or fact written as a checkbox
+    under another line aren't items: a condition is a note on its parent.
+
+    ``ids``: the id of each checklist line, open and ticked, in order, as Thirties' id table follows them
+    (item_ids.py: they follow rewording and moves). Without it (a bare read, tests), an item's id is the old hash
+    of its note, text and open-copy number.
     """
+    from thirties_core.list_reading import CONDITION, PLACEHOLDER, apply_line, read_note
+    reading = read_note(body, someday_sections)
     tasks: List[TaskItem] = []
     someday = {s.strip().lower() for s in someday_sections}
-    section = ""
     seen: Dict[str, int] = {}
-    stack: List[Tuple[int, Optional[str], bool]] = []  # (indent, task id or None if done, someday)
-    for line in body.splitlines():
-        heading = HEADING_REGEX.match(line)
-        if heading:
-            section = heading.group(1).strip()
-            stack = []
+    line_ids: Dict[int, str] = {}   # checklist line -> its item's id, for the open lines kept as items
+    line_someday: Dict[int, bool] = {}
+    for ln in reading.lines:
+        par = ln.parent
+        is_someday = ln.heading.lower() in someday or (par is not None and line_someday.get(par, False))
+        line_someday[ln.index] = is_someday
+        if ln.ticked:
             continue
-        open_match = CHECKBOX_REGEX.match(line)
-        done_match = None if open_match else DONE_CHECKBOX_REGEX.match(line)
-        match = open_match or done_match
-        if not match:
-            continue
-        indent = _indent_width(match.group(1))
-        while stack and stack[-1][0] >= indent:
-            stack.pop()
-        parent_id = stack[-1][1] if stack else None
-        is_someday = section.lower() in someday or (bool(stack) and stack[-1][2])
-        if done_match:
-            stack.append((indent, None, is_someday))
-            continue
-        text = open_match.group(2).strip()
+        text = ln.text
         n = seen.get(text, 0)
         seen[text] = n + 1
-        task_id = item_id(note_id, text, n)
-        tasks.append(TaskItem(
+        task_id = ids[ln.box] if ids is not None and 0 <= ln.box < len(ids) else item_id(note_id, text, n)
+        if ln.kind in (PLACEHOLDER, CONDITION):
+            continue
+        task = TaskItem(
             id=task_id,
             occurrence=n,
             source_notebook=notebook,
@@ -80,11 +77,13 @@ def checklist_tasks(note_id: str, note_title: str, notebook: str, body: str,
             is_checkbox_item=True,
             parent_note_title=note_title,
             parent_note_id=note_id,
-            section=section,
-            parent_task_id=parent_id,
+            section=ln.heading,
+            parent_task_id=line_ids.get(par) if par is not None else None,
             someday=is_someday,
-        ))
-        stack.append((indent, task_id, is_someday))
+        )
+        apply_line(task, ln, reading)
+        tasks.append(task)
+        line_ids[ln.index] = task_id
     return tasks
 
 JOPLIN_EXTRACTION_QUERY = """
@@ -271,6 +270,13 @@ class JoplinEngine:
         # live (joplin_peer.py). Reads below go through config.resolve_joplin_db_path, which picks the same way.
         from thirties_core.joplin_peer import api_client_for
         self.api_client = api_client_for(self.config)
+        self.ids = None  # Thirties' id table (item_ids.py), once a state database is known: use_ids
+
+    def use_ids(self, db) -> None:
+        """Give items the ids Thirties' table follows through edits and moves, instead of hashing wording."""
+        if db is not None and (self.ids is None or self.ids.db is not db):
+            from thirties_core.item_ids import ItemIds
+            self.ids = ItemIds(db)
 
     def _open_db(self, db_path: Path) -> sqlite3.Connection:
         """Open SQLite database in immutable read-only mode with timeout."""
@@ -299,7 +305,25 @@ class JoplinEngine:
         allowed_notebooks = self.joplin_cfg.allowed_notebooks
         whitelist_notes = self.joplin_cfg.whitelist_notes
 
+        kept = []
         for row in rows:
+            full_path = row["full_path"]
+            # Filter by the chosen notebooks (none chosen: all but the excluded ones)
+            excluded = any(full_path == nb or full_path.startswith(f"{nb} >") for nb in self.joplin_cfg.excluded_notebooks)
+            is_allowed_notebook = not excluded and (not allowed_notebooks or any(
+                full_path == nb or full_path.startswith(f"{nb} >")
+                for nb in allowed_notebooks
+            ))
+            if is_allowed_notebook or row["title"] in whitelist_notes:
+                kept.append(row)
+        followed: Dict[str, List[str]] = {}
+        if self.ids is not None:  # every note in one pass, so an item moved between notes keeps its id
+            try:
+                followed = self.ids.follow([{"id": r["id"], "body": r["body"] or ""} for r in kept])
+            except Exception as e:  # the ids must never stop the lists being read
+                logger.warning("Couldn't follow item ids: %s", e)
+
+        for row in kept:
             note_id = row["id"]
             full_path = row["full_path"]
             title = row["title"]
@@ -307,19 +331,9 @@ class JoplinEngine:
             is_todo = bool(row["is_todo"])
             todo_completed = row["todo_completed"]
 
-            # Filter by the chosen notebooks (none chosen: all but the excluded ones)
-            excluded = any(full_path == nb or full_path.startswith(f"{nb} >") for nb in self.joplin_cfg.excluded_notebooks)
-            is_allowed_notebook = not excluded and (not allowed_notebooks or any(
-                full_path == nb or full_path.startswith(f"{nb} >")
-                for nb in allowed_notebooks
-            ))
-            is_whitelisted_note = title in whitelist_notes
-
-            if not (is_allowed_notebook or is_whitelisted_note):
-                continue
-
             # 1. Checklist items, with their heading, nesting and someday context
-            note_tasks = checklist_tasks(note_id, title, full_path, body, self.joplin_cfg.someday_sections)
+            note_tasks = checklist_tasks(note_id, title, full_path, body, self.joplin_cfg.someday_sections,
+                                         ids=followed.get(note_id))
             tasks.extend(note_tasks)
             found_checkboxes = bool(note_tasks) or any(DONE_CHECKBOX_REGEX.match(l) for l in body.splitlines())
 
@@ -371,6 +385,7 @@ class JoplinEngine:
         allowed_notebooks = self.joplin_cfg.allowed_notebooks
         whitelist_notes = self.joplin_cfg.whitelist_notes
         notes: List[Dict[str, Any]] = []
+        tags = self._note_tags(path)
 
         for row in rows:
             full_path = row["full_path"]
@@ -396,9 +411,21 @@ class JoplinEngine:
                 "body": body,
                 "is_todo": is_todo,
                 "todo_completed": todo_completed,
+                "tags": tags.get(row["id"], []),
             })
 
         return notes
+
+    def _note_tags(self, path: Path) -> Dict[str, List[str]]:
+        """Each note's Joplin tags (a note tagged "private" never has its body sent to a cloud model)."""
+        out: Dict[str, List[str]] = {}
+        try:
+            with self._open_db(path) as conn:
+                for row in conn.execute("SELECT nt.note_id, t.title FROM note_tags nt JOIN tags t ON t.id = nt.tag_id"):
+                    out.setdefault(row[0], []).append(row[1])
+        except sqlite3.Error:  # an older profile, or a test database without tags
+            pass
+        return out
 
     def complete_task(self, task: TaskItem) -> Tuple[bool, str]:
         """Mark a task complete in Joplin.

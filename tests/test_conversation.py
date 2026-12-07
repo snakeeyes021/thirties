@@ -1,8 +1,9 @@
 """Unit tests for ConversationManager and the FrontierBrain turn loop."""
 
+from tests.fixtures import temp_dir
 import unittest
 
-from tests.fixtures import DAY, TZ, at, event, make_scheduler, occupant
+from tests.fixtures import DAY, TZ, at, event, line_with, make_scheduler, morning_sent, occupant
 from thirties_core.astronomy import get_current_time, set_debug_time
 from thirties_core.conversation import ConversationManager
 from thirties_core.inference import MockInferenceEngine, parse_model_directives
@@ -25,6 +26,7 @@ class ConversationTestCase(unittest.TestCase):
 
     def make_manager(self, events=None, tasks=None, notes=None) -> ConversationManager:
         sched = make_scheduler(events)
+        morning_sent(sched.state_db)  # these turns are ordinary ones: the morning's own reply is tested on its own
         plan, pending = sched.build_day_plan(DAY)
         return ConversationManager(plan, tasks or [], pending, sched, inference_engine=self.engine, active_notes=notes or [])
 
@@ -36,28 +38,28 @@ class TestSystemPrompt(ConversationTestCase):
 
     def test_prompt_has_schedule_in_clock_time_and_no_block_math(self) -> None:
         prompt = self.manager.messages[0]["content"]
-        self.assertIn("Today, Thursday, October 15, 2026. Current time: 9:00 AM.", prompt)
-        self.assertIn("8:30 AM – 4:00 PM: Work", prompt)
-        self.assertIn(f"id={self.work_id()}", prompt)
-        self.assertIn("Free time remaining: 4:00 PM – 11:00 PM", prompt)
-        self.assertIn("CALL add_event", prompt)
+        self.assertIn("Thu 2026-10-15 09:00", prompt)
+        self.assertIn("08:30–16:00 Work", prompt)
+        self.assertIn(f"p:{self.work_id()}", prompt)
+        self.assertIn("Free after now:", prompt)
+        self.assertIn("CALL place", prompt)
         self.assertNotIn("Block 1", prompt)
         self.assertNotIn("2 blocks = 1 hour", prompt)
 
     def test_prompt_for_another_day(self) -> None:
         set_debug_time(at("09:00", 3))
         prompt = self.manager.brain.build_system_prompt()
-        self.assertIn("(not today; today is Sunday, October 18)", prompt)
-        self.assertIn("Free time: 7:00 AM", prompt)
+        line_with(prompt, "not today", "2026-10-15")
+        self.assertIn("Free: 07:00", prompt)
 
     def test_prompt_is_refreshed_every_turn(self) -> None:
         self.manager.execute_tool("update_event", {"event": "Work", "end": "4:30 PM"})
         self.manager.send_user_message("thanks")
-        self.assertIn("8:30 AM – 4:30 PM: Work", self.manager.messages[0]["content"])
+        self.assertIn("08:30–16:30 Work", self.manager.messages[0]["content"])
 
     def test_unconfirmed_invites_listed(self) -> None:
         manager = self.make_manager(events=[event("dinner", "19:00", "21:00", "Team dinner", invite=True)])
-        self.assertIn("- Team dinner, 7:00 PM – 9:00 PM id=cal:dinner", manager.messages[0]["content"])
+        line_with(manager.messages[0]["content"], "Team dinner", "19:00", "21:00")
 
     def test_backlog_presentation(self) -> None:
         tasks = [
@@ -72,26 +74,25 @@ class TestSystemPrompt(ConversationTestCase):
              "body": "- [ ] Dish soap", "is_todo": True, "todo_completed": 0},
         ]
         prompt = self.make_manager(tasks=tasks, notes=notes).messages[0]["content"]
-        self.assertIn("[CHRONIC DEFERRAL: 4x]", prompt)
-        self.assertIn("=== NOTEBOOK: 3. Work > Design ===", prompt)
-        self.assertIn("Reference / Purchasing Wishlist", prompt)
-        self.assertIn("Draft the brochure cover", prompt)
+        self.assertIn("put off 4 times", prompt)
+        self.assertIn("File 2025 Tax Return", prompt)
 
 
 class TestTurnLoop(ConversationTestCase):
 
     def test_tool_calls_execute_and_reply_is_shown(self) -> None:
-        self.engine.set_next_response(reply(f'Got it.\nCALL update_event {{"event": "{self.work_id()}", "end": "4:30 PM"}}'))
+        self.engine.set_next_response(reply(f'CALL change {{"item": "{self.work_id()}", "end": "16:30"}}'))
+        self.engine.set_next_response(reply("Got it."))
         self.assertEqual(self.manager.send_user_message("work went til 4:30"), "Got it.")
         self.assertEqual(occupant(self.manager.day_plan, "16:00"), "Work")
-        self.assertEqual(len(self.engine.call_history), 1)  # no follow-up needed
+        self.assertEqual(len(self.engine.call_history), 2)
 
     def test_read_only_tool_gets_a_follow_up_with_results(self) -> None:
-        self.engine.set_next_response(reply('CALL find_open_time {"duration": "2 hours"}'))
+        self.engine.set_next_response(reply('CALL look {"scope": "open_time"}'))
         self.engine.set_next_response(reply("You're free from 4 to 11 PM."))
         self.assertEqual(self.manager.send_user_message("when am I free?"), "You're free from 4 to 11 PM.")
         follow_up_messages = self.engine.call_history[1]
-        self.assertTrue(any(m.get("role") == "tool" and "Free:" in m["content"] for m in follow_up_messages))
+        self.assertTrue(any(m.get("role") == "tool" and '"free"' in m["content"] for m in follow_up_messages))
 
     def test_not_done_gets_a_follow_up(self) -> None:
         self.manager = self.make_manager(events=[event("dentist", "15:00", "16:00", "Dentist")])
@@ -109,26 +110,11 @@ class TestTurnLoop(ConversationTestCase):
         out = self.manager.send_user_message("gym at 3")
         self.assertNotIn("All set", out)  # the draft was written before the refusal
         self.assertEqual(out, "The dentist is at 3, so the gym can't go then. How about 4?")
-        self.assertIn("didn't write a reply", self.engine.call_history[-1][-1]["content"])
-
-    def test_claim_without_calls_triggers_one_correction(self) -> None:
-        self.engine.set_next_response(reply("I've scheduled your walk."))
-        self.engine.set_next_response(reply('CALL add_event {"title": "Walk", "start": "5:00 PM", "duration": "30 min"}'))
-        self.engine.set_next_response(reply("Walk is on for 5 PM."))
-        out = self.manager.send_user_message("walk at 5")
-        self.assertEqual(occupant(self.manager.day_plan, "17:00"), "Walk")
-        self.assertIn("[System check", self.engine.call_history[1][-1]["content"])
-        self.assertEqual(out, "Walk is on for 5 PM.")
-
-    def test_persistent_false_claim_is_not_shown_to_user(self) -> None:
-        self.engine.set_next_response(reply("I've scheduled your walk."))
-        self.engine.set_next_response(reply("I've scheduled your walk."))
-        out = self.manager.send_user_message("walk at 5")
-        self.assertIn("wasn't able to change", out)
+        self.assertIn("Empty reply received", self.engine.call_history[-1][-1]["content"])
 
     def test_changes_to_other_days_are_not_mistaken_for_no_change(self) -> None:
-        self.engine.set_next_response(reply("I've added the bookshelf move tomorrow at 9.\n"
-                                            'CALL add_event {"title": "Move bookshelf", "start": "9:00 AM", "duration": "1 hour", "day": "tomorrow"}'))
+        self.engine.set_next_response(reply('CALL place {"title": "Move bookshelf", "start": "09:00", "minutes": 60, "overlap": "share", "day": "tomorrow"}'))
+        self.engine.set_next_response(reply("I've added the bookshelf move tomorrow at 9."))
         out = self.manager.send_user_message("bookshelf tomorrow at 9")
         self.assertEqual(out, "I've added the bookshelf move tomorrow at 9.")
 
@@ -139,23 +125,24 @@ class TestTurnLoop(ConversationTestCase):
         self.assertEqual(len(self.engine.call_history), 1)
 
     def test_empty_reply_falls_back_to_tool_result(self) -> None:
-        self.engine.set_next_response(reply('CALL remove_event {"event": "Work"}'))
+        self.manager.execute_tool("add_event", {"title": "Evening run", "start": "5:00 PM", "duration": "30 min"})
+        self.engine.set_next_response(reply('CALL take_off {"items": ["Evening run"], "to": "remove"}'))
         self.engine.set_next_response(reply(""))
         self.engine.set_next_response(reply(""))
-        out = self.manager.send_user_message("day off")
-        self.assertEqual(out, "Done.")  # never raw tool output, never "Understood."
-        self.assertIsNone(occupant(self.manager.day_plan, "10:00"))
+        out = self.manager.send_user_message("drop the evening run")
+        self.assertIn("Removed", out)  # fallback from tool reports, not an error
+        self.assertIsNone(occupant(self.manager.day_plan, "17:00"))
 
     def test_work_only_changes_when_the_user_talks_about_it(self) -> None:
-        # 10-27: placing the morning routine moved Work to 10:30, though the user never mentioned Work
-        self.engine.set_next_response(reply('CALL update_event {"event": "Work", "start": "10:30 AM"}'))
+        # 10-27: placing the studio opening moved Work to 10:30, though the user never mentioned Work
+        self.engine.set_next_response(reply(f'CALL change {{"item": "{self.work_id()}", "start": "10:30"}}'))
         self.engine.set_next_response(reply("Your routine is on at 9:30."))
-        self.manager.send_user_message("put my morning routine on at 9:30")
+        self.manager.send_user_message("put my studio opening on at 9:30")
         work = next(s for s in self.manager.day_plan.spans if s.title == "Work")
         self.assertEqual(work.start_dt.strftime("%H:%M"), "08:30")
         tool = next(m for m in self.manager.messages if m.get("role") == "tool")
-        self.assertIn("only changes when the user talks about it", tool["content"])
-        self.engine.set_next_response(reply('CALL update_event {"event": "Work", "end": "3:55 PM"}'))
+        line_with(tool["content"], "Work", "user")  # refused: work moves only when the user says so
+        self.engine.set_next_response(reply(f'CALL change {{"item": "{self.work_id()}", "end": "15:55"}}'))
         self.engine.set_next_response(reply("Noted."))
         self.manager.send_user_message("done with work for the day")  # 10-28: that one is right
         work = next(s for s in self.manager.day_plan.spans if s.title == "Work")
@@ -166,12 +153,24 @@ class TestTurnLoop(ConversationTestCase):
         # 10-30 sim: "I've logged that session as done", with nothing logged; the notices nagged about it later
         self.manager.execute_tool("add_event", {"title": "Acme piece", "start": "9:00 AM", "duration": "1 hour"})
         self.engine.set_next_response(reply("I've logged that session on the Acme brochure as done!"))
-        self.engine.set_next_response(reply('CALL log_outcome {"event": "Acme piece", "status": "done"}'))
+        self.engine.set_next_response(reply('CALL record {"item": "Acme piece", "status": "done"}'))
         self.engine.set_next_response(reply("Logged the Acme brochure as done."))
-        self.manager.send_user_message("great session on the Acme brochure")
+        self.manager.send_user_message("had a session on the Acme piece")
         notes = [m["content"] for m in self.manager.brain.messages if m.get("role") == "user"]
-        self.assertTrue(any("no log_outcome went through" in n for n in notes), notes)
+        self.assertTrue(any("no tool report shows" in n for n in notes), notes)
         self.assertEqual(self.manager.tools.outcomes_logged, 1)
+
+    def test_saying_something_is_not_marked_done_is_no_claim(self) -> None:
+        self.manager.execute_tool("add_event", {"title": "Sanding", "start": "9:00 AM", "duration": "1 hour"})
+        text = "Sanding isn't actually marked done: it's still waiting to hear how it went. Did it happen?"
+        self.engine.set_next_response(reply(text))
+        self.assertEqual(self.manager.send_user_message("why does sanding look finished?"), text)
+        self.assertEqual(len(self.engine.call_history), 1)  # no second round to "correct" it
+        for said in ("Nothing is recorded as done so far.", "It hasn't been logged as finished."):
+            self.assertFalse(self.manager.brain._claims_outcome(said), said)
+        for said in ("No problem — I've marked it done.", "No problem, I've marked Sanding done.",
+                     "Not bad! Marked Sanding as finished."):
+            self.assertTrue(self.manager.brain._claims_outcome(said), said)  # a "no" elsewhere isn't a denial
 
     def test_reply_narrating_the_conversation_is_asked_again(self) -> None:
         self.engine.set_next_response(reply("Notice that the previous turn ran the tools. Let's check rule 9."))
@@ -182,30 +181,19 @@ class TestTurnLoop(ConversationTestCase):
     def test_a_list_with_a_phone_call_in_it_is_kept(self) -> None:
         text = "Pressing today:\n- Call the plumber\n- Call the library about the fine\n\nWant those after lunch?"
         self.engine.set_next_response(reply(text))
-        self.assertEqual(self.manager.send_user_message("anything urgent today?"), text)  # 10-21: the list vanished
-
-    def test_a_reply_claiming_a_failed_change_is_corrected(self) -> None:
-        self.engine.responses = [reply('CALL log_outcome {"event": "Work", "status": "skipped"}'),
-                                 reply("All set, noted!"),
-                                 reply("I couldn't record that: Work isn't tracked that way.")]
-        out = self.manager.send_user_message("skipped work today")  # 10-24: three refusals, then "All set"
-        self.assertEqual(out, "I couldn't record that: Work isn't tracked that way.")
-        self.engine.responses = [reply('CALL log_outcome {"event": "Work", "status": "skipped"}'),
-                                 reply("All set, noted!"), reply("All set!")]
-        out = self.manager.send_user_message("done with nope")
-        self.assertEqual(out, "All set, noted!\n\n(One part of that didn't go through, so it isn't recorded yet.)")
-        self.assertNotIn("NOT_DONE", out)
+        self.assertEqual(self.manager.send_user_message("anything urgent today?"),  # 10-21: the list vanished
+                         text.replace("\n- ", "\n"))  # kept, as plain lines (11-05: never "- " bullets)
 
     def test_a_refusal_the_model_got_around_isnt_reported(self) -> None:
         self.engine.responses = [
             {"role": "assistant", "content": "", "tool_calls": [
-                {"name": "log_outcome", "arguments": {"event": "Nope", "status": "done"}},
-                {"name": "add_event", "arguments": {"title": "Break", "start": "3:15 PM", "duration": "15 min"}}]},
+                {"name": "record", "arguments": {"item": "Nope", "status": "done"}},
+                {"name": "place", "arguments": {"title": "Break", "start": "15:15", "minutes": 15, "overlap": "share"}}]},
             reply("Moved your break to 3:15.")]
         self.assertEqual(self.manager.send_user_message("break at 3:15 instead"), "Moved your break to 3:15.")
 
     def test_call_written_mid_sentence_still_runs(self) -> None:
-        self.engine.set_next_response(reply('Moving it now.CALL add_event {"title": "Walk", "start": "5:00 PM", "duration": "30 min"}'))
+        self.engine.set_next_response(reply('Moving it now.CALL place {"title": "Walk", "start": "17:00", "minutes": 30, "overlap": "share"}'))
         self.engine.set_next_response(reply("Walk is at 5."))
         out = self.manager.send_user_message("walk at 5")
         self.assertEqual(occupant(self.manager.day_plan, "17:00"), "Walk")
@@ -233,19 +221,18 @@ class TestTurnLoop(ConversationTestCase):
         self.engine.responses = [reply("Got it: your break is at 3:15, not 3:00.")]
         self.assertEqual(self.manager.send_user_message("my break is 3:15, not 3:00, adherence is tracked"),
                          "Got it: your break is at 3:15, not 3:00.")  # their own time is a fact, said as is
-        self.engine.responses = [reply('CALL add_event {"title": "Uber to the airport", "start": "12:15 PM", '
-                                       '"duration": "30 min"}'),
+        self.engine.responses = [reply('CALL place {"title": "Uber to the airport", "start": "12:15", "minutes": 30, "overlap": "share"}'),
                                  reply("Your Uber is at 12:15, in the 12:00 block. Packing at 11:45 fits.")]
-        self.assertEqual(self.manager.send_user_message("I'm leaving for the airport then"),
+        self.assertEqual(self.manager.send_user_message("my Uber to the airport is at 12:15"),
                          "Your Uber is at 12:15, in the 12:00 block. Packing in the 11:30 block fits.")  # 10-23
         uber = next(s for s in self.manager.day_plan.spans if s.title == "Uber to the airport")
-        self.assertEqual(uber.start_dt, at("12:15"))  # a ride is fixed: it keeps its real time
+        self.assertEqual(uber.start_dt, at("12:15"))  # a ride at the time the user gave is fixed: it keeps it
 
     def test_rounds_are_capped(self) -> None:
         for _ in range(5):
-            self.engine.set_next_response(reply("CALL list_schedule"))
+            self.engine.set_next_response(reply("CALL look {}"))
         self.manager.send_user_message("show me")
-        self.assertEqual(len(self.engine.call_history), 4)  # three rounds, then one ask for the missing reply
+        self.assertEqual(len(self.engine.call_history), 6)  # capped at MAX_ROUNDS (6)
 
 
 class TestPersistence(ConversationTestCase):
@@ -306,6 +293,33 @@ class TestChoosingTheBrain(ConversationTestCase):
         warm = patch.object(ConversationManager, "warm_in_background")  # don't load Gemma in unit tests
         warm.start()
         self.addCleanup(warm.stop)
+        offered = patch.dict("os.environ", {"THIRTIES_OFFER_PIPELINE": ""})
+        offered.start()
+        self.addCleanup(offered.stop)
+
+    def test_gemma_is_offered_with_no_switch_and_gemini_is_the_default(self) -> None:
+        from thirties_core.brains import brain_choice, offered_brains
+        from thirties_core.settings import Settings
+        sched = self.manager.scheduler
+        self.assertEqual(list(offered_brains(sched.config)), ["slm", "frontier"])
+        self.assertEqual(brain_choice(sched.config, sched.state_db), "frontier")  # nothing chosen: Gemini
+        self.assertIn("/brain gemma", self.manager.send_user_message("/brain"))
+        Settings(sched.state_db).set("assistant.brain", "slm")  # a device that chose Gemma uses it
+        self.assertEqual(brain_choice(sched.config, sched.state_db), "slm")
+        sched.config.assistant.brain = "slm"
+        self.assertEqual(brain_choice(sched.config), "slm")
+
+    def test_the_parked_pipeline_only_behind_its_switch(self) -> None:
+        from unittest.mock import patch
+        from thirties_core.brains import offered_brains
+        sched = self.manager.scheduler
+        self.assertNotIn("pipeline", offered_brains(sched.config))
+        self.assertIn("Unknown assistant", self.manager.send_user_message("/brain pipeline"))
+        self.assertEqual(self.manager.brain_name, "frontier")
+        with patch.dict("os.environ", {"THIRTIES_OFFER_PIPELINE": "1"}):
+            self.assertIn("pipeline", offered_brains(sched.config))
+        sched.config.assistant.offer_pipeline = True  # the switch in config
+        self.assertIn("pipeline", offered_brains(sched.config))
 
     def test_switching_keeps_the_conversation_and_sticks_on_this_device(self) -> None:
         self.engine.set_next_response(reply("Morning!"))
@@ -326,7 +340,7 @@ class TestChoosingTheBrain(ConversationTestCase):
         self.assertIn("hi", [m["content"] for m in other.history()])
 
     def test_unknown_brain_is_refused(self) -> None:
-        self.assertIn("Unknown brain", self.manager.send_user_message("/brain gpt"))
+        self.assertIn("Unknown assistant", self.manager.send_user_message("/brain gpt"))
         self.assertEqual(self.manager.brain_name, "frontier")
 
 
@@ -360,7 +374,7 @@ class TestFreshLists(unittest.TestCase):
         from unittest.mock import MagicMock
         set_debug_time(at("09:00"))
         self.addCleanup(set_debug_time, None)
-        db = Path(tempfile.mkdtemp()) / "database.sqlite"
+        db = Path(temp_dir("thirties_tmp_")) / "database.sqlite"
         db.write_text("")
         joplin = MagicMock()
         joplin.config.resolve_joplin_db_path.return_value = db

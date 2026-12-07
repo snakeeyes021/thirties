@@ -9,9 +9,10 @@ before the morning message; the model never has to remember to, and never asks.
   - its **repeat schedule**: every day, every N days, some weekdays (work days, days off), or only when asked.
     Python counts from the last time it was actually done, not from a fixed date;
   - its **placement**: its parts (which steps go together in one thirty), when each part usually happens, and a
-    fallback for a missed part ("after work"). It's learned from how the user places it: the last put_routine
-    becomes the placement, unless the user confirmed one ("that's how it always goes"), which then stays until
-    they change it. Before any of that, it's read from the last two weeks of plans. Steps that aren't in the note
+    fallback the user gave for a part ("after work"). A later part follows right after the part before it when that
+    one went late; the fallback is the model's call, for a morning with no room, or the user's. It's learned from
+    how the user places it: the last put_routine becomes the placement, unless the user confirmed one ("that's
+    how it always goes"), which then stays until they change it. Before any of that, it's read from the last two weeks of plans. Steps that aren't in the note
     (Brush teeth) may be part of it; they're planned with it, never written into the note;
   - **skips**, like a subscription: skip for today (back tomorrow), skip this time (a full cycle later), or skip
     until a day.
@@ -30,12 +31,13 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from thirties_core.clock import (ClockError, format_clock, format_duration, parse_clock, parse_day,
-                                 parse_duration_minutes, resolve_clock, thirty_ceil, thirty_of)
+                                 first_fitting_thirty, parse_duration_minutes, resolve_clock, thirty_ceil, thirty_of)
 from thirties_core.models import SpanCategory, SpanStatus
 from thirties_core.scheduler import StateDatabase, utc_now_iso
+from thirties_core.step_times import clean_title, has_leading_time, key as step_key, split_leading_time
 from thirties_core.week import DAYS, describe_days, parse_days, weekday_key, work_days
 
 if TYPE_CHECKING:
@@ -280,6 +282,61 @@ class RoutineBook:
         return True
 
 
+STEP_MINUTES = 5   # a routine step's length when nothing says otherwise (a quick step: feed the fish, make the bed)
+
+
+def natural_parts(note: Dict[str, Any], minutes_of=None) -> List[List[str]]:
+    """A routine's steps in the parts it naturally falls into, each about a thirty, in the note's order: the note's
+    own groups (steps separated by a blank line or a heading) if it has them, else the steps by their usual lengths
+    (``minutes_of``, else STEP_MINUTES each) split evenly over as many thirties as they need. A routine that fits
+    one thirty is one part; one opaque item with no steps never happens (it has its steps, always)."""
+    import math
+    from thirties_core.joplin_engine import CHECKBOX_REGEX, DONE_CHECKBOX_REGEX
+    groups: List[List[str]] = [[]]
+    for line in (note.get("body") or "").splitlines():
+        m = CHECKBOX_REGEX.match(line) or DONE_CHECKBOX_REGEX.match(line)
+        if m:
+            groups[-1].append(m.group(2).strip())
+        elif (not line.strip() or line.lstrip().startswith("#")) and groups[-1]:
+            groups.append([])  # a blank line or a heading ends a group
+    groups = [g for g in groups if g]
+
+    def length(step: str) -> int:
+        n = minutes_of(step) if minutes_of else 0
+        return n or STEP_MINUTES
+
+    def split(steps: List[str]) -> List[List[str]]:
+        total = sum(length(s) for s in steps)
+        n = max(1, math.ceil(total / 30))
+        if n == 1:
+            return [steps]
+        out, part, done = [], [], 0
+        for s in steps:  # cut where the running length passes each even share
+            part.append(s)
+            done += length(s)
+            if done >= total * (len(out) + 1) / n and len(out) < n - 1:
+                out.append(part)
+                part = []
+        return out + ([part] if part else [])
+    if len(groups) > 1:
+        return [p for g in groups for p in split(g)]
+    return split(groups[0]) if groups else []
+
+
+def step_minutes(lasting=None, history=()) -> Callable[[str], int]:
+    """How long each step of a routine takes the user, for packing its parts (natural_parts): the length the user
+    stated for it (item_facts), else how long it really took them (stats.typical_minutes: done steps with times
+    they gave, to the minute), else 0 (natural_parts then uses STEP_MINUTES). Steps the user really finishes
+    quickly share a thirty; ones that run long get one of their own."""
+    from thirties_core.stats import typical_minutes
+    spans = list(history or [])
+
+    def minutes_of(step: str) -> int:
+        stated = lasting.for_item(step).minutes if lasting is not None else 0
+        return stated or (typical_minutes(spans, step, unit=1) if spans else None) or 0
+    return minutes_of
+
+
 def _hhmm(dt: datetime) -> str:
     return dt.strftime("%H:%M")
 
@@ -308,6 +365,28 @@ def _at(hhmm: str, day_start: datetime) -> datetime:
     return resolve_clock(_clock_of(hhmm), day_start)
 
 
+FALLBACK_CLOCK_RE = re.compile(r"\b(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|noon)\b", re.I)
+AFTER_WORK_RE = re.compile(r"\bafter work\b", re.I)
+
+
+def fallback_start(text: str, plan: "DayPlan") -> Optional[datetime]:
+    """Where a part goes when its own spot won't do, read from the fallback the user gave (set_routine): a clock
+    time in it ('3 PM when the day is crunched') or 'after work' (today's Work end). None when it names neither,
+    or it's 'after work' on a day with no Work."""
+    if not text:
+        return None
+    m = FALLBACK_CLOCK_RE.search(text)
+    if m:
+        try:
+            return resolve_clock(m.group(1).replace(".", ""), plan.day_start)
+        except ClockError:
+            return None
+    if AFTER_WORK_RE.search(text):
+        work = [sp for sp in plan.spans if sp.category == SpanCategory.WORK and sp.status != SpanStatus.SKIPPED]
+        return thirty_ceil(max(sp.end_dt for sp in work)) if work else None
+    return None
+
+
 def _as_list(value: Any) -> List[Any]:
     if value in (None, ""):
         return []
@@ -327,16 +406,17 @@ ROUTINE_TOOL_SPECS: List[Dict[str, Any]] = [
     {
         "name": "set_routine",
         "description": "Record how one of the user's routines goes, when they say so: how often it repeats, when it "
-                       "was last done, its usual placement, where a part goes if it's missed, or (confirm) that "
-                       "today's placement is how it always goes. Routines go on the plan by themselves each morning.",
+                       "was last done, its usual placement, where a part goes when its morning has no room, or "
+                       "(confirm) that today's placement is how it always goes. Routines go on the plan by "
+                       "themselves each morning.",
         "parameters": {"routine": "Which routine (its note's name).",
                        "repeat": "'every day', 'every other day', 'every 12 days', 'weekly', 'weekdays', 'work days', "
                                  "'days off', 'Mon and Thu' or 'on request'.",
                        "last_done": "When it was last done, if the user says (e.g. 'Oct 20', 'yesterday').",
                        "parts": "Its usual placement, as a list of {start, items} like put_routine's.",
                        "confirm": "true when the user says the way it's on the plan today is how it always goes.",
-                       "fallback": "Where a missed part goes, in the user's words (e.g. 'after work on work days'); "
-                                   "one for every part, or a list with one per part."},
+                       "fallback": "Where a part goes when the user says its morning has no room, in their words "
+                                   "(e.g. 'straight after work'); one for every part, or a list with one per part."},
         "required": ["routine"],
     },
     {
@@ -384,6 +464,7 @@ class RoutineTools:
     def __init__(self, assistant: "AssistantTools") -> None:
         self.a = assistant
         self.placing = False  # the morning set-up is placing: put_routine doesn't learn from it
+        self._titles_cleaned: set = set()  # the days whose stored step titles were cleaned (clean_stored_titles)
 
     # --- helpers ---
 
@@ -417,16 +498,31 @@ class RoutineTools:
 
     @staticmethod
     def steps(note: Dict[str, Any]) -> List[str]:
+        """The routine's steps by name, in the note's order: a clock time the note gives at the start of a step
+        ("6:15 Water the plants") is its time, not its name (step_times.py)."""
+        return list(dict.fromkeys(clean_title(raw) for raw in RoutineTools.raw_steps(note)))
+
+    @staticmethod
+    def raw_steps(note: Dict[str, Any]) -> List[str]:
+        """The steps worded exactly as in the note: what their ids are read by."""
         from thirties_core.today import note_items
         return [text for text, _ in note_items(note)]
 
+    @staticmethod
+    def raw_of(note: Dict[str, Any]) -> Dict[str, str]:
+        """Each step's name (lowercased, without its leading time) to its wording in the note."""
+        out: Dict[str, str] = {}
+        for raw in RoutineTools.raw_steps(note):
+            out.setdefault(step_key(raw), raw)
+        return out
+
     def last_done(self, note: Dict[str, Any], r: Optional[Routine] = None) -> Optional[date]:
         """The last day it was really done: what the user said, or the latest tick of any of its steps."""
-        from thirties_core.assistant_tools import _checkbox_id
+        from thirties_core.item_ids import line_id
         r = r or self.book().get(note["id"], note["title"])
         days = [_day_of(r.last_done)]
-        for step in self.steps(note):
-            rec = self.db.get_task_history(_checkbox_id(note["id"], step))
+        for step in self.raw_steps(note):
+            rec = self.db.get_task_history(line_id(self.db, note["id"], step))
             days.append(_day_of(rec.completed_date) if rec and rec.completed_date else None)
         return max((d for d in days if d), default=None)
 
@@ -445,17 +541,18 @@ class RoutineTools:
         """For a routine with no placement yet: each step at the thirty it was most often planned in over the last
         two weeks (ties: the latest), grouped into parts in the note's order. On 0.2's first morning this is the
         pattern the user built by hand since 10-18."""
-        from thirties_core.assistant_tools import _checkbox_id
+        from thirties_core.item_ids import line_ids
         if self.pt.scheduler is None:
             return []
         steps = self.steps(note)
-        by_id = {_checkbox_id(note["id"], s): s for s in steps}
+        by_id = {i: clean_title(s) for s in self.raw_steps(note)
+                 for i in line_ids(self.pt.scheduler.state_db, note["id"], s)}
         by_title = {s.lower(): s for s in steps}
         tz = self.pt.day_plan.day_start.tzinfo
         end = datetime.combine(before, datetime.min.time(), tzinfo=tz)
         seen: Dict[str, List[Tuple[datetime, str]]] = {}
         for span in self.db.get_spans_between(end - timedelta(days=HISTORY_DAYS), end):
-            step = by_id.get(span.task_id or "") or by_title.get(span.title.strip().lower())
+            step = by_id.get(span.task_id or "") or by_title.get(step_key(span.title))
             if step and span.status != SpanStatus.SKIPPED and not span.is_envelope:
                 start = span.planned_start or span.start_dt
                 seen.setdefault(step, []).append((start, _hhmm(thirty_of(start.astimezone(tz)))))
@@ -480,10 +577,70 @@ class RoutineTools:
         if r.placement_source == "user":
             return
         new = self._normalize_parts(note, parts)
+        late = self._caught_up(r, new)
+        new = [{**p, "items": [i for i in p["items"] if i.lower() not in late]} for p in new]
+        new = [p for p in new if p["items"]]
         if not new:
             return
         r.parts, r.placement_source = self._merge_parts(r.parts, new), "learned"
         book.save(r)
+
+    def unplace_for_move(self, plan: "DayPlan", note: Dict[str, Any], parts: Any) -> List[str]:
+        """Placing a routine that's already on the plan moves it (11-03: put_routine refused, while the user had
+        asked for it somewhere else). The steps this placement names come off the plan where they're still to do,
+        so put_routine puts them at their new time; a step already done today stays done where it was. The morning
+        set-up never moves anything: what the user placed by hand stays. Returns the steps taken off; the spans
+        themselves are kept in ``unplaced`` until the next call, so a step that can't go to its new time goes back."""
+        self.unplaced: List[Any] = []
+        if self.placing:
+            return []
+        from thirties_core.item_ids import line_ids
+        steps = self.steps(note)
+        named = set()
+        for part in _as_list(parts) or [{}]:
+            names = (part.get("items") if isinstance(part, dict) else None) or steps
+            named |= {step_key(str(n)) for n in names if str(n).strip()}
+        if not named:
+            return []
+        ids = ({i for s in self.raw_steps(note) if step_key(s) in named for i in line_ids(self.db, note["id"], s)}
+               if self.db else set())
+        done = {step_key(s.title) for s in plan.spans if s.status == SpanStatus.DONE}
+        moving = [s for s in plan.spans if s.status == SpanStatus.PLANNED and not s.is_envelope
+                  and s.source != "calendar" and step_key(s.title) in named
+                  and step_key(s.title) not in done
+                  and (not s.task_id or s.task_id in ids)]
+        gone = {s.id for s in moving}
+        plan.spans = [s for s in plan.spans if s.id not in gone]
+        state = self.pt._state_db
+        for s in moving:
+            if state is not None:
+                state.delete_span(s.id)
+        self.unplaced = list(moving)
+        return [s.title for s in moving]
+    def _caught_up(self, r: Routine, new: List[Dict[str, Any]]) -> set:
+        """Steps placed later than their usual time once that time has already gone by today, lowercased: the user
+        is catching up on a missed step, not saying where it goes. Learning those put a morning routine's steps at
+        3:30 PM the next morning too."""
+        plan = self.pt.day_plan
+        if not r.parts or not self.pt.is_current(plan):
+            return set()
+        now = self.pt._now()
+        if not plan.day_start <= now < plan.day_end:
+            return set()
+        usual: Dict[str, datetime] = {}
+        for p in r.parts:
+            when = self._part_start(plan, p.get("at", ""))
+            for i in p["items"]:
+                if when is not None:
+                    usual[i.lower()] = when
+        late = set()
+        for p in new:
+            when = self._part_start(plan, p.get("at", ""))
+            for i in p["items"]:
+                was = usual.get(i.lower())
+                if when is not None and was is not None and was + timedelta(minutes=30) <= now and when > was:
+                    late.add(i.lower())
+        return late
 
     def learn_move(self, span) -> None:
         """A routine step the user moved by itself (update_event, from either brain or a Day page drag): its new
@@ -493,11 +650,11 @@ class RoutineTools:
         from thirties_core.plan_log import outer_tool
         if span is None or span.is_envelope or self.placing or self.db is None or outer_tool() != "update_event":
             return
-        from thirties_core.assistant_tools import _checkbox_id
-        want = span.title.strip().lower()
+        from thirties_core.item_ids import line_ids
+        want = step_key(span.title)
         for note in self.a._routines():
-            steps = self.steps(note)
-            name = next((s for s in steps if span.task_id == _checkbox_id(note["id"], s) or s.lower() == want), None)
+            name = next((clean_title(s) for s in self.raw_steps(note)
+                         if step_key(s) == want or span.task_id in line_ids(self.a._db, note["id"], s)), None)
             if name is None and want in self.known_extras(note):
                 name = span.title.strip()
             if name is not None:
@@ -511,7 +668,8 @@ class RoutineTools:
         for part in _as_list(parts):
             if not isinstance(part, dict):
                 raise ToolError("parts must be a list of {start, items}.")
-            items = [by_text.get(str(n).strip().lower(), str(n).strip()) for n in (part.get("items") or list(by_text.values()))
+            # kept by name: a time typed at the start of a step is its time, never part of the name (step_times.py)
+            items = [by_text.get(step_key(str(n)), clean_title(str(n))) for n in (part.get("items") or list(by_text.values()))
                      if str(n).strip()]
             when = part.get("start") or part.get("at")
             if when in (None, "") or not items:
@@ -556,7 +714,7 @@ class RoutineTools:
         if self.db is None:
             return set()
         steps = {s.lower() for s in self.steps(note)}
-        return {i.lower() for p in self.book().get(note["id"]).parts for i in p["items"] if i.lower() not in steps}
+        return {step_key(i) for p in self.book().get(note["id"]).parts for i in p["items"] if step_key(i) not in steps}
 
     def daily_titles(self) -> set:
         """Titles that happen again by themselves (anchors, routines and their extra steps): they never carry over
@@ -582,6 +740,15 @@ class RoutineTools:
         except ValueError:
             return {}
 
+    def set_up_elsewhere(self, day: date, now: datetime, by: str) -> None:
+        """The day was set up by someone else (the Claude choice: the agent built it): the same records set_up_day writes,
+        with nothing placed by the app, so set_up_day leaves that day as it is. Never over a day already set up."""
+        if self.db is None or self.db.get_sync_meta(self._setup_key(day)):
+            return
+        self.db.set_sync_meta(f"day_built_at:{day.isoformat()}", now.isoformat())  # check-ins
+        self.db.set_sync_meta(self._setup_key(day), json.dumps(
+            {"state": "done", "placed": [], "moved": [], "unplaced": [], "on_today": [], "by": by}))
+
     def on_today_for(self, day: date) -> set:
         """What the set-up put on the Today note for that day (the morning reset leaves it there)."""
         return {t.lower() for t in self.set_up_state(day).get("on_today", [])}
@@ -591,24 +758,81 @@ class RoutineTools:
         return min((s.start_dt for s in plan.spans if s.category == SpanCategory.SLEEP and s.start_dt > plan.day_start
                     and s.status != SpanStatus.SKIPPED), default=plan.day_end)
 
+    def clean_stored_titles(self, plan: Optional["DayPlan"] = None) -> int:
+        """Thirties' own copies of step titles that still start with a clock time (stored before a leading time was
+        read as the step's time, step_times.py): the learned placements, the daily anchors and the day's planned
+        steps get the title without it. Once per day and safe to repeat; the routine notes themselves are never
+        written. Returns how many were cleaned."""
+        if self.db is None:
+            return 0
+        plan = plan or self.pt.day_plan
+        if plan is None or plan.target_date in self._titles_cleaned:
+            return 0
+        self._titles_cleaned.add(plan.target_date)
+        from thirties_core.item_ids import line_ids
+        changed = 0
+        book = self.book()
+        notes = self.a._routines()
+        for note in notes:
+            r = book.get(note["id"], note["title"])
+            if any(has_leading_time(i) for p in r.parts for i in p.get("items", [])):
+                for p in r.parts:
+                    p["items"] = list(dict.fromkeys(clean_title(i) for i in p.get("items", [])))
+                book.save(r)
+                changed += 1
+        timed = {raw.strip().lower() for n in notes for raw in self.raw_steps(n) if has_leading_time(raw)}
+        ids = {i for n in notes for raw in self.raw_steps(n) if has_leading_time(raw)
+               for i in line_ids(self.db, n["id"], raw)}
+        anchors = book.anchors(include_removed=True)
+        keys = {a.key for a in anchors}
+        for a in anchors:
+            named, own, _ = split_leading_time(a.title)
+            if own is None:
+                continue
+            timed.add(a.key)
+            if named.strip().lower() not in keys:  # the anchor under its name; the old row stays, removed, so a
+                book.save_anchor(replace(a, title=named))  # device that hasn't cleaned it yet doesn't bring it back
+                keys.add(named.strip().lower())
+                changed += 1
+            if not a.removed:
+                a.removed = True
+                book.save_anchor(a)
+        for s in plan.spans:
+            if s.is_envelope or s.source == "calendar" or not has_leading_time(s.title):
+                continue
+            if s.title.strip().lower() in timed or (s.task_id and s.task_id in ids):
+                s.title = clean_title(s.title)
+                self.pt._persist(s)
+                changed += 1
+        if changed:
+            logger.info("Took the leading clock time off %d stored step title(s).", changed)
+        return changed
+
     def set_up_current(self) -> str:
         """Before a turn: set up the day being lived, which near sunrise is the coming one (planning at 6:30 on a
         dark morning is planning that day)."""
         if self.db is None or self.pt.scheduler is None:
             return ""
+        try:
+            self.clean_stored_titles(self.pt.day_plan)
+        except Exception as e:  # never costs the user their turn
+            logger.warning("Couldn't clean the stored step titles: %s", e)
         out = [self.set_up_day(self.pt.day_plan)]
         if self.pt._now() >= self.pt.day_plan.day_end - timedelta(hours=3):
             out.append(self.set_up_day(self.pt.plan_for(self.pt.day_plan.target_date + timedelta(days=1))))
         return " ".join(o for o in out if o)
 
     def set_up_day(self, plan: Optional["DayPlan"] = None) -> str:
-        """Once per day, before the morning message: the day's due routines and its anchors go on the plan, where
-        they usually go, without asking (R1). Work and Sleep stay as they are; things sit alongside them. A part
-        whose time has passed goes in the first free thirty from now (on a work day that's after work). Returns a
-        short summary for the morning message, or ''."""
+        """Once per day, before the morning message: the day's due routines and anchors go on the plan at their
+        usual times with overlap=leave, journaled as origin='app' (never moving or displacing other items).
+        Returns a short summary, or ''."""
         plan = plan or self.pt.day_plan
         if self.db is None or self.pt.scheduler is None or not self.pt.is_current(plan):
             return ""
+        try:
+            self.clean_stored_titles(plan)
+        except Exception as e:  # never keeps the day from being set up
+            logger.warning("Couldn't clean the stored step titles: %s", e)
         key = self._setup_key(plan.target_date)
         if self.db.get_sync_meta(key):
             return ""
@@ -620,14 +844,28 @@ class RoutineTools:
         saved, self.pt.day_plan, self.placing = self.pt.day_plan, plan, True
         state: Dict[str, Any] = {"state": "done", "placed": [], "moved": [], "unplaced": [], "on_today": []}
         try:
-            self.a._day_begun()  # the morning reset of the Today note comes before anything is written to it
-            self._place_routines(plan, now, state)
-            self._place_anchors(plan, now, state)
-        except Exception as e:  # never in the way of the user's turn
-            logger.exception("Setting up %s failed: %s", plan.target_date, e)
+            from thirties_core.break_down import release  # broken down since: its first piece can be offered
+            release(self.a)
+        except Exception as e:
+            logger.warning("Couldn't release what was broken down: %s", e)
+        try:
+            # each step on its own: one that fails (the Today note, one routine) never keeps the rest of the day's
+            # routines or its meals off the plan, and never gets in the way of the user's turn
+            for step in (self.a._day_begun,  # the morning reset of the Today note comes before anything is written
+                         lambda: self._place_routines(plan, now, state),
+                         lambda: self._place_anchors(plan, now, state)):
+                try:
+                    step()
+                except Exception as e:
+                    logger.exception("Setting up %s: a step failed: %s", plan.target_date, e)
         finally:
             self.pt.day_plan, self.placing = saved, False
             self.db.set_sync_meta(key, json.dumps(state))
+        try:  # anything still planned that's paused for the time away comes off (away_periods.py)
+            from thirties_core.away_periods import settle
+            settle(self.db, plan, self.pt._persist)
+        except Exception as e:
+            logger.warning("Couldn't settle the time away: %s", e)
         if state["placed"]:
             logger.info("Set up %s: %s", plan.target_date, "; ".join(state["placed"]))
         holiday = self.db.get_sync_meta(f"holiday:{plan.target_date.isoformat()}")
@@ -636,29 +874,26 @@ class RoutineTools:
 
     @staticmethod
     def summary(state: Dict[str, Any]) -> str:
-        if not state.get("placed"):
-            return ""
-        out = "On today by themselves: " + "; ".join(state["placed"]) + "."
-        if state.get("moved"):
-            out += " " + " ".join(state["moved"])
+        out = ""
+        if state.get("placed"):
+            out = "On today by themselves: " + "; ".join(state["placed"]) + "."
+            if state.get("moved"):
+                out += " " + " ".join(state["moved"])
+        if state.get("unplaced"):
+            unplaced_line = "Not placed: " + "; ".join(state["unplaced"]) + "."
+            out = (out + " " + unplaced_line) if out else unplaced_line
         return out
 
     def _spot(self, plan: "DayPlan", at: str, now: datetime, minutes: int = 30) -> Tuple[Optional[datetime], str]:
-        """Where a part (or anchor) goes today: its usual time; past a sleep-in, when sleep ends; once its time has
-        passed, the first free thirty from now (None if nothing's free before bed)."""
+        """Where a part (or anchor) goes today: its usual time only (or after morning sleep ends).
+        If its usual time has already passed, returns (None, '') without relocating it."""
         bed = self._bedtime(plan)
-        if at.startswith("wake"):  # the day's waking (its night's Sleep ending, or the time recorded), plus N thirties
+        if at.startswith("wake"):
             from thirties_core.day_times import wake_time
             history = (self.db.get_spans_between(plan.day_start - timedelta(hours=18), plan.day_start)
                        if self.db is not None else [])
             woke = wake_time(plan, history) or plan.day_start
-            # The day is set up when the user is up (wake.py): if that's later than the wake on the record (they
-            # slept past the planned 6:30), waking is now: the first part goes in the current thirty (11-05: woke
-            # at 9, the routine was laid out from 6:30 and its first part pushed to after work).
-            from thirties_core.clock import first_fitting_thirty
-            base = max(thirty_ceil(woke), first_fitting_thirty(now, minutes)) if plan.day_start <= now < bed \
-                else thirty_ceil(woke)
-            start = base + timedelta(minutes=30 * (int(at[5:]) if "+" in at else 0))
+            start = thirty_ceil(woke) + timedelta(minutes=30 * (int(at[5:]) if "+" in at else 0))
         else:
             start = _at(at, plan.day_start)
         if start >= bed and start.hour < 12 and start.date() > plan.day_start.date():
@@ -669,83 +904,118 @@ class RoutineTools:
                 start = thirty_ceil(s.end_dt)
         if start + timedelta(minutes=minutes) > now:
             return start, ""
-        # Its time has passed: from the current thirty on, the first one without a fixed calendar event or sleep
-        # in it. Routine steps sit alongside Work and other items (11-03: a morning routine may overlap
-        # work; 11-05: a missed 6:30 part went to 3 PM, after work).
-        from thirties_core.clock import first_fitting_thirty
-        t = first_fitting_thirty(now, minutes)  # the current thirty only if the part still fits in it
+        return None, ""
+
+    @staticmethod
+    def _fallback_words(part: Dict[str, Any], plan: "DayPlan") -> str:
+        """A part's fallback for the prompt: the user's words and, when they name one, today's time for it. It's
+        for a morning with no room (the model's call); otherwise the part follows the one before it."""
+        words = str(part.get("fallback") or "").strip()
+        if not words:
+            return ""
+        at = fallback_start(words, plan)
+        return f" (if the morning has no room: {words}" + (f", {format_clock(at)} today" if at else "") + ")"
+
+    def _free_from(self, plan: "DayPlan", t: datetime) -> Optional[datetime]:
+        """The first thirty from ``t`` without sleep or a fixed calendar event in it, before bed (None: none left).
+        A routine's steps sit alongside Work and other items (11-03)."""
+        bed = self._bedtime(plan)
         while t + timedelta(minutes=30) <= bed:
-            blocked = any(s.start_dt < t + timedelta(minutes=30) and t < s.end_dt and s.status != SpanStatus.SKIPPED
-                          and (s.category == SpanCategory.SLEEP or (s.category == SpanCategory.CALENDAR and s.is_firm))
-                          for s in plan.spans)
-            if not blocked:
-                return t, "missed"
+            if not any(s.start_dt < t + timedelta(minutes=30) and t < s.end_dt and s.status != SpanStatus.SKIPPED
+                       and (s.category == SpanCategory.SLEEP or (s.category == SpanCategory.CALENDAR and s.is_firm))
+                       for s in plan.spans):
+                return t
             t += timedelta(minutes=30)
-        return None, "missed"
+        return None
 
     def _place_routines(self, plan: "DayPlan", now: datetime, state: Dict[str, Any]) -> None:
-        from thirties_core.assistant_tools import ToolError
         book = self.book()
         for note in self.a._routines():
-            r = book.get(note["id"], note["title"])
-            if not is_due(r, plan.target_date, self.gen, self.last_done(note, r)):
+            try:  # one routine that can't be placed never keeps the others off
+                self._place_routine(note, book.get(note["id"], note["title"]), plan, now, state)
+            except Exception as e:
+                logger.exception("Couldn't set up %s: %s", note.get("title"), e)
+                state["unplaced"].append(f"{note['title']}: couldn't be placed")
+
+    def _place_routine(self, note: Dict[str, Any], r: Routine, plan: "DayPlan", now: datetime,
+                       state: Dict[str, Any]) -> None:
+        from thirties_core.assistant_tools import ToolError
+        if not is_due(r, plan.target_date, self.gen, self.last_done(note, r)):
+            return
+        from thirties_core.away_periods import paused_on  # paused while the user is away (away_periods.py)
+        if paused_on(self.db, note["title"], plan.target_date):
+            return
+        parts, _ = self.parts_for(note, r, plan.target_date)
+        if not parts:
+            state["unplaced"].append(f"{note['title']}: no usual time yet")
+            return
+        from thirties_core.away_periods import kept_steps  # steps paused while away stay off (away_periods.py)
+        parts = [{**p, "items": kept_steps(self.db, plan.target_date, p["items"])} for p in parts]
+        parts = [p for p in parts if p["items"]]  # every step of a part paused: the part goes
+        if not parts:
+            return
+        from thirties_core import verbs
+        from thirties_core.verbs.envelope import VerbContext
+        ctx = VerbContext(scheduler=self.pt.scheduler, joplin_engine=getattr(self.pt.services, "joplin", None),
+                          writer_factory=getattr(self.a, "_writer", None), origin="app",
+                          plan_tools=self.pt, assistant_tools=self.a, services=self.pt.services)
+        times = []
+        for part in parts:
+            start, _ = self._spot(plan, part["at"], now)
+            if start is None:
+                state["unplaced"].append(
+                    f"{note['title']} ({', '.join(str(i) for i in part['items'])}): usual time has passed, not placed"
+                )
                 continue
-            parts, _ = self.parts_for(note, r, plan.target_date)
-            if not parts:
-                state["unplaced"].append(f"{note['title']}: no usual time yet")
+            planned_titles = {s.title.strip().lower() for s in plan.spans if s.status != SpanStatus.SKIPPED}
+            if all(str(item).strip().lower() in planned_titles for item in part["items"]):
+                continue  # placed already
+            report = verbs.run("routine", {
+                "op": "place",
+                "name": note["title"],
+                "day": plan.target_date.isoformat(),
+                "parts": [{"start": start.strftime("%H:%M"), "steps": part["items"]}],
+                "overlap": "leave",
+            }, ctx)
+            if not report.get("ok"):
+                state["unplaced"].append(f"{note['title']}: {report.get('error', 'failed')}")
                 continue
-            times = []
-            prev: Optional[datetime] = None
-            for part in parts:  # in their usual order, each in its own thirty after the one before (11-05 replay:
-                # a sleep-in put both parts at 9:00)
-                start, why = self._spot(plan, part["at"], now)
-                if start is not None and prev is not None and start < prev + timedelta(minutes=30):
-                    start = prev + timedelta(minutes=30)
-                prev = start or prev
-                if start is None:
-                    state["unplaced"].append(f"{note['title']} ({', '.join(part['items'])}): no free time left")
-                    continue
-                try:
-                    out = self.a.put_routine(routine=note["title"], parts=[{"start": format_clock(start),
-                                                                            "items": part["items"]}])
-                except ToolError as e:
-                    state["unplaced"].append(f"{note['title']}: {e}")
-                    continue
-                if out.endswith("is already on the plan."):
-                    continue  # placed by hand already
-                times.append(format_clock(start))
-                if why == "missed":
-                    state["moved"].append(f"({', '.join(part['items'][:2])}{'…' if len(part['items']) > 2 else ''} "
-                                          f"usually goes {'' if part['at'].startswith('wake') else 'at '}{_clock_of(part['at'])}; that's passed, so it's at "
-                                          f"{format_clock(start)}.)")
-            if times:
-                state["placed"].append(f"{note['title']} at " + " and ".join(times))
-                state["on_today"].append(note["title"].strip())
+            plan.spans[:] = self.pt.scheduler.build_day_plan(plan.target_date)[0].spans
+            times.append(format_clock(start))
+        if times:
+            state["placed"].append(f"{note['title']} at " + " and ".join(times))
+            state["on_today"].append(note["title"].strip())
 
     def _place_anchors(self, plan: "DayPlan", now: datetime, state: Dict[str, Any],
                        anchors: Optional[List[Anchor]] = None) -> None:
-        from thirties_core.plan_tools import NOT_DONE
+        from thirties_core import verbs
+        from thirties_core.verbs.envelope import VerbContext
+        ctx = VerbContext(scheduler=self.pt.scheduler, joplin_engine=getattr(self.pt.services, "joplin", None),
+                          writer_factory=getattr(self.a, "_writer", None), origin="app",
+                          plan_tools=self.pt, assistant_tools=self.a, services=self.pt.services)
         planned = {s.title.strip().lower() for s in plan.spans if s.status != SpanStatus.SKIPPED}
         for anchor in self.book().anchors() if anchors is None else anchors:
             if not anchor.on(plan.target_date) or anchor.key in planned:
+                continue
+            from thirties_core.away_periods import paused_on  # paused while the user is away (away_periods.py)
+            if paused_on(self.db, anchor.title, plan.target_date):
                 continue
             start = _at(anchor.at, plan.day_start)
             if start + timedelta(minutes=anchor.minutes) <= now or any(
                     s.category == SpanCategory.SLEEP and s.start_dt <= start < s.end_dt for s in plan.spans):
                 continue  # its time has passed (it's moot), or it falls in sleep on this day
-            args = {"title": anchor.title, "start": format_clock(start), "duration": f"{anchor.minutes} minutes",
-                    "fixed": anchor.fixed}
-            out = self.pt.execute("add_event", args)
-            if out.startswith(NOT_DONE) and not anchor.fixed:
-                near = self._near(start, anchor.minutes)  # its thirty is taken: the nearest free one within the hour
-                if near is not None:
-                    out = self.pt.execute("add_event", {**args, "start": format_clock(near)})
-                    start = near
-            if out.startswith(NOT_DONE):
-                out = self.pt.execute("add_event", {**args, "alongside": True})
-            if out.startswith(NOT_DONE):
-                state["unplaced"].append(f"{anchor.title}: {out[len(NOT_DONE):].lstrip(': ')}")
+            report = verbs.run("place", {
+                "title": anchor.title,
+                "day": plan.target_date.isoformat(),
+                "start": start.strftime("%H:%M"),
+                "minutes": anchor.minutes,
+                "fixed": anchor.fixed,
+                "overlap": "leave",
+            }, ctx)
+            if not report.get("ok"):
+                state["unplaced"].append(f"{anchor.title}: {report.get('error', 'failed')}")
                 continue
+            plan.spans[:] = self.pt.scheduler.build_day_plan(plan.target_date)[0].spans
             state["placed"].append(f"{anchor.title} at {format_clock(start)}")
             state["on_today"].append(anchor.title.strip())
 
@@ -790,13 +1060,15 @@ class RoutineTools:
                 how = {"user": "confirmed by the user", "learned": "learned from how it was last placed",
                        "history": "read from recent plans"}.get(source, source)
                 line += f". Usual placement ({how}): " + "; ".join(
-                    f"{_clock_of(p['at'])}: {', '.join(p['items'])}" + (f" (if missed: {p['fallback']})"
-                                                                        if p.get("fallback") else "") for p in parts)
+                    f"{_clock_of(p['at'])}: {', '.join(p['items'])}" + self._fallback_words(p, plan) for p in parts)
             else:
                 line += ". No usual time yet: when the user places it, that becomes its placement"
             if r.snoozed_until and plan.target_date < _day_of(r.snoozed_until):
                 line += f". Skipped until {_day_of(r.snoozed_until).strftime('%a %b %-d')}"
-            if due:
+            from thirties_core.away_periods import paused_on  # paused while the user is away (away_periods.py)
+            if due and paused_on(self.db, note["title"], plan.target_date):
+                line += ". Today: paused while the user is away (not on the plan)"
+            elif due:
                 there = [p for p in parts if any(i.lower() in on_plan for i in p["items"])]
                 line += ". Today: " + ("on the plan" if there and len(there) == len(parts) else
                                        "partly on the plan" if there else "due, not on the plan")
@@ -853,9 +1125,11 @@ class RoutineTools:
         for note in self.a._routines():
             r = book.get(note["id"], note["title"])
             names = {s.lower() for s in self.steps(note)} | {i.lower() for p in r.parts for i in p["items"]}
-            steps = [s for s in plan.spans if not s.is_envelope and s.title.strip().lower() in names]
+            steps = [s for s in plan.spans if not s.is_envelope and step_key(s.title) in names]
             planned = [s for s in steps if s.status == SpanStatus.PLANNED]
             due = is_due(r, day, self.gen, self.last_done(note, r))
+            from thirties_core.away_periods import paused_on  # paused while the user is away (away_periods.py)
+            due = due and not paused_on(self.db, note["title"], day)
             if not planned and (steps or not due):
                 continue  # all marked (done or skipped), or not today's
             # its time goes in the Agenda's time column like every row (11-05): when it's on the plan, else when it
@@ -870,7 +1144,11 @@ class RoutineTools:
         """When its first part usually goes on this day: its clock time, or the day's waking."""
         if not r.parts:
             return None
-        at = r.parts[0].get("at", "")
+        return self._part_start(plan, r.parts[0].get("at", ""))
+
+    def _part_start(self, plan: "DayPlan", at: str) -> Optional[datetime]:
+        """When a part placed at ``at`` (a stored "HH:MM", or "wake"/"wake+N") goes on this day."""
+        at = str(at or "")
         if at.startswith("wake"):
             from thirties_core.day_times import wake_time
             history = (self.db.get_spans_between(plan.day_start - timedelta(hours=18), plan.day_start)
@@ -945,7 +1223,7 @@ class RoutineTools:
         names.update({i.lower(): i for p in r.parts for i in p["items"]})
         groups: Dict[str, List[str]] = {}
         for span in sorted(self.pt.day_plan.spans, key=lambda s: s.start_dt):
-            name = names.get(span.title.strip().lower())
+            name = names.get(step_key(span.title))
             if name and span.status != SpanStatus.SKIPPED and not span.is_envelope:
                 groups.setdefault(_hhmm(thirty_of(span.start_dt)), []).append(name)
         old = {p["at"]: p.get("fallback", "") for p in r.parts}
@@ -998,14 +1276,15 @@ class RoutineTools:
         skipped isn't "put off", B2), and its group leaves the Today note."""
         names = {s.lower() for s in self.steps(note)} | {i.lower() for p in r.parts for i in p["items"]}
         steps = [s for s in self.pt.day_plan.spans if s.status == SpanStatus.PLANNED and not s.is_envelope
-                 and s.title.strip().lower() in names]
+                 and step_key(s.title) in names]
         for s in steps:
             s.status = SpanStatus.SKIPPED
             self.pt._persist(s)
         if steps and self.pt.is_current(self.pt.day_plan):
             today, writer = self.a._today_note(), self.a._writer()
             if today is not None and writer is not None:
-                writer.submit({"op": "remove", "note_id": today["id"], "title": note["title"].strip()})
+                writer.submit({"op": "remove", "note_id": today["id"], "title": note["title"].strip(),
+                               "valid_until": self.a.valid_until()})  # today's group, today only
                 self.a._today_groups.pop((self.a._today().isoformat(), note["title"].strip().lower()), None)
         return f"{len(steps)} planned step{'s' if len(steps) != 1 else ''} off today's plan" if steps else ""
 
@@ -1019,6 +1298,11 @@ class RoutineTools:
             return "Noted: no daily anchors for now."
         if not str(title or "").strip():
             raise ToolError("Give the anchor's title.")
+        named, own, _ = split_leading_time(str(title))
+        if own is not None:  # "7:00 Feed the cat": the time is the anchor's time, never part of its name
+            title = named
+            if time in (None, ""):
+                time = own.strftime("%H:%M")
         book = self.book()
         current = next((a for a in book.anchors(include_removed=True) if a.key == str(title).strip().lower()), None)
         if _true(remove):
@@ -1082,6 +1366,14 @@ class RoutineTools:
             raise ToolError(str(e))
         if not (start is not None or end is not None or _true(no_work) or bed is not None or up is not None):
             raise ToolError("Say what's usual on those days: work_start and work_end, no_work, bedtime or wake.")
+        # --- only the hours the user talked about change (change_scope.py) ---
+        from thirties_core.change_scope import week_refused
+        work_said = start is not None or end is not None or _true(no_work)
+        sleep_said = bed is not None or up is not None
+        why = week_refused(self.pt, work_said, sleep_said)
+        if why:
+            raise ToolError(why)
+        # --- end only the hours talked about ---
         from thirties_core.settings import Settings
         settings = Settings(self.db)
         week = {k: dict(v) for k, v in (getattr(gen, "week", None) or {}).items()}
@@ -1112,13 +1404,14 @@ class RoutineTools:
         for key, value in changes.items():
             settings.set(key, value)
             setattr(gen, key.split(".", 1)[1], value)  # live, for everything holding this config
-        refreshed = self._refresh_envelopes()
+        refreshed = self._refresh_envelopes(kinds=tuple(k for k, said in (("work", work_said), ("sleep", sleep_said))
+                                                        if said))  # what wasn't talked about stays as it is
         return ("Noted the usual week:\n" + describe_week(gen)
                 + (f"\nWork and Sleep on the plan follow it from today ({refreshed} updated)." if refreshed else ""))
 
-    def _refresh_envelopes(self, days: int = 14) -> int:
+    def _refresh_envelopes(self, days: int = 14, kinds: tuple = ("work", "sleep")) -> int:
         """Default Work and Sleep spans nobody changed by hand follow the new pattern, from today on. One the user
-        moved (or removed) stays as it is."""
+        moved (or removed) stays as it is, and so does the kind whose hours didn't change (``kinds``)."""
         from thirties_core.models import EventSpan
         sched, db = self.pt.scheduler, self.db
         first = self.a._today()
@@ -1128,7 +1421,7 @@ class RoutineTools:
             if not db.get_day_meta(d).routines_applied:
                 continue  # not built yet: it's made from the new pattern when it is
             fresh = {s.id: s for s in sched.routine_spans(d)}
-            for kind in ("work", "sleep"):
+            for kind in kinds:
                 sid = f"routine-{d.isoformat()}-{kind}"
                 with db._get_connection() as conn:
                     row = conn.execute("SELECT data, deleted FROM spans WHERE id = ?", (sid,)).fetchone()

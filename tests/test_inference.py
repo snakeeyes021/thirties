@@ -1,6 +1,8 @@
 """Unit tests for thirties_core.inference."""
 
+from tests.fixtures import temp_dir
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -145,7 +147,7 @@ class TestTransports(unittest.TestCase):
         sleep.assert_not_called()
 
     def setUp(self) -> None:
-        ledger = patch("thirties_core.inference.AGY_LEDGER", Path(tempfile.mkdtemp()) / "agy_calls.log")
+        ledger = patch("thirties_core.inference.AGY_LEDGER", Path(temp_dir("thirties_tmp_")) / "agy_calls.log")
         self.ledger = ledger.start()
         self.addCleanup(ledger.stop)
 
@@ -161,6 +163,21 @@ class TestTransports(unittest.TestCase):
             engine.chat([{"role": "user", "content": "a"}])
             engine.chat([{"role": "user", "content": "b"}])
         self.assertEqual([o for _, _, o in agy_ledger(60)], ["ok", "quota"])
+
+    def test_every_call_says_who_made_it(self) -> None:
+        import os
+        from thirties_core.inference import AGY_CALLER_ENV, agy_ledger, record_agy_call
+        with patch.dict("os.environ", {AGY_CALLER_ENV: ""}):
+            record_agy_call("model-x", "ok")  # the app, or anything that didn't say
+        with patch.dict("os.environ", {AGY_CALLER_ENV: "study:run 7\tday 2"}):
+            record_agy_call("model-x", "error")
+        app, study = self.ledger.read_text().splitlines()
+        untagged = app.split("\t")[3]
+        self.assertTrue(untagged.startswith(f"untagged:pid={os.getpid()}:cwd="), untagged)
+        self.assertIn(":argv=", untagged)
+        self.assertEqual(len(app.split("\t")), 4)  # one field: no tab or line break inside it
+        self.assertEqual(study.split("\t")[1:], ["model-x", "error", "study:run 7 day 2"])
+        self.assertEqual([o for _, _, o in agy_ledger(60)], ["ok", "error"])  # both are read
 
     def test_gemini_sources_in_the_users_order_with_fallback(self) -> None:
         from thirties_core.inference import GeminiSourcesEngine
@@ -239,13 +256,13 @@ class TestTransports(unittest.TestCase):
         self.assertEqual(res["tool_calls"], [])
 
     def test_litert_availability_detection(self) -> None:
-        engine = LiteRTInferenceEngine()
+        engine = LiteRTInferenceEngine(ThirtiesConfig())
         if not engine.is_available():
             self.skipTest("No LiteRT-LM runtime or Gemma model installed on this machine.")
         self.assertTrue(engine.is_available())
 
     def test_litert_chat_parses_calls(self) -> None:
-        engine = LiteRTInferenceEngine()
+        engine = LiteRTInferenceEngine(ThirtiesConfig())
         session = MagicMock()
         session.send_message.return_value = 'CALL add_event {"title": "Writing", "start": "8:00 PM", "duration": "1 hour"}\nScheduled.'
         with patch.dict(sys.modules, {"litert_lm": MagicMock()}), \
@@ -275,9 +292,35 @@ class TestTransports(unittest.TestCase):
         with patch.object(LiteRTInferenceEngine, "is_available", return_value=True):
             self.assertIsInstance(get_inference_engine(cfg_litert), LiteRTInferenceEngine)
 
+    def test_the_on_device_model_needs_no_switch(self) -> None:
+        with patch.object(LiteRTInferenceEngine, "is_available", return_value=True), \
+                patch("thirties_core.inference.find_agy_binary", return_value=None), \
+                patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
+            cfg = ThirtiesConfig()
+            cfg.inference.backend = "litert"
+            self.assertIsInstance(get_inference_engine(cfg), LiteRTInferenceEngine)
+            cfg = ThirtiesConfig()
+            cfg.inference.backend = "antigravity"  # no agy and no key, Gemma not chosen: no stand-in
+            self.assertIsInstance(get_inference_engine(cfg), MockInferenceEngine)
+            cfg.assistant.brain = "slm"  # chosen: the installed on-device model stands in
+            self.assertIsInstance(get_inference_engine(cfg), LiteRTInferenceEngine)
+        with patch.object(LiteRTInferenceEngine, "is_available", return_value=False), \
+                patch("thirties_core.inference.find_agy_binary", return_value=None), \
+                patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
+            self.assertIsInstance(get_inference_engine(cfg), MockInferenceEngine)  # not installed: nothing
+
         cfg_mock = ThirtiesConfig()
         cfg_mock.inference.backend = "mock"
         self.assertIsInstance(get_inference_engine(cfg_mock), MockInferenceEngine)
+
+
+class TestNoRealModelInUnitTests(unittest.TestCase):
+    @unittest.skipIf(os.environ.get("THIRTIES_LIVE_MODELS") == "1", "live models allowed for this run")
+    def test_the_agy_cli_is_never_found_and_there_is_no_api_key(self) -> None:
+        from thirties_core.inference import find_agy_binary, get_inference_engine
+        self.assertIsNone(find_agy_binary())
+        self.assertNotIn("GEMINI_API_KEY", os.environ)
+        self.assertEqual(type(get_inference_engine(ThirtiesConfig())).__name__, "MockInferenceEngine")
 
 
 if __name__ == "__main__":

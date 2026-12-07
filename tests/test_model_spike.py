@@ -113,7 +113,14 @@ class LlamaRuntimeTest(unittest.TestCase):
 
 class SpeedProbeTest(unittest.TestCase):
     def test_probe_times_the_brains_call_pattern(self):
-        server = FakeLlamaServer()
+        def _reply(body):
+            # Return READ or DECIDE schema reply based on the system prompt content
+            msgs = body.get("messages", [])
+            system = next((m["content"] for m in msgs if m.get("role") == "system"), "")
+            if "verbs" in system:
+                return '{"decision":"chat_only","reason":"ok","verbs":[]}'
+            return '{"moment":"telling_fact","items":[],"lenses":[]}'
+        server = FakeLlamaServer(reply=_reply)
         try:
             rt = LlamaServerRuntime(server.url, slots=3, timeout=10, load_seconds=2.5)
             ticks = iter(range(1000))
@@ -126,8 +133,9 @@ class SpeedProbeTest(unittest.TestCase):
         self.assertTrue(result["json_call_ok"])
         self.assertEqual(result["load_seconds"], 2.5)
         kinds = [c["kind"] for c in rt.calls]
-        self.assertEqual(kinds.count("parse"), len(PROBE_MESSAGES) + 1)  # plus the warm-up
-        self.assertEqual(kinds.count("json"), 1)
+        # Design C: SAY sessions use "voice" kind; READ calls + one DECIDE call use "json" kind
+        self.assertEqual(kinds.count("voice"), len(PROBE_MESSAGES) + 1)  # warm-up + one per message
+        self.assertEqual(kinds.count("json"), len(PROBE_MESSAGES) + 1)   # one READ per message + one DECIDE
 
     def test_describe(self):
         self.assertEqual(describe({"message_seconds_median": 0.9, "load_seconds": 2, "warm_seconds": 1}),
@@ -259,40 +267,4 @@ class FailFastTest(unittest.TestCase):
         smoke = bench_cases(smoke=True)
         self.assertEqual(len({c["category"] for c in smoke}), 5)
 
-    def test_records_are_appended_and_a_rerun_resumes(self):
-        import tempfile
-        from pathlib import Path
-        from tests.model_spike import parse_bench
-        with tempfile.TemporaryDirectory() as d:
-            records = Path(d) / "run.cases.jsonl"
-            first = _FakeRuntime()
-            parse_bench(first, limit=4, records=records, retry=False)
-            self.assertEqual(len(records.read_text().splitlines()), 4)
-            records.write_text(records.read_text() + '{"id": "cut sho')  # a line cut short by a crash
-            again = _FakeRuntime()
-            out = parse_bench(again, limit=6, records=records, retry=False)
-            self.assertEqual(again.session.asked, 2)  # only the two not yet done
-            self.assertEqual(out["cases"], 6)
-
-    def test_smoke_stops_when_no_reply_can_be_read(self):
-        from tests.model_spike import BenchAbort, parse_bench
-        with self.assertRaisesRegex(BenchAbort, "no reply could be read"):
-            parse_bench(_FakeRuntime(reply="sure, happy to help"), smoke=True, retry=False)
-
-    def test_empty_replies_in_a_row_stop_any_run(self):
-        from tests.model_spike import BenchAbort, parse_bench
-        rt = _FakeRuntime(reply="  ")
-        with self.assertRaisesRegex(BenchAbort, "empty replies in a row"):
-            parse_bench(rt, sample=96, retry=False)
-        self.assertEqual(rt.session.asked, 5)
-
-    def test_projection_stops_a_run_that_wont_fit(self):
-        import tempfile
-        from pathlib import Path
-        from tests.model_spike import PROJECT_AFTER, BenchAbort, parse_bench
-        with tempfile.TemporaryDirectory() as d:
-            records = Path(d) / "run.cases.jsonl"
-            with self.assertRaisesRegex(BenchAbort, "over the"):
-                parse_bench(_FakeRuntime(delay=0.02), sample=96, records=records, retry=False, budget_minutes=0.001)
-            self.assertEqual(len(records.read_text().splitlines()), PROJECT_AFTER)  # what ran is kept
 

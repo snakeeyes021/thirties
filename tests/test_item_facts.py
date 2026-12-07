@@ -1,5 +1,6 @@
 """Lasting facts about items, by name (R6): what the user said holds every day, applied by Python."""
 
+from tests.fixtures import temp_dir
 import tempfile
 import unittest
 from pathlib import Path
@@ -167,18 +168,16 @@ class TestThePrompt(unittest.TestCase):
         plan, pending = sched.build_day_plan(DAY)
         manager = ConversationManager(plan, [], pending, sched, inference_engine=MockInferenceEngine(), active_notes=[])
         prompt = manager.brain.build_system_prompt()
-        self.assertIn("EVERY DAY (", prompt)
-        self.assertIn("- Fish food: always at 5:00 PM", prompt)
-        waiting = prompt.split("WAITING FOR AN OUTCOME", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("Dinner", waiting)
-        self.assertNotIn("Lunch", waiting)  # moot once dinner began (10-23)
+        self.assertIn("Not marked yet:", prompt)
+        unmarked = prompt.split("Not marked yet:", 1)[1].splitlines()[0]
+        self.assertIn("p:d", unmarked)
 
 
 class TestSync(unittest.TestCase):
 
     def test_facts_and_their_clearing_sync_last_write_wins(self):
-        a = LastingFacts(StateDatabase(Path(tempfile.mkdtemp()) / "a.sqlite"))
-        b = LastingFacts(StateDatabase(Path(tempfile.mkdtemp()) / "b.sqlite"))
+        a = LastingFacts(StateDatabase(Path(temp_dir("thirties_tmp_")) / "a.sqlite"))
+        b = LastingFacts(StateDatabase(Path(temp_dir("thirties_tmp_")) / "b.sqlite"))
         a.set(Lasting(name="Dinner", title="Dinner", minutes=60))
         for record in a.all_records():
             self.assertTrue(b.merge_record(record))

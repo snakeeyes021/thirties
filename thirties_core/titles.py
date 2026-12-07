@@ -14,11 +14,12 @@ one, and ``repair_raw_titles`` puts the real title back on records already affec
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from typing import Any, Dict, Iterable, Optional, Tuple
 
-RAW_ID = re.compile(r"^(?:cal:)?[0-9a-f]{12}(?:[0-9a-f]{4})?$")
+RAW_ID = re.compile(r"^(?:cal:\S+|[0-9a-f]{12}(?:[0-9a-f]{4})?)$")  # a list item's id, or any calendar event's
 SHORT_LINE = 60  # a plain line this long or shorter is a title as it stands
 NOTES_KEY = "item_notes"  # {task_id or lowercased title: the description the user set}
 
@@ -40,7 +41,13 @@ def _plain(text: str) -> str:
 
 def split_title(text: Any, limit: int = 80) -> Tuple[str, str]:
     """(short title, description) for a source line. A short line is all title."""
-    raw = str(text or "").strip()
+    return _split_title(str(text or ""), limit)
+
+
+@functools.lru_cache(maxsize=65536)
+def _split_title(text: str, limit: int) -> Tuple[str, str]:
+    """split_title's work, kept: matching a day's items against a long list asks for the same lines over and over."""
+    raw = text.strip()
     if len(raw) <= SHORT_LINE and not re.search(r"\*\*|`|\]\(|https?://", raw):
         return raw, ""  # a short plain line is all title, asides and all ("Breakfast (w/ juice)")
     raw = re.sub(r"^(?:[a-z]|\d{1,2})[.)]\s+(?=\S)", "", raw)  # "b. READY: ..." (a lettered list line)

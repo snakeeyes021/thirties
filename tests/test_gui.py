@@ -1,6 +1,7 @@
 """Headless checks of the GTK desktop client's widgets.
 
-Skipped when GTK 4 / libadwaita or a display is unavailable. The client package
+Run them with ``python3 tests/headless.py``, which gives them a private headless session; anywhere else (or
+when GTK 4 / libadwaita is unavailable) they're skipped, never shown on the user's desktop. The client package
 is imported as ``thirties`` (as installed by meson) through a temporary symlink
 to ``src/``.
 """
@@ -14,7 +15,8 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import timedelta
+import unittest.mock
+from datetime import date, timedelta
 from pathlib import Path
 
 from tests.fixtures import DAY, at, event, make_scheduler
@@ -27,7 +29,17 @@ from thirties_core.models import EventSpan, SpanCategory
 SRC = Path(__file__).resolve().parent.parent / "src"
 
 
+def isolated() -> bool:
+    """Only in a private headless session (tests/headless.py): GTK on the user's own desktop can start and then
+    unmount their document portal, breaking every Flatpak app."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    return os.environ.get("THIRTIES_HEADLESS") == "1" and bool(runtime) and \
+        not runtime.rstrip("/").startswith("/run/user/")
+
+
 def _load_gtk():
+    if not isolated():
+        return None
     try:
         import gi
         gi.require_version("Gtk", "4.0")
@@ -111,6 +123,25 @@ def _rows(widget):
     return out
 
 
+class TestOwnSession(unittest.TestCase):
+    def test_gtk_never_starts_outside_a_private_session(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {"THIRTIES_HEADLESS": "1", "XDG_RUNTIME_DIR": "/run/user/1000"}):
+            self.assertIsNone(_load_gtk())
+        with unittest.mock.patch.dict(os.environ, {"THIRTIES_HEADLESS": ""}):
+            self.assertIsNone(_load_gtk())
+
+    @unittest.skipUnless(GTK, "GTK 4 / libadwaita or a display is not available")
+    def test_the_display_is_the_sessions_own(self) -> None:
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+        self.assertFalse(str(runtime).startswith("/run/user/"))
+        self.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
+        wayland = os.environ.get("WAYLAND_DISPLAY")
+        if wayland:  # cage: its socket is in the private runtime dir
+            self.assertTrue((runtime / wayland).exists())
+        else:  # Xvfb: a display number of its own
+            self.assertNotIn(os.environ.get("DISPLAY"), (None, "", ":0", ":1"))
+
+
 @unittest.skipUnless(GTK, "GTK 4 / libadwaita or a display is not available")
 class DayViewTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -141,11 +172,83 @@ class DayViewTests(unittest.TestCase):
         rows = lambda key: [r.get_title() for r in _rows(page.groups[key])] if key in page.groups else []
         self.assertEqual(rows("now"), ["Make bed", "Shower", "Journal", "Brush teeth"])
         self.assertEqual(rows("next")[0], "Dishes")
-        self.assertEqual(rows("behind"), [])
+        self.assertEqual(rows("behind"), ["Lunch with Kim"])  # the calendar lunch at noon, nothing said about it
         self.assertEqual(_blocks(page.groups["now"]), [("7 PM", ["Make bed", "Shower", "Journal", "Brush teeth"])])
         page.refresh(plan, at("19:31"))
-        self.assertEqual(rows("behind"), ["Make bed", "Shower", "Journal", "Brush teeth"])
+        self.assertEqual(rows("behind"), ["Lunch with Kim", "Make bed", "Shower", "Journal", "Brush teeth"])
         self.assertEqual(rows("now"), ["Dishes"])
+
+    def test_a_calendar_that_couldnt_be_read_is_said_first(self) -> None:
+        from thirties.views.agenda import AgendaPage
+        plan, _ = self.sched.build_day_plan(DAY)
+        plan.calendar_unread = ["Evening classes"]
+        page = AgendaPage()
+        page.refresh(plan, at("19:20"))
+        first = next(iter(page.groups))
+        self.assertEqual(first, "calendar_unread")
+        self.assertEqual([r.get_title() for r in _rows(page.groups[first])],
+                         ["Couldn't read the calendar Evening classes, so its events may be missing."])
+        plan.calendar_unread = []
+        page.refresh(plan, at("19:20"))
+        self.assertNotIn("calendar_unread", page.groups)
+
+    def test_done_today_shows_each_item_when_it_was_done(self) -> None:
+        # Pancakes planned 11:00, ticked at 11:40 with no time said: done in the 11:30 block, not at its plan. A time
+        # the user gave shows as given; with nothing known beyond the plan, its planned block
+        from thirties.views.agenda import AgendaPage
+        from thirties_core.models import SpanStatus
+        plan, _ = self.sched.build_day_plan(DAY)
+        plan.spans.append(EventSpan("pan", "Pancakes", at("11:00"), at("11:40"), SpanCategory.ACTIVITY,
+                                    status=SpanStatus.DONE, actual_start=at("11:00"), actual_end=at("11:40"),
+                                    planned_start=at("11:00"), planned_end=at("11:30"), time_source="estimated"))
+        plan.spans.append(EventSpan("kite", "Mend the kite", at("15:10"), at("15:40"), SpanCategory.ACTIVITY,
+                                    status=SpanStatus.DONE, actual_start=at("15:10"), actual_end=at("15:40"),
+                                    time_source="reported"))
+        plan.spans.append(EventSpan("socks", "Sort socks", at("09:00"), at("09:30"), SpanCategory.ACTIVITY,
+                                    status=SpanStatus.DONE, actual_start=at("09:00"), actual_end=at("09:30"),
+                                    time_source="planned"))
+        page = AgendaPage()
+        page.refresh(plan, at("19:20"))
+        self.assertEqual(_blocks(page.groups["done"]), [("9 AM", ["Sort socks"]), ("11:30 AM", ["Pancakes"]),
+                                                        ("3:40 PM", ["Mend the kite"])])
+
+    def test_if_theres_time_comes_after_the_timed_items_with_its_actions(self) -> None:
+        from thirties.views.agenda import AgendaPage
+        plan, _ = self.sched.build_day_plan(DAY)
+        calls = []
+        page = AgendaPage(run_tool=lambda name, args: calls.append((name, args)) or "ok")
+        page.read_tool = lambda name, args: "If there's time:\n- Water the ferns\n- Oil the hinges" \
+            if name == "if_there_is_time_items" else ""
+        page.refresh(plan, at("19:20"))
+        keys = list(page.groups)
+        self.assertLess(keys.index("next"), keys.index("if_time"))  # after the day's timed items
+        self.assertEqual([r.get_title() for r in _rows(page.groups["if_time"])], ["Water the ferns", "Oil the hinges"])
+        done, schedule, later, menu = page.if_time_rows["Water the ferns"]
+        schedule.emit("clicked")
+        menu.get_last_child().emit("clicked")  # Not today → Drop
+        self.assertEqual(calls, [("if_there_is_time", {"item": "Water the ferns", "action": "schedule"}),
+                                 ("if_there_is_time", {"item": "Water the ferns", "action": "drop"})])
+
+    def test_not_yours_today_has_only_its_own_three_actions(self) -> None:
+        from thirties.views.agenda import AgendaPage
+        plan, _ = self.sched.build_day_plan(DAY)
+        plan.spans.append(EventSpan("cal-c", "Band practice", at("20:00"), at("21:00"), SpanCategory.CALENDAR,
+                                    source="calendar", shown_only=True))
+        plan.spans.append(EventSpan("cal-h", "Hidden thing", at("20:00"), at("21:00"), SpanCategory.CALENDAR,
+                                    source="calendar", shown_only=True))
+        calls = []
+        page = AgendaPage(run_tool=lambda name, args: calls.append((name, args)) or "ok")
+        page.read_tool = lambda name, args: "- cal-c" if name == "not_yours_today" else ""  # cal-h: hidden today
+        page.refresh(plan, at("19:20"))
+        self.assertEqual([r.get_title() for r in _rows(page.groups["not_yours"])], ["Band practice"])
+        self.assertNotIn("Band practice", [r.get_title() for r in _rows(page.groups["next"])])
+        hide, not_mine, mine = page.not_yours_rows["cal-c"]
+        hide.emit("clicked")
+        not_mine.emit("clicked")
+        mine.emit("clicked")  # yours too: on the plan, the whole series (others_events.py)
+        self.assertEqual(calls, [("hide_for_today", {"event": "cal-c"}),
+                                 ("resolve_calendar_event", {"event": "cal-c", "attend": False, "series": True}),
+                                 ("resolve_calendar_event", {"event": "cal-c", "attend": True, "series": True})])
 
     def test_the_day_page_shows_where_the_day_stands(self) -> None:
         from thirties_core.models import SpanStatus
@@ -174,9 +277,10 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual(titles(groups["now"]), [("Free until 8 PM", "")])
         # the block's start only: no "planned", no range, no ":00" (10-31: the row looked too busy)
         # a card per block, its start once in the gutter (10-31: option B)
-        self.assertEqual(_blocks(groups["behind"]), [("6 PM", ["Dinner", "Audiobook"])])
+        # the calendar lunch, past with nothing said, waits here too (it used to vanish from the day)
+        self.assertEqual(_blocks(groups["behind"]), [("12 PM", ["Lunch with Kim"]), ("6 PM", ["Dinner", "Audiobook"])])
         self.assertIn(("8 PM", ["Movie"]), _blocks(groups["next"]))
-        self.assertEqual(_blocks(groups["done"]), [("1 PM", ["Research"])])  # when it really happened
+        self.assertEqual(_blocks(groups["done"]), [("2 PM", ["Research"])])  # when it was done: it ended at 2:20
         early = []
 
         def find(w):
@@ -194,7 +298,7 @@ class DayViewTests(unittest.TestCase):
         view.agenda.replan_btn.emit("clicked")
         self.assertEqual(calls[-1], ("redraw", {}))
         self.assertTrue(view.move_to("movie", at("21:00")))
-        self.assertEqual(calls[-1], ("update_event", {"event": "movie", "start": "9:00 PM"}))  # nothing else moves
+        self.assertEqual(calls[-1], ("update_event", {"event": "movie", "start": "9:00 PM", "alongside": True}))
 
     def test_items_past_their_time_are_not_assumed_done(self) -> None:
         set_debug_time(at("21:40"))
@@ -214,6 +318,31 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual([b.get_tooltip_text() for b in buttons], ["Mark Movie done", "Mark Movie skipped"])
         buttons[0].emit("clicked")
         self.assertEqual(calls, [("log_outcome", {"event": "movie", "status": "done"})])
+
+    def test_an_item_gone_by_unreported_is_never_under_done(self) -> None:
+        # an item whose time passed with nothing said is marked "not reported": it's still to sort out, not done
+        from thirties_core.models import SpanStatus
+        from thirties.views.agenda import AgendaPage
+        plan, _ = self.sched.build_day_plan(DAY)
+        research = next(s for s in plan.spans if s.id == "research")
+        research.status = SpanStatus.UNKNOWN
+        calls = []
+        page = AgendaPage(run_tool=lambda name, args: calls.append((name, args)) or "ok")
+        page.refresh(plan, at("19:20"))
+        rows = lambda key: [r.get_title() for r in _rows(page.groups[key])] if key in page.groups else []
+        self.assertNotIn("Research", rows("done"))
+        self.assertIn("Research", rows("behind"))
+        marks = [b for b in _rows_of_type(page.groups["behind"], Gtk.Button)
+                 if (b.get_tooltip_text() or "").startswith("Mark Research")]
+        self.assertEqual([b.get_tooltip_text() for b in marks], ["Mark Research done", "Mark Research skipped"])
+        marks[0].emit("clicked")
+        self.assertEqual(calls[-1], ("log_outcome", {"event": "research", "status": "done"}))
+        page.refresh(plan, None)  # looked at as another day: still apart from what was done, and still to sort out
+        self.assertNotIn("Research", rows("done"))
+        self.assertIn("Research", rows("behind"))
+        marks = [b for b in _rows_of_type(page.groups["behind"], Gtk.Button)
+                 if (b.get_tooltip_text() or "").startswith("Mark Research")]
+        self.assertEqual([b.get_tooltip_text() for b in marks], ["Mark Research done", "Mark Research skipped"])
 
     @staticmethod
     def action_rows(group):
@@ -241,15 +370,17 @@ class DayViewTests(unittest.TestCase):
         view = DayView(self.plan)  # the timeline drew no card for a moot item before (KeyError)
         done = dict(self.action_rows(view.agenda.groups["done"]))
         self.assertEqual(done["Garden app dev"], "worked on")
-        self.assertIn(("1 PM", ["Garden app dev"]), _blocks(view.agenda.groups["done"]))
-        self.assertEqual(done["Dinner"], "not reported")
+        self.assertIn(("1:30 PM", ["Garden app dev"]), _blocks(view.agenda.groups["done"]))  # it ended at 2:00
+        self.assertNotIn("Dinner", done)  # not done: it waits under "Not marked yet"
+        self.assertIn("Dinner", dict(self.action_rows(view.agenda.groups["behind"])))
         now = self.action_rows(view.agenda.groups["now"])
-        self.assertEqual(now[0], ("Free until 8 PM", ""))  # someone else's event doesn't make the user busy
-        self.assertEqual(now[1], ("Book group", "not yours (shown only)"))
+        self.assertEqual(now, [("Free until 8 PM", "")])  # someone else's event doesn't make the user busy
         blocks = _blocks(view.agenda.groups["now"])  # 11-05: "Free" has a time too (when it began), so rows line up
-        self.assertEqual([b for b in blocks if b[1] == ["Book group"]], [("7 PM", ["Book group"])])
         self.assertEqual(blocks[0][1], ["Free until 8 PM"])
         self.assertTrue(blocks[0][0])
+        self.assertEqual(list(view.agenda.groups)[-1], "not_yours")  # its own section, always last
+        self.assertEqual(self.action_rows(view.agenda.groups["not_yours"]), [("Book group", "until 9 PM")])
+        self.assertEqual(_blocks(view.agenda.groups["not_yours"]), [("7 PM", ["Book group"])])  # time on the left
         cards = {w.card.span.title: w for w in view.timeline.canvas.cards}
         self.assertEqual(cards["Garden app dev"].card.status, "Worked on")
         self.assertNotIn("<s>", cards["Garden app dev"].title_label.get_label())  # a session isn't struck through
@@ -257,15 +388,68 @@ class DayViewTests(unittest.TestCase):
         self.assertNotIn("Book group", cards)  # a quiet note where it starts, never a card
         self.assertEqual([lbl.get_text() for lbl, _ in view.timeline.canvas.notes], ["Book group (not yours)"])
 
+    def test_paused_check_ins_show_in_the_agenda_with_resume(self) -> None:
+        calls, notices = [], []
+        view = DayView()
+        view.set_actions(lambda name, args: calls.append((name, args)) or "Check-ins are back on.",
+                         on_notice=notices.append)
+        view.agenda.paused = lambda: "Check-ins paused until 6:30 AM tomorrow"
+        view.agenda.refresh(self.plan, self.plan.day_start.replace(hour=16, minute=9))
+        self.assertIn("paused", view.agenda.groups)
+        view.agenda.resume_btn.emit("clicked")
+        self.assertEqual(calls, [("unmute_checkins", {})])
+        self.assertEqual(notices, ["Check-ins are back on."])
+        view.agenda.paused = lambda: ""
+        view.agenda.refresh(self.plan, self.plan.day_start.replace(hour=16, minute=10))
+        self.assertNotIn("paused", view.agenda.groups)
+
+    def test_resume_clears_the_paused_line_at_once(self) -> None:
+        # the window's own path: the tool runs, then the same plan is shown again (Resume changes no item)
+        set_debug_time(self.plan.day_start.replace(hour=16, minute=9))
+        self.addCleanup(set_debug_time, None)
+        state = {"paused": True}
+        view = DayView()
+
+        def run_tool(name, args):
+            if name == "unmute_checkins":
+                state["paused"] = False
+            view.refresh_plan(self.plan)
+            return "Check-ins are back on."
+        view.set_actions(run_tool)
+        view.agenda.paused = lambda: "Check-ins paused until 6:30 AM tomorrow" if state["paused"] else ""
+        view.refresh_plan(self.plan)
+        self.assertIn("paused", view.agenda.groups)
+        view.agenda.resume_btn.emit("clicked")
+        self.assertNotIn("paused", view.agenda.groups)
+
     def test_before_today_offers_once_to_put_old_drops_back(self) -> None:
         calls = []
         view = DayView()
-        view.set_actions(lambda name, args: calls.append((name, args)) or "Put back on their lists: Old thing.")
-        view.before.rows_provider = lambda: {"keep": [], "drop": [], "archive": [], "restore": ["Old thing"]}
+        view.set_actions(lambda name, args: calls.append((name, args)) or "Put Old thing back on its list.")
+        view.before.rows_provider = lambda: {"keep": [], "drop": [], "archive": [], "restore": ["Old thing", "Kite"]}
         view.refresh_plan(self.plan)
-        self.assertIn("restore", view.before.groups)
-        view.before.buttons[("restore", "put_back")].emit("clicked")
-        self.assertEqual(calls, [("restore_old_drops", {"put_back": True})])
+        group = view.before.groups["restore"]
+        self.assertEqual((group.get_title(), group.get_description()),
+                         ("Taken off your lists earlier", "Put any of these back on their lists?"))
+        view.before.buttons[("restore", "Old thing", "put_back")].emit("clicked")
+        view.before.buttons[("restore", "Kite", "leave")].emit("clicked")
+        view.before.buttons[("restore", "leave_all")].emit("clicked")
+        self.assertEqual(calls, [("restore_old_drops", {"put_back": True, "item": "Old thing"}),
+                                 ("restore_old_drops", {"put_back": False, "item": "Kite"}),
+                                 ("restore_old_drops", {"put_back": False})])
+
+    def test_before_today_asks_once_about_what_keeps_being_missed(self) -> None:
+        calls = []
+        view = DayView()
+        view.set_actions(lambda name, args: calls.append((name, args)) or "Re-pot the fern: parked for later.")
+        view.before.rows_provider = lambda: {"keep": [], "drop": [], "archive": [],
+                                             "ask": [{"title": "Re-pot the fern", "why": "missed 3 days running"}]}
+        view.refresh_plan(self.plan)
+        self.assertIn("ask", view.before.groups)
+        labels = [view.before.buttons[("still", "Re-pot the fern", c)].get_label() for c in ("keep", "park", "drop")]
+        self.assertEqual(labels, ["Keep for this week", "Park for later", "Drop"])
+        view.before.buttons[("still", "Re-pot the fern", "park")].emit("clicked")
+        self.assertEqual(calls, [("still_want", {"item": "Re-pot the fern", "choice": "park"})])
 
     def test_before_today_beside_today_with_the_same_actions_as_the_chat(self) -> None:
         # 11-06: Keep rows (accept/done/drop), Drop rows (accept/keep/done), an Archive by day (undrop)
@@ -353,7 +537,7 @@ class TimelineTests(unittest.TestCase):
         self.assertIsNotNone(self.view.stack.get_child_by_name("timeline"))
         self.assertEqual(len(self.page.layout.slots), 32)  # 7 AM to 11 PM, no clock times anywhere
         height = self.page.canvas.measure(Gtk.Orientation.VERTICAL, -1)[0]
-        self.assertEqual(height, timeline.TOP * 2 + 32 * timeline.PITCH)
+        self.assertEqual(height, timeline.TOP * 2 + 32 * timeline.PITCH + timeline.NIGHT_H)  # and the folded night
         self.assertEqual(set(self.cards()), {"Lunch with Kim", "Research", "Dinner", "Audiobook", "Movie"})
         self.assertIn("8:00 PM – 9:30 PM", self.cards()["Movie"].get_tooltip_text())  # real times on hover
         win = Gtk.Window(child=self.view, default_width=800, default_height=700)
@@ -367,14 +551,73 @@ class TimelineTests(unittest.TestCase):
         win.destroy()
 
     def test_free_stretches_are_from_now_and_never_inside_work(self) -> None:
-        free = [(f.start, f.end) for _b, f in self.page.canvas.frees]
+        free = [(f.start, f.end) for _b, f in self.page.canvas.frees if f.kind == "free"]
         self.assertEqual(free, [(at("19:00"), at("20:00")), (at("21:30"), at("23:00"))])
         set_debug_time(at("06:00"))  # before the day starts: all of it
         view = DayView(self.plan)
-        frees = [f for _b, f in view.timeline.canvas.frees]
+        frees = [f for _b, f in view.timeline.canvas.frees if f.kind == "free"]
         self.assertTrue(frees)
         self.assertFalse(any(f.start < at("16:00") and f.end > at("08:30") for f in frees))
         self.assertTrue(all(s.work for s in view.timeline.layout.slots[3:18]))  # Work is hatched slots
+
+    def test_the_night_is_a_strip_that_opens_and_folds(self) -> None:
+        canvas = self.page.canvas
+        self.assertIn("Night, 11:00 PM", canvas.night_btn.get_label())
+        canvas.night_btn.emit("clicked")  # open it to plan in it
+        self.assertTrue(self.page.night_open)
+        self.assertGreater(len(self.page.layout.slots), 32)
+        night = [f for _b, f in canvas.frees if f.kind == "night"]
+        self.assertEqual(night[0].start, at("23:00"))
+        self.assertIn("Fold the night", canvas.night_btn.get_label())
+        canvas.night_btn.emit("clicked")
+        self.assertFalse(self.page.night_open)
+        self.assertEqual(len(self.page.layout.slots), 32)
+        self.view.refresh_plan(self.plan, force=True)
+        self.assertEqual(len(self.page.layout.slots), 32)  # folded stays folded
+
+    def test_dragging_into_the_folded_night_opens_it_and_lands_there(self) -> None:
+        from thirties.views import timeline
+        canvas = self.page.canvas
+        win = Gtk.Window(child=self.view, default_width=800, default_height=900)
+        self.view.stack.set_visible_child_name("timeline")
+        win.present()
+        self.assertTrue(_iterate_until(lambda: canvas.get_width() > 0))
+        movie = self.cards()["Movie"]
+        x, y, w, h = canvas.lane_rect(canvas.get_width(), movie.card)
+        drag = canvas.begin_gesture(x + w / 2, y + timeline.PITCH + 10)
+        canvas._drag = drag
+        into_night = canvas.y_of(len(self.page.layout.slots)) + 5 - drag["y"]
+        canvas._drag_update(None, 0, into_night)
+        self.assertTrue(self.page.night_open)  # reaching the strip opened it
+        rows_down = into_night + timeline.PITCH  # on into the night: grabbed by its second thirty, it starts at 11
+        call = canvas.gesture_call(drag, rows_down)
+        self.assertEqual(call[0], "update_event")
+        self.assertEqual(call[1]["start"], "11:00 PM")
+        win.destroy()
+
+    def test_planning_in_the_night_works_like_anywhere(self) -> None:
+        self.page.canvas.night_btn.emit("clicked")
+        button, night = next((b, f) for b, f in self.page.canvas.frees if f.kind == "night")
+        pop = self.page._plan_here(button, night)
+        self.assertEqual(pop.get_child().get_first_child().get_label(), "Plan something here")
+        pop.entry.set_text("Watch the meteor shower")
+        pop.add_btn.emit("clicked")
+        name, args = self.calls[-1]
+        self.assertEqual((name, args["title"], args["start"]), ("add_event", "Watch the meteor shower", "11:00 PM"))
+        self.assertNotIn("happened", args)
+
+    def test_a_past_block_takes_a_record_of_what_happened(self) -> None:
+        button, past = next((b, f) for b, f in self.page.canvas.frees if f.kind == "past"
+                            and f.start == at("16:00"))
+        self.assertTrue(button.has_css_class("tl-past"))
+        self.assertEqual(button.get_tooltip_text(), "Add what happened here")
+        pop = self.page._plan_here(button, past)
+        self.assertEqual(pop.get_child().get_first_child().get_label(), "What happened here?")
+        pop.entry.set_text("Fixed the bike chain")
+        pop.blocks.set_value(2)
+        pop.add_btn.emit("clicked")
+        self.assertEqual(self.calls[-1], ("add_event", {"title": "Fixed the bike chain", "start": "4:00 PM",
+                                                         "duration": "60 minutes", "happened": True}))
 
     def test_the_tick_logs_the_outcome_like_the_day_page(self) -> None:
         set_debug_time(at("20:10"))
@@ -410,7 +653,7 @@ class TimelineTests(unittest.TestCase):
         self.page.stretch_options = lambda stretch, minutes: stretch_options(tools, self.plan, stretch, minutes,
                                                                              at("19:10"))
         self.page.suggestions = lambda: [{"task_id": "t1", "title": "Call the bank", "why": "due today"}]
-        button, evening = self.page.canvas.frees[1]
+        button, evening = [(b, f) for b, f in self.page.canvas.frees if f.kind == "free"][1]
         win = Gtk.Window(child=self.view, default_width=800, default_height=700)
         self.view.stack.set_visible_child_name("timeline")
         win.present()
@@ -456,7 +699,7 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(chip.chip["title"], "Fix the door")
         week.on_pin("door", DAY + timedelta(days=1))  # dropped onto Friday
         self.assertEqual(self.calls[-1], ("pin_to_period", {"task": "door", "when": "2026-10-16"}))
-        self.assertTrue(self.page.units_toggle.get_visible())  # the units toggle is on the Week tab
+        self.assertTrue(self.page.units_toggle.is_ancestor(week.head))  # beside the week's free time
         self.page.units_toggle.set_active_name("hours")
         self.assertEqual(stored["units"], "hours")
         self.assertEqual(week.frees[3].get_text(), "2½ h free")
@@ -469,7 +712,32 @@ class TimelineTests(unittest.TestCase):
         self.assertFalse(week.areas[3].column.now_daylight)  # after sunset: the moon
         self.assertEqual(week.frees[3].get_text(), "2 h free")  # today's free time, from the new now
         self.page.stack.set_visible_child_name("day")
-        self.assertFalse(self.page.units_toggle.get_visible())
+        self.assertEqual(self.page.periods.get_active_name(), "day")
+
+    def test_an_idle_minute_moves_the_hand_without_laying_the_day_out_again(self) -> None:
+        from thirties.views import timeline
+        laid_out = []
+        real = timeline.day_layout
+
+        def counted(*args, **kwargs):
+            laid_out.append(args[1])
+            return real(*args, **kwargs)
+        self.addCleanup(setattr, timeline, "day_layout", real)
+        timeline.day_layout = counted
+        self.view.tick()  # the first tick lays the day out for now
+        laid_out.clear()
+        row = self.page.layout.now_row
+        for minute in range(11, 30):  # twenty idle minutes, ticked twice a minute as the window does
+            for _ in range(2):
+                set_debug_time(at(f"19:{minute:02d}"))
+                self.view.tick()
+        self.assertEqual(laid_out, [])  # nothing begun or ended, no thirty gone by: no new layout
+        self.assertGreater(self.page.layout.now_row, row)  # the hand moved all the same
+        self.assertAlmostEqual(self.page.layout.now_row, real(self.plan, at("19:29")).now_row)
+        set_debug_time(at("19:30"))  # a thirty went by: laid out once, then idle again
+        self.view.tick()
+        self.view.tick()
+        self.assertEqual(len(laid_out), 1)
 
     def test_work_is_one_hatched_card_under_the_items(self) -> None:
         work = [(lbl.get_text(), c.row, c.rows) for lbl, c in self.page.canvas.work]
@@ -492,17 +760,17 @@ class TimelineTests(unittest.TestCase):
         x, y, w, h = canvas.lane_rect(canvas.get_width(), movie.card)
         body = canvas.begin_gesture(x + w / 2, y + timeline.PITCH + 10)  # grabbed by its second thirty
         self.assertEqual((body["mode"], body["grab"]), ("move", 1))
-        self.assertEqual(canvas.gesture_call(body, 2 * timeline.PITCH),
-                         ("update_event", {"event": "movie", "start": "9:00 PM"}))
+        self.assertEqual(canvas.gesture_call(body, 2 * timeline.PITCH),  # by hand: alongside whatever is there
+                         ("update_event", {"event": "movie", "start": "9:00 PM", "alongside": True}))
         self.assertEqual(canvas.gesture_call(body, -4 * timeline.PITCH, push=True)[1],
                          {"event": "movie", "start": "6:00 PM", "push_later": True})  # Shift: push what follows
         bottom = canvas.begin_gesture(x + w / 2, y + h - 2)
         self.assertEqual(bottom["mode"], "bottom")
-        self.assertEqual(canvas.gesture_call(bottom, timeline.PITCH), ("update_event", {"event": "movie",
-                                                                                         "end": "10:00 PM"}))
+        self.assertEqual(canvas.gesture_call(bottom, timeline.PITCH),
+                         ("update_event", {"event": "movie", "end": "10:00 PM", "alongside": True}))
         top = canvas.begin_gesture(x + w / 2, y + 2)
         self.assertEqual(canvas.gesture_call(top, timeline.PITCH)[1],
-                         {"event": "movie", "start": "8:30 PM", "end": "9:30 PM"})
+                         {"event": "movie", "start": "8:30 PM", "end": "9:30 PM", "alongside": True})
         from gi.repository import Graphene
         _ok, point = movie.tick.compute_point(canvas, Graphene.Point().init(5, 5))
         self.assertIsNone(canvas.begin_gesture(point.x, point.y))  # pressing the tick doesn't drag
@@ -532,6 +800,108 @@ class TimelineTests(unittest.TestCase):
         self.view.refresh_plan(self.plan)  # nothing changed in the plan: the units are still read
         self.assertEqual(self.page.units_toggle.get_active_name(), "hours")
 
+    # --- the Month and Year tabs ---
+
+    def period_page(self):
+        from thirties_core.period_summary import load_month, load_year
+        self.loaded = []
+        self.opened = []
+        self.page.threaded_week = False
+        self.page.load_month = lambda m: self.loaded.append(m) or load_month(self.sched, m, DAY)
+        self.page.load_year = lambda y: self.loaded.append(y) or load_year(self.sched, y, DAY)
+        self.page.open_day = self.opened.append
+
+    def test_one_centred_switch_for_day_week_month_and_year(self) -> None:
+        self.period_page()
+        self.assertEqual([t.get_name() for t in self.page.periods.get_toggles()], ["day", "week", "month", "year"])
+        self.assertEqual(self.page.periods.get_parent().get_halign(), Gtk.Align.CENTER)
+        self.page.periods.set_active_name("month")
+        self.assertEqual(self.page.stack.get_visible_child_name(), "month")
+        self.page.stack.set_visible_child_name("year")
+        self.assertEqual(self.page.periods.get_active_name(), "year")
+
+    def test_the_month_shows_each_days_names_with_done_ones_ticked_and_opens_a_day(self) -> None:
+        from thirties_core.horizons import HorizonPlans, period_of
+        from thirties_core.models import SpanStatus
+        dinner = self.sched.state_db.get_span("dinner")
+        dinner.status = SpanStatus.DONE
+        self.sched.state_db.upsert_span(dinner)
+        plans = HorizonPlans(self.sched.state_db)
+        plans.put("t_shed", "Shed clear-out", "n1", "Home", period_of("month", DAY))
+        plans.set_effort(f"{period_of('month', DAY).key}|t_shed", 3, 60)
+        plans.put("t_door", "Fix the door", "n1", "Home", period_of("week", DAY), (DAY + timedelta(days=1)).isoformat())
+        self.period_page()
+        self.page.stack.set_visible_child_name("month")
+        month = self.page.month
+        self.assertEqual(self.loaded, [DAY.replace(day=1)])
+        self.assertEqual(month.title.get_text(), "October 2026")
+        cell = month.cells[DAY]
+        names = [lbl.get_label() for lbl in cell.names]
+        self.assertEqual(len(names), 4)  # four names, then "+1 more"
+        self.assertIn("Lunch with Kim", names[0])
+        self.assertIn("✓ <s>Dinner</s>", " ".join(month.rows[DAY].get_subtitle().split("\n")))
+        self.assertIn("Fix the door", month.cells[DAY + timedelta(days=1)].names[0].get_label())  # pinned to Friday
+        self.assertTrue(cell.has_css_class("today"))
+        self.assertEqual([(h, e.title, e.note()) for h, e in month.efforts.lines],
+                         [("This month", "Shed clear-out", "0 of 3 sessions done")])
+        cell.emit("clicked")  # a day opens on the Day tab
+        self.assertEqual(self.opened, [DAY])
+        self.assertEqual(self.page.stack.get_visible_child_name(), "day")
+        self.page.stack.set_visible_child_name("month")
+        month.next.emit("clicked")
+        self.assertEqual(self.loaded[-1], date(2026, 11, 1))
+        self.assertEqual(month.title.get_text(), "November 2026")
+
+    def test_a_narrow_month_is_a_list_of_its_days(self) -> None:
+        from thirties.views.timeline import MonthPage
+        from thirties_core.period_summary import load_month
+        month = MonthPage()  # sized by hand: the headless session's window manager decides a window's size
+        month.show_month(load_month(self.sched, DAY, DAY))
+        for width, shown in ((360, "list"), (1000, "grid"), (360, "list")):
+            month.measure(Gtk.Orientation.HORIZONTAL, -1)
+            month.measure(Gtk.Orientation.VERTICAL, width)
+            month.allocate(width, 700, -1, None)
+            self.assertTrue(_iterate_until(lambda: month.views.get_visible_child_name() == shown), width)
+        self.assertEqual(list(month.rows), [DAY])  # only the days with something (and today)
+        self.assertIn("Dinner", month.rows[DAY].get_subtitle())
+
+    def test_the_year_shows_twelve_months_with_efforts_and_opens_a_month(self) -> None:
+        from thirties_core.horizons import HorizonPlans, period_of
+        plans = HorizonPlans(self.sched.state_db)
+        plans.put("t_shed", "Shed clear-out", "n1", "Home", period_of("year", DAY), "2026-10-01")
+        plans.set_effort(f"{period_of('year', DAY).key}|t_shed", 6, 60)
+        plans.put("t_bulbs", "Plant the bulbs", "n1", "Home", period_of("month", date(2026, 11, 1)))
+        self.period_page()
+        self.page.stack.set_visible_child_name("year")
+        year = self.page.year
+        self.assertEqual(self.loaded, [2026])
+        self.assertEqual(year.title.get_text(), "2026")
+        self.assertEqual(len(year.cards), 12)
+        self.assertEqual(year.cards[10].lines, ["Plant the bulbs"])
+        self.assertEqual([(h, e.title) for h, e in year.efforts.lines], [("October–December", "Shed clear-out")])
+        self.assertTrue(year.cards[9].has_css_class("current"))
+        year.cards[10].emit("clicked")
+        self.assertEqual(self.page.stack.get_visible_child_name(), "month")
+        self.assertEqual(self.loaded[-1], date(2026, 11, 1))
+        self.page.stack.set_visible_child_name("year")
+        year.next.emit("clicked")
+        self.assertEqual(self.loaded[-1], 2027)
+
+    def test_a_week_bar_with_room_shows_its_name(self) -> None:
+        import cairo
+        self.page.threaded_week = False
+        self.page.load_week = lambda anchor, days: ([self.sched.build_day_plan(d)[0] for d in days], [])
+        self.page.stack.set_visible_child_name("week")
+        area = self.page.week.areas[3]
+        drawn = []
+        from thirties.views import timeline
+        real = timeline.WeekColumnArea._draw_name
+        with unittest.mock.patch.object(timeline.WeekColumnArea, "_draw_name",
+                                        lambda *a: drawn.append(a[3].span.title) or real(*a[1:])):
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 120, 320)
+            area._draw(area, cairo.Context(surface), 120, 320)
+        self.assertIn("Movie", drawn)  # every bar is offered; the long enough ones get their name
+
 @unittest.skipUnless(GTK, "GTK 4 / libadwaita or a display is not available")
 class ChatPanelTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -548,19 +918,47 @@ class ChatPanelTests(unittest.TestCase):
     def bubbles(self, panel):
         return [c.text for c in list(_children(panel.messages_box)) if hasattr(c, "text")]
 
-    def test_greeting_is_kept_once_the_user_replies(self) -> None:
+    def test_an_empty_chat_shows_no_assistant_bubble(self) -> None:
         panel = ChatPanel(self.manager())
-        self.assertEqual(len(self.bubbles(panel)), 1)
-        greeting = self.bubbles(panel)[0]
-        self.assertEqual(panel.conversation_manager.history(), [])  # not stored until the user replies
-
+        self.assertEqual(self.bubbles(panel), [])  # nothing before the morning's message: the input's hint is enough
         panel.send_user_text("Plan my evening")
         self.assertTrue(_iterate_until(lambda: not panel.is_busy))
-        self.assertEqual([r for r, _ in panel.chat_history], ["assistant", "user", "assistant"])
+        self.assertEqual([r for r, _ in panel.chat_history], ["user", "assistant"])
+        self.assertEqual([m["role"] for m in panel.conversation_manager.history()], ["user", "assistant"])
+        panel.set_conversation_manager(self.manager())  # reopened: what was said, nothing added
+        self.assertEqual(self.bubbles(panel)[0], "Plan my evening")
 
-        # Reopening the day shows the stored conversation, greeting included
-        panel.set_conversation_manager(self.manager())
-        self.assertEqual(self.bubbles(panel)[:2], [greeting, "Plan my evening"])
+    def test_whats_next_shows_one_line_per_item_in_the_chat_and_after_a_restart(self) -> None:
+        from tests.test_conversation import reply
+        self.sched.config.assistant.after_change = "rest"
+        from tests.fixtures import morning_sent
+        morning_sent(self.sched.state_db)  # a reply later in the day, not the morning's
+        for sid, title, start, end in (("dinner", "Dinner", "20:00", "21:00"), ("glaze", "Glazing", "21:00", "22:00"),
+                                       ("bins", "Bins out", "22:00", "22:30")):
+            self.sched.state_db.upsert_span(EventSpan(sid, title, at(start), at(end), SpanCategory.ACTIVITY))
+        engine = MockInferenceEngine()
+        plan, pending = self.sched.build_day_plan(DAY)
+        manager = ConversationManager(plan, [], pending, self.sched, inference_engine=engine, active_notes=[])
+        engine.set_next_response(reply('CALL place {"title": "Quilting", "start": "19:30", "minutes": 30, "overlap": "share"}'))
+        engine.set_next_response(reply("Quilting's on at 7:30."))
+        out = manager.send_user_message("quilting at 7:30")
+        rows = out.split("\n\n")[-1].splitlines()
+        self.assertIn("7:30 PM – Quilting", rows)
+
+        def shown(panel):  # the agent bubbles' text as the label shows it (plain text: no markup to fold lines)
+            labels = [w for w in _walk(panel.messages_box) if isinstance(w, Gtk.Label)
+                      and w.has_css_class("chat-bubble-agent")]
+            self.assertFalse(labels[-1].get_use_markup())
+            return labels[-1].get_label().splitlines()
+        panel = ChatPanel(manager)
+        for row in rows:
+            self.assertIn(row, shown(panel))  # one line per item, in the chat
+        persist_conversation(manager)
+        plan, pending = self.sched.build_day_plan(DAY)
+        again = ChatPanel(ConversationManager(plan, [], pending, self.sched, inference_engine=MockInferenceEngine(),
+                                              active_notes=[]))  # the app opened again: the stored conversation
+        for row in rows:
+            self.assertIn(row, shown(again))
 
     def test_messages_show_when_they_arrived(self) -> None:
         manager = self.manager()
@@ -568,6 +966,15 @@ class ChatPanelTests(unittest.TestCase):
         panel = ChatPanel(manager)
         times = [c.time_text for c in _children(panel.messages_box) if hasattr(c, "time_text")]
         self.assertEqual(times, ["7:10 PM", "7:10 PM"])  # soak friction 2
+
+    def test_a_message_the_phone_never_got_says_so_quietly(self) -> None:
+        manager = self.manager()
+        manager.add_assistant_message("📝 Added Oil the bike chain to Chores.", undelivered=True)
+        manager.record_exchange("/day", "Today: Taxes at 5.")
+        panel = ChatPanel(manager)
+        times = [c.time_text for c in _children(panel.messages_box) if hasattr(c, "time_text")]
+        self.assertEqual(times, ["7:10 PM · not delivered to your phone", "7:10 PM", "7:10 PM"])
+        self.assertEqual(self.bubbles(panel), ["📝 Added Oil the bike chain to Chores.", "/day", "Today: Taxes at 5."])
 
     def test_more_can_be_sent_while_a_reply_is_on_its_way(self) -> None:
         panel = ChatPanel(self.manager())
@@ -577,7 +984,7 @@ class ChatPanelTests(unittest.TestCase):
         self.assertEqual(self.bubbles(panel)[-2:], ["one", "two"])  # shown at once, before the reply
         self.assertTrue(_iterate_until(lambda: not panel.is_busy, timeout=10))
         self.assertEqual([m["role"] for m in panel.conversation_manager.history()],
-                         ["assistant", "user", "user", "assistant"])  # one reply for both (A8)
+                         ["user", "user", "assistant"])  # one reply for both
 
     def test_new_conversation_and_switching_survive_refresh(self) -> None:
         manager = self.manager()
@@ -629,6 +1036,7 @@ class ProfileDialogTests(unittest.TestCase):
         dialog = ProfileMemoryDialog(services.profile, services.memory)
         flagged = [r for r in dialog._note_rows if r.has_css_class("warning")]
         self.assertEqual([r.get_text() for r in flagged], ["Items don't cross block boundaries"])
+        self.assertTrue(flagged[0].get_title().startswith("Thirties already does this by itself. Remove this note?"))
         def walk(widget):
             for child in _children(widget):
                 yield child
@@ -647,7 +1055,7 @@ class ProfileDialogTests(unittest.TestCase):
         catalog.set_role("n1", "list", "Errands", source="guess")
         catalog.set_urgency("t1", "soon", source="guess")
         notes = [{"id": "n1", "title": "Errands", "source_notebook": "Tasks", "body": ""},
-                 {"id": "n2", "title": "Morning routine", "source_notebook": "Tasks", "body": ""}]
+                 {"id": "n2", "title": "Studio opening", "source_notebook": "Tasks", "body": ""}]
         tasks = [TaskItem(id=t, source_notebook="Tasks", title=title, is_checkbox_item=True, parent_note_id="n1",
                           parent_note_title="Errands") for t, title in (("t1", "Call the bank"), ("t2", "Buy stamps"))]
         changes = []
@@ -672,13 +1080,13 @@ class ProfileDialogTests(unittest.TestCase):
         case.setUp()
         self.addCleanup(case.doCleanups)
         routines = case.t.assistant.routines
-        routines.set_routine(routine="Morning Routine", parts=[{"start": "9:00 AM", "items": FIRST},
+        routines.set_routine(routine="Studio opening", parts=[{"start": "9:00 AM", "items": FIRST},
                                                                {"start": "3:00 PM", "items": SECOND}])
         changes = []
         dialog = ProfileMemoryDialog(None, None, on_changed=lambda: changes.append(1), routines=lambda: routines)
         page = dialog.routines_page
         page.reload()
-        morning = page.routine_rows["Morning Routine"]
+        morning = page.routine_rows["Studio opening"]
         self.assertEqual(morning.get_subtitle(), "Every day · 9:00 AM and 3:00 PM")
         self.assertEqual(morning.part_rows[1]["steps"].get_text(), ", ".join(SECOND))
         # every 12 days, through set_routine
@@ -687,7 +1095,7 @@ class ProfileDialogTests(unittest.TestCase):
         _iterate_until(lambda: "every 12 days" in page.routine_rows["Deep Clean"].get_subtitle().lower())
         self.assertEqual(RoutineBook(case.sched.state_db).get("n_clean").repeat, {"every": "days", "n": 12})
         # a part's usual time and fallback
-        morning = page.routine_rows["Morning Routine"]
+        morning = page.routine_rows["Studio opening"]
         morning.part_rows[1]["time"].set_text("5:00 PM")
         morning.part_rows[1]["fallback"].set_text("after work")
         morning.part_rows[1]["time"].emit("apply")
@@ -747,8 +1155,9 @@ class SetupAndPreferencesTests(unittest.TestCase):
         from unittest import mock
         from thirties_core.app_core import AppCore
         from thirties_core.config import ThirtiesConfig
-        env = mock.patch.dict(os.environ, {"XDG_DATA_HOME": tempfile.mkdtemp(prefix="thirties_gui_data_"),
-                                           "THIRTIES_JOPLIN_PEER_HOME": tempfile.mkdtemp(prefix="thirties_gui_peer_")})
+        from tests.fixtures import temp_dir
+        env = mock.patch.dict(os.environ, {"XDG_DATA_HOME": temp_dir("thirties_gui_data_"),
+                                           "THIRTIES_JOPLIN_PEER_HOME": temp_dir("thirties_gui_peer_")})
         env.start()
         self.addCleanup(env.stop)
         self.core = AppCore(use_keyring=False, config=ThirtiesConfig())
@@ -766,19 +1175,45 @@ class SetupAndPreferencesTests(unittest.TestCase):
         win._finish(None)
         self.assertEqual(done, [True])
         self.assertTrue(self.core.setup_done)
-        self.assertEqual(self.core.settings.get("assistant.brain"), "slm")  # Gemma unless chosen otherwise
+        self.assertEqual(self.core.settings.get("assistant.brain"), "frontier")  # Gemini while Gemma isn't ready
         self.assertEqual(self.core.config.general.work_days, ["sat", "sun"])  # applied live
         self.app.request_background_permission.assert_called_once()
 
+    def test_the_main_menu_keeps_its_assistant_section(self):
+        import re
+        from pathlib import Path
+        from gi.repository import GLib, Gtk
+        ui = Path(__file__).resolve().parent.parent / "src" / "window.ui"
+        menu_xml = re.search(r'<menu id="primary_menu">.*?</menu>', ui.read_text(), re.S).group(0)
+        menu = Gtk.Builder.new_from_string(f"<interface>{menu_xml}</interface>", -1).get_object("primary_menu")
+        label = menu.get_item_attribute_value(0, "label", GLib.VariantType.new("s")).get_string()
+        self.assertEqual(label, "Assistant")
+        section = menu.get_item_link(0, "section")
+        targets = [section.get_item_attribute_value(i, "target", GLib.VariantType.new("s")).get_string()
+                   for i in range(section.get_n_items())]
+        from thirties_core.assistant_choice import CHOICES
+        self.assertEqual(targets, [key for key, _label in CHOICES])  # the same choices as Preferences
+
+    def test_the_assistant_note_says_debug_mode_plainly(self):
+        group = settings_rows.brain_group(settings_rows.SettingsContext(self.core))
+        self.assertEqual(group.get_description(), settings_rows.NOT_READY)
+        self.assertIn("Gemma", group.get_description())
+        self.assertTrue(group.get_visible())
+
     def test_setup_sorts_the_lists_and_shows_its_guesses(self):
         from unittest import mock
+        private = "Bring the blood test results to the next appointment"
         notes = [{"id": "n1", "title": "Errands", "source_notebook": "1. Tasks", "body": "- [ ] Call the bank"},
-                 {"id": "n2", "title": "Cheat sheet", "source_notebook": "5. Misc", "body": "# Python"}]
+                 {"id": "n2", "title": "Cheat sheet", "source_notebook": "5. Misc", "body": "# Python"},
+                 {"id": "n3", "title": "Health", "source_notebook": "1. Tasks", "body": f"- {private}"}]
         self.core.joplin_engine = mock.MagicMock()
         self.core.joplin_engine.fetch_active_notes.return_value = notes
         self.core.joplin_engine.fetch_tasks.return_value = []
         sorter = mock.MagicMock()
-        sorter.role.side_effect = lambda note: {"n1": "list", "n2": "ignore"}[note["id"]]
+        from thirties_core.privacy import SHIELD
+        sent = []
+        sorter.role.side_effect = lambda note: sent.append(SHIELD.redact(note["body"])) or \
+            {"n1": "list", "n2": "ignore", "n3": "ignore"}[note["id"]]
         with mock.patch("thirties_core.brains.list_sorter.list_sorter_for", return_value=sorter):
             win = SetupWindow(application=None, core=self.core, on_done=lambda: None)
             page = next(p for p in win._pages if p.get_title() == "Your Lists")
@@ -788,6 +1223,50 @@ class SetupAndPreferencesTests(unittest.TestCase):
         self.assertTrue(page.lists.notebook_switches["1. Tasks"].get_active())
         self.assertFalse(page.lists.notebook_switches["5. Misc"].get_active())  # nothing to do in it, it seems
         sorter.urgencies.assert_not_called()  # left for the background
+        self.assertNotIn(private, " ".join(sent))  # a private note is hidden even on the very first run
+
+    def test_what_a_reply_shows_after_a_change(self):
+        from thirties_core.settings import SETTINGS
+        group = settings_rows.messages_group(settings_rows.SettingsContext(self.core))
+        row = _combo_rows(group)["After a change, show"]
+        self.assertEqual(row.get_selected(), 1)  # "The rest of today", by default
+        for i, mode in enumerate(("nothing", "rest", "few")):
+            row.set_selected(i)
+            self.assertEqual(self.core.settings.get("assistant.after_change"), mode)
+        self.assertEqual(SETTINGS["assistant.after_change"].scope, "shared")  # the same on every device
+
+    def test_the_switches_chat_can_turn_off_are_here_too(self):
+        from thirties_core.settings import SETTINGS
+        group = settings_rows.messages_group(settings_rows.SettingsContext(self.core))
+        switches = {r.get_title(): r for r in _rows_of_type(group, Adw.SwitchRow)}
+        unmarked_title = "Unmarked items under check-ins"
+        for title, key in ((unmarked_title, "assistant.after_change_unmarked"),
+                           ("Say which block I'm in", "assistant.status_line")):
+            row = switches[title]
+            self.assertTrue(row.get_active())  # on by default
+            row.set_active(False)
+            self.assertIs(self.core.settings.get(key), False)
+            self.assertEqual(SETTINGS[key].scope, "shared")  # one choice, read by chat and by each device
+
+    def test_the_goodreads_export_folder_and_how_old_the_list_is(self):
+        from datetime import datetime, timezone
+        from tests.fixtures import temp_dir
+        folder = Path(temp_dir("thirties_gr_exports_"))
+        export = folder / "goodreads_library_export.csv"
+        export.write_text((Path(__file__).parent / "fixtures_media" / "goodreads_library_export.csv")
+                          .read_text(encoding="utf-8"), encoding="utf-8")
+        when = datetime(2026, 11, 13, 15, tzinfo=timezone.utc).timestamp()
+        os.utime(export, (when, when))
+        ctx = settings_rows.SettingsContext(self.core)
+        row = settings_rows.export_folder_row(ctx)
+        self.assertIn("None chosen", row.get_subtitle())
+        self.assertIn("My Books → Import/Export", row.get_subtitle())  # how to get one, until a list exists
+        ctx.set("media.goodreads_export_dir", str(folder))  # what choosing the folder does
+        row.update_status()
+        self.assertEqual(row.status, "Reading list from your Goodreads export of November 13, 2026.")
+        self.assertIn(str(folder), row.get_subtitle())
+        from thirties_core.settings import SETTINGS
+        self.assertEqual(SETTINGS["media.goodreads_export_dir"].scope, "device")  # this computer's own folder
 
     def test_preferences_has_every_page(self):
         dialog = PreferencesDialog(self.core, app=None)
@@ -884,8 +1363,11 @@ class SetupAndPreferencesTests(unittest.TestCase):
         rows = {}
         self.assertTrue(_iterate_until(lambda: rows.update(_combo_rows(group)) or len(rows) == 2))
         self.assertEqual(rows["taylor@example.com"].get_subtitle(), "Your commitments: planned around")
-        self.assertEqual(rows["Jamie"].get_subtitle(), "Thirties asks once per event (once per series if it repeats)")
-        rows["Jamie"].set_selected(2)  # Mine, Ask, Show only, Ignore
+        self.assertEqual(rows["Jamie"].get_subtitle(),  # someone else's: left out unless invited
+                         "Shown as someone else's; Thirties asks only when you're invited")
+        rows["Jamie"].set_selected(2)  # Mine, Leave out unless invited, Ask, Show only, Ignore
+        self.assertEqual(self.core.settings.get("calendar.modes"), {"jamie": "ask"})
+        rows["Jamie"].set_selected(3)
         self.assertEqual(self.core.settings.get("calendar.modes"), {"jamie": "show"})
 
 

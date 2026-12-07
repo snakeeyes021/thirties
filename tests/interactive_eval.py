@@ -22,10 +22,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from thirties_core.astronomy import get_diurnal_date, set_debug_time
+from thirties_core.astronomy import set_debug_time
 from thirties_core.calendar_engine import MockCalendarEngine
 from thirties_core.config import ThirtiesConfig
-from thirties_core.brains.frontier import ACTION_CLAIM_PATTERN
 from thirties_core.conversation import ConversationManager
 from thirties_core.inference import LiteRTInferenceEngine, MockInferenceEngine
 from thirties_core.clock import format_clock
@@ -206,13 +205,7 @@ def detect_anomalies(
     u_lower = user_text.lower()
     r_lower = assistant_reply.lower()
 
-    # 1. Hallucinated execution claim
-    total_changes = delta_summary.get("total_changes", 0)
-    claims_mutation = bool(ACTION_CLAIM_PATTERN.search(assistant_reply))
-    if claims_mutation and total_changes == 0 and not executed_tools:
-        anomalies.append("HALLUCINATED ACTION: Assistant claimed schedule mutation, but no tools were executed (Delta=0).")
-
-    # 2. Unsolicited mutation on inquiry/complaint
+    # 1. Unsolicited mutation on inquiry/complaint
     is_diagnostic_inquiry = any(q in u_lower for q in [
         "why did you", "why are you", "what are you doing", "what happened",
         "are you not understanding", "is that right", "why?", "now you've set",
@@ -222,7 +215,7 @@ def detect_anomalies(
         tools_run = [t.get("name") for t in executed_tools]
         anomalies.append(f"UNSOLICITED MUTATION: User asked diagnostic question/complaint, but assistant mutated schedule ({', '.join(tools_run)}).")
 
-    # 3. Defensive deflection
+    # 2. Defensive deflection
     defensive_phrases = [
         "not designed to explain", "cannot explain", "merely follow",
         "only execute", "will not provide explanation", "perceived mistake",
@@ -231,7 +224,7 @@ def detect_anomalies(
     if any(p in r_lower for p in defensive_phrases):
         anomalies.append("DEFENSIVE DEFLECTION: Assistant refused to provide reasoning or acknowledge mistakes.")
 
-    # 4. Passive-aggressive third-person attribution
+    # 3. Passive-aggressive third-person attribution
     if re.search(r"\byou have\s+(?:completed|corrected|scheduled|allocated|set|adjusted)\b", r_lower):
         if not re.search(r"\byou asked\b|\byou requested\b", r_lower):
             anomalies.append("PASSIVE PHRASING: Assistant phrased its own scheduling actions as having been completed by the user ('You have...').")
@@ -257,7 +250,7 @@ class InteractiveEvaluator:
                 return FastHybridInferenceEngine(daemon=daemon)
             except Exception as e:
                 logger.warning("Could not launch PersistentGemmaEngine: %s. Falling back to LiteRT.", e)
-        return LiteRTInferenceEngine()
+        return LiteRTInferenceEngine(ThirtiesConfig())
 
     @staticmethod
     def start_session(
@@ -273,6 +266,7 @@ class InteractiveEvaluator:
         s_dir.mkdir(parents=True, exist_ok=True)
 
         config = ThirtiesConfig()
+        config.general.work_days = ["mon", "tue", "wed", "thu", "fri"]  # the week the simulated person keeps
         state_db = StateDatabase(db_path=s_dir / "plan_eval.sqlite")
         scheduler = DeterministicScheduler(config=config, state_db=state_db, calendar_engine=MockCalendarEngine())
 
@@ -300,24 +294,6 @@ class InteractiveEvaluator:
             inference_engine=engine,
         )
 
-        # Initial greeting
-        gen = config.general
-        diurnal_today = get_diurnal_date(
-            current_dt=simulated_time,
-            lat=gen.latitude,
-            lon=gen.longitude,
-            tz_name=day_plan.sunrise.tzinfo,
-        )
-        target_str = day_plan.target_date.strftime("%A, %B %d")
-        day_prefix = f"Today ({target_str})" if day_plan.target_date == diurnal_today else target_str
-
-        greeting = (
-            f"Good day! You are planning {day_prefix}.\n"
-            f"You have {day_plan.daylight_available_count}/{day_plan.daylight_discretionary_total} Daylight Thirties "
-            f"and {day_plan.dark_available_count}/{day_plan.dark_discretionary_total} Dark Thirties available.\n\n"
-            f"What would you like to focus on today?"
-        )
-
         session = EvalSession(
             session_id=sid,
             target_date=target_date,
@@ -325,7 +301,6 @@ class InteractiveEvaluator:
             simulated_time_iso=simulated_time.isoformat() if simulated_time else None,
             session_dir=s_dir,
         )
-        session.initial_greeting = greeting
         session.messages = list(conv.messages)
         session.day_plan_dict = day_plan.to_dict()
         session.save()
@@ -339,6 +314,7 @@ class InteractiveEvaluator:
         engine: Optional[Any] = None,
     ) -> TurnRecord:
         config = ThirtiesConfig()
+        config.general.work_days = ["mon", "tue", "wed", "thu", "fri"]  # the week the simulated person keeps
         state_db = StateDatabase(db_path=session.db_path)
         scheduler = DeterministicScheduler(config=config, state_db=state_db, calendar_engine=MockCalendarEngine())
 
@@ -496,7 +472,8 @@ class InteractiveEvaluator:
 
         content.append("## Turn-by-Turn Qualitative Breakdown\n")
 
-        content.append(f"### Initial Greeting\n> **Assistant**:\n> {session.initial_greeting}\n")
+        if session.initial_greeting:  # sessions saved before the app stopped showing a fixed greeting
+            content.append(f"### Initial Greeting\n> **Assistant**:\n> {session.initial_greeting}\n")
 
         for t in session.turns:
             content.append(f"### Turn {t.turn_index}")
@@ -660,8 +637,9 @@ def main():
         print(f"Target Date: {session.target_date.strftime('%A, %B %d, %Y')}")
         print(f"Persona: {session.persona}")
         print(f"--------------------------------------------------------------------------------")
-        print(f"ASSISTANT GREETING:")
-        print(session.initial_greeting)
+        if session.initial_greeting:
+            print("ASSISTANT GREETING:")
+            print(session.initial_greeting)
         print(f"================================================================================")
 
     elif args.subcommand == "step":
@@ -725,7 +703,8 @@ def main():
         )
         print(f"=== INTERACTIVE EVAL REPL: {session.session_id} ===")
         print(f"Target Date: {session.target_date.strftime('%A, %B %d, %Y')}")
-        print(f"Greeting: {session.initial_greeting}")
+        if session.initial_greeting:
+            print(f"Greeting: {session.initial_greeting}")
         print("Commands: Type your user message to talk to bot.")
         print("          /grade a=<1-5> t=<1-5> adh=<1-5> n=\"...\"")
         print("          /status")

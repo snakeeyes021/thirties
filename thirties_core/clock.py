@@ -51,14 +51,14 @@ def parse_clock(text: str) -> time:
     return time(hour, minute)
 
 
-def resolve_clock(text: str, day_start: datetime, after: Optional[datetime] = None) -> datetime:
-    """Place a clock time on the diurnal day that starts at day_start.
+def resolve_clock(text, day_start: datetime, after: Optional[datetime] = None) -> datetime:
+    """Place a clock time (words, or a ``time`` already known) on the diurnal day that starts at day_start.
 
     Without ``after``, returns the occurrence inside [day_start, day_start + 24h).
     With ``after`` (used for end times), returns the first occurrence strictly after it,
     so '10:30 PM' to '6:30 AM' ends on the following morning.
     """
-    t = parse_clock(text)
+    t = text if isinstance(text, time) else parse_clock(text)
     tz = day_start.tzinfo
     anchor = after if after is not None else day_start
     candidate = datetime.combine(anchor.date(), t, tzinfo=tz)
@@ -139,10 +139,51 @@ def slice_lines(events: Sequence[Tuple[datetime, datetime, str]]) -> List[str]:
     return [" + ".join(title for _, _, title in line) for line in lines]
 
 
-def agenda_lines(items: Sequence[Tuple[datetime, datetime, str, str]], numbered: bool = False) -> List[str]:
+def _sounding(events: Sequence[Tuple[datetime, datetime, str]], t: datetime) -> bool:
+    return any(s < t + SHORT and e > t for s, e, _ in events)
+
+
+def once_lines(events: Sequence[Tuple[datetime, datetime, str]], exact: frozenset = frozenset()) -> List[str]:
+    """Each item once, in the thirty it starts in. One that runs on past that thirty says when it ends ("Export the
+    print files (until 1:00 PM)"), so an item lasting all morning is one line, not a row in every thirty it
+    touches. Its end is left out when the next row starts right then (10-29: an "(until 8:30)" right before the
+    next item added nothing), and on the last row. The rest get an end time only before a gap, as in
+    agenda_lines. An end is said by the block it ends in (the minutes under the hood are never shown), unless
+    it's one of ``exact``: an end the user or a calendar gave (shown_times)."""
+    def shown(end: datetime) -> datetime:
+        return end if end in exact else thirty_ceil(end)
+
+    starts: dict = {}
+    for e in sorted(events, key=lambda e: e[0]):
+        starts.setdefault(thirty_of(e[0]), []).append(e)
+    blocks = sorted(starts)
+    out = []
+    for n, block in enumerate(blocks):
+        next_block = blocks[n + 1] if n + 1 < len(blocks) else None
+        ends = [shown(e) if shown(e) > block + SHORT and next_block is not None and next_block != shown(e) else None
+                for _, e, _ in starts[block]]
+        until = ""
+        if len(set(ends)) == 1 and ends[0] is not None:  # all of it ends together: said once, for the row
+            until, ends = f" (until {format_clock(ends[0])})", [None] * len(ends)
+        elif next_block is not None and all(shown(e) <= block + SHORT for _, e, _ in starts[block]) \
+                and not _sounding(events, block + SHORT):
+            until = f" (until {format_clock(block + SHORT)})"
+        lines = slice_lines([(s, e, f"{title} (until {format_clock(end)})" if end else title)
+                             for (s, e, title), end in zip(starts[block], ends)])
+        if len(lines) == 1:
+            out.append(f"- {format_clock(block)} – {lines[0]}{until}")
+        else:
+            out.append(f"- {format_clock(block)} –{until}")
+            out += [f"  {line}" for line in lines]
+    return out
+
+
+def agenda_lines(items: Sequence[Tuple[datetime, datetime, str, str]], numbered: bool = False,
+                 once: bool = False, exact: frozenset = frozenset()) -> List[str]:
     """A plan as a reader expects it, by thirties: each row is a thirty and what's sounding in it (consecutive
     thirties with the same things are one row); an end time only before a gap. Items are (start, end, title,
-    note). Numbered lists (options to choose from) keep one line per item."""
+    note). Numbered lists (options to choose from) keep one line per item. ``once``: each item listed once, in the
+    thirty it starts in, a long one with its end (once_lines; ``exact``: ends that may be shown to the minute)."""
     if numbered:
         out = []
         for i, (start, end, title, note) in enumerate(items):
@@ -155,6 +196,8 @@ def agenda_lines(items: Sequence[Tuple[datetime, datetime, str, str]], numbered:
     events = [(start, end, f"{title} ({note})" if note else title) for start, end, title, note in items if end > start]
     if not events:
         return []
+    if once:
+        return once_lines(events, exact)
     rows: List[Tuple[datetime, datetime, Tuple[int, ...]]] = []
     t, last = thirty_of(min(e[0] for e in events)), max(e[1] for e in events)
     while t < last:
@@ -204,7 +247,8 @@ NOW_WINDOW = timedelta(minutes=10)
 
 
 def real_times(*texts: str, spans=(), now: Optional[datetime] = None) -> frozenset:
-    """Minute times that are facts, not arithmetic: the real start and end of items on the plan, times the user said,
+    """Minute times that are facts, not arithmetic: an item's times the user or a calendar gave
+    (shown_times.kept_times: never a routine step's, an estimate's or a length Thirties placed), times the user said,
     and the time it is now (10-26: a reply called 8:41 "8:30", rounding the current time to its block). A reply may say
     these as they are; any other time is said by its block."""
     texts = list(texts) + [s.title for s in spans]  # "Flight (boards 2:25)": a time in a title is a fact too
@@ -218,8 +262,9 @@ def real_times(*texts: str, spans=(), now: Optional[datetime] = None) -> frozens
         for m in _ANY_CLOCK_RE.finditer(t or ""):  # 12-hour or 24-hour ("boarding at 14:25")
             h = int(m.group(1))
             out.add(((h % 12) or 12, int(m.group(2))))
+    from thirties_core.shown_times import kept_times  # only an item's facts: never a minute time Thirties worked out
     for s in spans:
-        for dt in (s.start_dt, s.end_dt):
+        for dt in kept_times(s):
             out.add(((dt.hour % 12) or 12, dt.minute))
     return frozenset(out)
 
@@ -234,12 +279,17 @@ _UNTIL_RE = re.compile(r"\b((?:until|till|til|by)\s+)(" + _CLOCK_MINUTES_RE.patt
 _AT_RE = re.compile(r"\b(at|around|about)\s+" + _CLOCK_MINUTES_RE.pattern + r"(?!\s*(?:\(|,)?\s*(?:in the|block|chunk))")
 
 
-def to_thirties(text: str, keep: frozenset = frozenset()) -> str:
+def to_thirties(text: str, keep: frozenset = frozenset(), now: frozenset = frozenset()) -> str:
     """Only :00 and :30 are said, unless the minute time is real (`keep`: an item's real time, or the user's).
     "at 10:45" becomes "in the 10:30 block", never a different clock time ("at 10:30" would be false); a range
-    becomes the blocks it covers; any other stray time becomes the block it falls in (never the next one)."""
-    def odd(h: str, mm: str) -> bool:
-        return int(mm) not in (0, 30) and (int(h), int(mm)) not in keep
+    becomes the blocks it covers; any other stray time becomes the block it falls in (never the next one).
+    `now`: the time it is, said as itself in a sentence ("It's 12:37"), but never as a row's start or in a range: a
+    row starts on its block's edge, whatever minute it is."""
+    def odd(h: str, mm: str, as_now: bool = False) -> bool:
+        return int(mm) not in (0, 30) and (int(h), int(mm)) not in keep and not (as_now and (int(h), int(mm)) in now)
+
+    def row_start(m: re.Match) -> bool:  # a time opening a line ("12:37 PM Hot bath") is a row's start
+        return not m.string[m.string.rfind("\n", 0, m.start()) + 1:m.start()].strip(" \t-•*")
 
     def span(m: re.Match) -> str:
         whole = m.group(0)
@@ -264,17 +314,18 @@ def to_thirties(text: str, keep: frozenset = frozenset()) -> str:
         return f"{h % 12 + 1}:00{suffix}"
 
     def until(m: re.Match) -> str:
-        return m.group(1) + (ceil(_CLOCK_MINUTES_RE.match(m.group(2))) if odd(m.group(3), m.group(4)) else m.group(2))
+        return m.group(1) + (ceil(_CLOCK_MINUTES_RE.match(m.group(2))) if odd(m.group(3), m.group(4), True)
+                             else m.group(2))
 
     def at(m: re.Match) -> str:
         word, h, mm, suffix = m.group(1), m.group(2), m.group(3), m.group(4) or ""
-        if not odd(h, mm):
+        if not odd(h, mm, True):
             return m.group(0)
         return f"in the {int(h)}:{0 if int(mm) < 30 else 30:02d}{suffix} block"
 
     def floor(m: re.Match) -> str:
         h, mm, suffix = m.group(1), m.group(2), m.group(3) or ""
-        return f"{int(h)}:{0 if int(mm) < 30 else 30:02d}{suffix}" if odd(h, mm) else m.group(0)
+        return f"{int(h)}:{0 if int(mm) < 30 else 30:02d}{suffix}" if odd(h, mm, not row_start(m)) else m.group(0)
 
     text = _RANGE_RE.sub(span, text)
     text = _AT_RE.sub(at, text)

@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from thirties_core.clock import EXACT_ASKED_RE, real_times, to_thirties, trim_meridiems
+from thirties_core.clock import EXACT_ASKED_RE, real_times, thirty_of, to_thirties
 from thirties_core.astronomy import get_current_time, set_debug_time
 from thirties_core.assistant_tools import Services
 from thirties_core.brains import BRAIN_ALIASES, BRAINS, Brain, brain_choice, make_brain
@@ -28,6 +28,11 @@ from thirties_core.turns import (LOST_RETRY_MINUTES, LOST_GIVE_UP_HOURS, LOST_TU
                                  RetryingEngine, gate_for, mirror_turn)
 
 logger = logging.getLogger(__name__)
+
+
+def _undo_command() -> str:
+    from thirties_core.agent_demo import UNDO_COMMAND
+    return UNDO_COMMAND
 
 
 class ConversationManager:
@@ -82,9 +87,13 @@ class ConversationManager:
 
     def set_brain(self, choice: str) -> str:
         """Switch this device to another brain, keeping the conversation. Returns the brain's name."""
+        from thirties_core.brains import offered_brains
+        offered = offered_brains(self.scheduler.config if self.scheduler else None)
         name = BRAIN_ALIASES.get(str(choice).strip().lower())
-        if name is None:
-            raise ValueError(f"Unknown brain '{choice}'. Choose one of: {', '.join(BRAINS)}.")
+        if name is None or name not in offered:
+            from thirties_core.brains import BRAIN_WORDS
+            raise ValueError(f"Unknown assistant '{choice}'. Choose one of: "
+                             f"{', '.join(BRAIN_WORDS.get(n, n) for n in offered)}.")
         if self.scheduler is not None:
             from thirties_core.settings import Settings
             Settings(self.scheduler.state_db).set("assistant.brain", name)
@@ -144,6 +153,9 @@ class ConversationManager:
             stamp = path.stat().st_mtime if path else None
         except (OSError, AttributeError):
             stamp = None
+        if stamp is not None:  # and the done records: one taken back brings its item back (backlog.done_stamp)
+            from thirties_core.backlog import done_stamp
+            stamp = (stamp, done_stamp(self.scheduler))
         if stamp is None or stamp == self._backlog_stamp:
             return
         from thirties_core.backlog import load_backlog
@@ -176,7 +188,10 @@ class ConversationManager:
     def history(self, times: bool = False) -> List[Dict[str, str]]:
         """The visible transcript of the current conversation: user and assistant text only. With ``times``, each
         message also has "at" (when it arrived or was said; "" for old messages) for the app's chat."""
-        return [{"role": m["role"], "content": m.get("content", ""), **({"at": m.get("at", "")} if times else {})}
+        return [{"role": m["role"], "content": m.get("content", ""),
+                 **({"undo_ids": list(m["undo_ids"])} if m.get("undo_ids") else {}),
+                 **({"at": m.get("at", ""), **({"undelivered": True} if m.get("undelivered") else {})}
+                    if times else {})}
                 for m in self.brain.messages
                 if m.get("role") in ("user", "assistant") and str(m.get("content", "")).strip()
                 and not m.get("hidden") and not str(m.get("content", "")).startswith("[System check")]
@@ -256,26 +271,62 @@ class ConversationManager:
                 logger.warning("Brain warm-up failed: %s", e)
         threading.Thread(target=run, daemon=True, name="BrainWarmup").start()
 
-    def add_assistant_message(self, text: str, kind: str = "") -> None:
+    def add_assistant_message(self, text: str, kind: str = "", undelivered: bool = False) -> None:
         """Record something the assistant said on its own (e.g. a Telegram check-in, or a start-of-block notice:
-        kind "notice")."""
+        kind "notice"). ``undelivered``: it didn't reach the phone (the app shows a quiet mark)."""
         message = {"role": "assistant", "content": text}
         if kind:
             message["kind"] = kind
+        if undelivered:
+            message["undelivered"] = True
         with self.turn_lock:
             self._catch_up()
             self.brain.messages.append(message)
             self._stamp(via="background")
             self._save()
 
+    def mark_delivery(self, words: str, undelivered: bool) -> bool:
+        """Set or clear the quiet "not delivered to your phone" mark on the latest message with these words."""
+        from thirties_core.memory import mark_delivery
+        with self.turn_lock:
+            self._catch_up()
+            if not mark_delivery(self.brain.messages, words, undelivered):
+                return False
+            self._save()
+            return True
+
+    def record_exchange(self, said: str, reply: str, via: str = "telegram", undelivered: bool = False) -> None:
+        """Something the user said and its answer that took no turn (a Telegram command, an edit after the
+        reply): both in the conversation, as on the phone. One conversation, wherever it was said."""
+        with self.turn_lock:
+            self._catch_up()
+            self.brain.messages.append({"role": "user", "content": said, "kind": "command"})
+            self._stamp(via=via)
+            answer = {"role": "assistant", "content": reply, "kind": "command"}
+            if undelivered:
+                answer["undelivered"] = True
+            self.brain.messages.append(answer)
+            self._stamp(via=via)
+            self._save()
+
     def assistant_turn(self, instruction: str) -> str:
-        """A turn the assistant starts itself (the morning proposal, day_proposal.py): the instruction is for the
-        model only and stays out of the visible history; the reply is stored as the assistant's message."""
+        """A turn the assistant starts itself (morning, proactive moments): the instruction is for the model only
+        and stays out of the visible history; a [quiet] or transport-failure reply is hidden and returns ''."""
+        from thirties_core.inference import TRANSPORT_FAILURE_PREFIXES
         with self.turn_lock:
             reply = self.brain.respond(instruction)
             for m in self.brain.messages:
                 if m.get("role") == "user" and m.get("content") == instruction:
                     m["hidden"] = True
+            text = reply.strip() if isinstance(reply, str) else ""
+            if text == "[quiet]" or text.startswith(TRANSPORT_FAILURE_PREFIXES):
+                for m in reversed(self.brain.messages):
+                    if m.get("role") == "assistant" and m.get("content") == reply:
+                        m["hidden"] = True
+                        break
+                self._stamp(via="background")
+                self._save()
+                return ""
             self._stamp(via="background")
             self._save()
             return reply
@@ -301,8 +352,19 @@ class ConversationManager:
         self.brain.messages = value
 
     def execute_tool(self, name: str, arguments: Dict[str, Any]) -> str:
-        """Run a schedule tool directly, bypassing the model."""
-        return self.tools.execute(name, arguments)
+        """Run a schedule tool directly, bypassing the model: the app's own controls, so the user did it. Python's
+        lines for the user (a reminder to export a finished book) come after the result, for the Day page to show."""
+        self.tools.by_hand = True
+        try:
+            result = self.tools.execute(name, arguments)
+        finally:
+            self.tools.by_hand = False
+        notes = self._user_notes()
+        return result + "".join(f"\n{n}" for n in notes)
+
+    def _user_notes(self) -> List[str]:
+        assistant = getattr(self.tools, "assistant", None)
+        return assistant.take_user_notes() if assistant is not None and hasattr(assistant, "take_user_notes") else []
 
     def _now_iso(self) -> str:
         return get_current_time(self.day_plan.day_start.tzinfo).isoformat(timespec="seconds")
@@ -338,7 +400,7 @@ class ConversationManager:
             with self.turn_lock:
                 self._catch_up()
                 return self._command(user_text, via)
-        mine = self.enqueue(user_text, via)
+        mine = self.enqueue(user_text, via)  # first: messages keep the order they came in
         self.gate.wait_quiet(quiet)
         with self.turn_lock:
             if mine.taken:
@@ -348,13 +410,40 @@ class ConversationManager:
             return reply
 
     def _turn(self, batch: List[Incoming], via: str, attempts: int = 0) -> tuple:
+        # --- the Claude choice: the turn goes to one plain `claude` run, not this assistant (agent_demo/) ---
+        from thirties_core import agent_demo
+        if agent_demo.for_manager(self):
+            done = agent_demo.take_turn(self, batch, via)
+            if done is not None:
+                return done
+            from thirties_core.agent_demo.route import with_notice
+            reply, answered = self._usual_turn(batch, via, attempts)
+            return with_notice(self, reply), answered
+        # --- end Claude choice ---
+        return self._usual_turn(batch, via, attempts)
+
+    def _usual_turn(self, batch: List[Incoming], via: str, attempts: int = 0) -> tuple:
+        # --- the usage limit: a simpler assistant answers, or the messages wait until it resets (fallback.py) ---
+        from thirties_core import fallback
+        held = fallback.before_turn(self, batch, via)
+        if held is not None:
+            return held, False
+        # --- end usage limit ---
         from thirties_core.joplin_writeback import current_turn
-        token = current_turn.set(f"[{via}] " + " / ".join(i.text for i in batch))  # each Joplin write's cause
+        from thirties_core.engineer_notes import without_note  # each Joplin write's cause: no engineer note
+        token = current_turn.set(f"[{via}] " + " / ".join(without_note(i.text) for i in batch))
         try:
             return self._run_turn(batch, via, attempts)
         finally:
             current_turn.reset(token)
             self.tools.user_message = None  # a drag in the Agenda later isn't judged by this message
+            self.tools.prior_exchange = None
+            from thirties_core.reopen import reply_before
+            reply_before.set("")
+            self.tools.pending_dones = None
+            self.tools.done_asks = None
+            self.tools.picked_dones = None
+            self.tools.recent_said = None
 
     def _command(self, user_text: str, via: str) -> str:
         """Developer / runtime simulation slash commands: never reach a model."""
@@ -384,12 +473,21 @@ class ConversationManager:
         elif cmd.split()[0] == "/brain":
             arg = clean_text.split(maxsplit=1)[1] if len(clean_text.split()) > 1 else ""
             if not arg:
-                reply = (f"Using {BRAINS[self.brain_name]}. Switch with /brain gemini or /brain gemma.")
+                from thirties_core.brains import offered_brains
+                others = [n for n in offered_brains(self.scheduler.config if self.scheduler else None)
+                          if n != self.brain_name]
+                from thirties_core.brains import BRAIN_WORDS
+                reply = f"Using {BRAINS[self.brain_name]}." + (
+                    " Switch with " + " or ".join(f"/brain {BRAIN_WORDS.get(n, n)}" for n in others) + "."
+                    if others else "")
             else:
                 try:
                     reply = f"Now using {BRAINS[self.set_brain(arg)]}. This conversation continues."
                 except ValueError as e:
                     reply = str(e)
+        elif cmd == _undo_command():  # the Claude choice: its last change taken back (agent_demo/)
+            from thirties_core import agent_demo
+            reply = agent_demo.undo_last(self)
         elif cmd.startswith("/time"):
             val = clean_text[5:].strip()
             set_debug_time(val)
@@ -403,21 +501,26 @@ class ConversationManager:
         return reply
 
     def _morning_in_turn(self) -> bool:
-        """The user's first message of the day (the morning not done yet): build the day now and tell the model
-        to make its reply the morning's one message. True when that's this turn's job."""
+        """The user's first message of the day (the morning not done yet): set up the day's routines/anchors and
+        hand the read-only morning facts to the model so it plans the day while answering."""
         from thirties_core import morning
         db = self.scheduler.state_db if self.scheduler is not None else None
-        if db is None or self.brain_name != "frontier" or not self.tools.is_current(self.day_plan) \
-                or morning.is_done(db, self.day_plan.target_date):
+        if db is None or not self.tools.is_current(self.day_plan) or morning.is_done(db, self.day_plan.target_date):
             return False
         try:
-            level = getattr(self.scheduler.config.assistant, "message_level", "medium")
-            facts, brief = morning.prepare(self, level)
+            setup_summary = ""
+            if self.tools.assistant is not None:
+                self.tools.assistant.start_the_day()
+                setup_summary = self.tools.assistant.routines.set_up_day(self.day_plan) or ""
+            facts = morning.gather(self, setup_summary)
         except Exception as e:  # the background tries again later
-            logger.warning("Preparing the morning failed: %s", e)
+            logger.warning("Gathering morning facts failed: %s", e)
             return False
-        self.brain.messages.append({"role": "user", "content": morning.in_turn_instruction(facts, brief),
-                                    "hidden": True})
+        note = "[System check, not from the user] The day hasn't been planned yet."
+        if facts:
+            note = f"{note}\n{facts}"
+        note = f"{note}\nPlan it as you judge while answering."
+        self.brain.messages.append({"role": "user", "content": note, "hidden": True})
         return True
 
     def _run_turn(self, batch: List[Incoming], via: str, attempts: int = 0) -> tuple:
@@ -425,8 +528,26 @@ class ConversationManager:
         couldn't be reached and the messages were kept for later."""
         self._catch_up()
         merged = "\n".join(i.text for i in batch)
-        self.tools.user_message = merged
+        # the user's words about their plan, for every check this turn: never a note to the engineers
+        from thirties_core.engineer_notes import as_said, without_note
+        words, earlier = without_note(merged), as_said(self.brain.messages)
+        self.tools.user_message = words
+        from thirties_core.done_reference import prior_exchange  # what "that" or "both" can point back to
+        self.tools.prior_exchange = prior_exchange(earlier)
+        from thirties_core.reopen import reply_before  # what a bare no answers, for the check before Joplin
+        reply_before.set(self.tools.prior_exchange[1])
+        from thirties_core.done_words import pending_dones  # a done asked for before and refused (done_words.py)
+        self.tools.pending_dones = pending_dones(earlier)
+        from thirties_core.plain_done import done_asks  # dones refused earlier, said again (plain_done.py)
+        self.tools.done_asks = done_asks(earlier)
+        self.tools.picked_dones = set()  # dones the model picked this turn: the reply names them (reply_checks.py)
+        from thirties_core.change_asks import recent_said  # a removal or move asked for just before (change_asks.py)
+        self.tools.recent_said = recent_said(earlier)
+        from thirties_core.routine_times import earlier_today  # times given earlier today (routine_times.py)
+        self.tools.said_earlier = earlier_today(earlier)
         self.tools.shown_schedule = None
+        from thirties_core import whats_next
+        self._plan_before = whats_next.snapshot(self.day_plan)  # what the turn moves, for what's next
         self._stamp()
         self.reload_backlog()  # anything older is from before this turn
         if self.scheduler is not None:  # check-ins hold off while the user is talking to the assistant
@@ -444,7 +565,7 @@ class ConversationManager:
         morning_now = self._morning_in_turn()  # the first message of the day: its reply is the morning (A1)
         changes_before = self.tools.successful_changes
         try:
-            if self.brain_name == "slm":  # its parse reads one message: give it the burst as one
+            if self.brain_name in ("slm", "pipeline"):  # its parse reads one message: give it the burst as one
                 reply = self.brain.respond(merged)
             else:  # the model sees each message as the user sent it, and answers them together
                 for i in batch[:-1]:
@@ -452,6 +573,11 @@ class ConversationManager:
                 reply = self.brain.respond(batch[-1].text)
         except BrainUnavailable as e:
             logger.warning("The model couldn't be reached: %s", e)
+            # --- the usage limit, mid-turn: the on-device brain takes the turn if it can (fallback.py) ---
+            from thirties_core import fallback
+            if self.tools.successful_changes == changes_before and fallback.after_lost(self, e):
+                return self._run_turn(batch, via, attempts)
+            # --- end usage limit ---
             return self._lost(batch, before, changes_before, e, via, attempts), False
         if morning_now:  # it went out with this reply: the background doesn't send a second one
             from thirties_core import morning
@@ -460,18 +586,45 @@ class ConversationManager:
         self._stamp_arrivals(batch, before)
 
         self.last_raw_reply = reply  # before the AM/PM pass (for tests of the brains themselves)
-        final = reply
-        if self.tools.shown_schedule:
-            from thirties_core.messages import place_schedule
-            final = place_schedule(final, self.tools.shown_schedule)  # Python's layout, whatever the model made
-        said = [str(m.get("content") or "") for m in self.messages if m.get("role") == "user"]  # all day
-        keep = real_times(*said, merged, spans=self.day_plan.spans,  # real item times, the user's, and now
-                          now=get_current_time(self.day_plan.day_start.tzinfo))
-        shown = final if EXACT_ASKED_RE.search(merged) else to_thirties(final, keep)  # else blocks
-        final = trim_meridiems(shown, get_current_time(self.day_plan.day_start.tzinfo)
-                               if self.day_plan.target_date == self.tools.today() else None)
+        if isinstance(reply, str) and reply.strip() == "[quiet]":
+            for m in reversed(self.brain.messages):
+                if m.get("role") == "assistant" and m.get("content") == reply:
+                    m["hidden"] = True
+                    break
+            self._stamp(via)
+            self._save()
+            return "", True
+        final = reply  # show_schedule's view goes under it at the end, once (_with_whats_next)
+        said = [without_note(str(m.get("content") or "")) for m in self.messages if m.get("role") == "user"  # all day
+                and not m.get("hidden") and not str(m.get("content") or "").startswith("[System check")]  # not Python's
+        keep = real_times(*said, words, spans=self.day_plan.spans)  # real item times and the user's
+        now_times = real_times(now=get_current_time(self.day_plan.day_start.tzinfo))  # said as itself, never a row's
+        from thirties_core.under_way import unsaid  # when an item under way began: by its block (under_way.py)
+        keep, now_times = unsaid(keep, now_times, self.day_plan.spans, words)
+        # else blocks; every time keeps its AM/PM (a schedule with some times trimmed and some not was hard to read)
+        final = final if EXACT_ASKED_RE.search(words) else to_thirties(final, keep, now=now_times)
         final = self._no_repeat_checkins(final)
         final = self.tools.shorten(final)  # never a whole raw item line in a reply (11-07)
+        final = self._status_as_wanted(final, words, before)
+        from thirties_core.extras import after_reply  # a suggestion says where it's from (extras.py)
+        final = after_reply(self.tools, final)
+        from thirties_core import others_events  # what's on other people's calendars, said once (others_events.py)
+        final = others_events.after_reply(self.tools, final)
+        notes = self._user_notes()
+        if notes:  # Python's own lines for the user (a reminder to export a finished book), once, under the reply
+            from thirties_core.messages import join_sections
+            final = join_sections(final.rstrip(), "\n".join(notes))
+        # --- the morning's reply lists the day itself: no what's-next slice under it (morning_reply.py) ---
+        from thirties_core import morning_reply
+        final = morning_reply.without_slice(self, final) if morning_now and not self.tools.shown_schedule else \
+            self._with_whats_next(final, words, before)
+        # --- end morning reply ---
+        # Display-only formatting: expand raw span ids to titles and normalize blank lines (never deletes sentences).
+        from thirties_core.messages import known_names, names_not_ids, plain_lines
+        formatted = plain_lines(names_not_ids(final, known_names(self.tools)))
+        final = re.sub(r"\n{3,}", "\n\n", formatted).strip() or final
+        from thirties_core import fallback  # said once: a simpler assistant is answering, or the usual one is back
+        final = fallback.with_notice(self, final)
         if final != reply:
             for m in reversed(self.brain.messages):
                 if m.get("role") == "assistant":
@@ -483,12 +636,25 @@ class ConversationManager:
         mirror_turn(batch, final, via)
         return final, True
 
+    def _only_for_engineers(self, batch: List[Incoming], via: str, before: int) -> str:
+        """A message that's only a note to the engineers: kept, acknowledged, and never shown to the model as
+        something to act on (engineer_notes.py)."""
+        from thirties_core.engineer_notes import ACK
+        for i in batch:
+            self.brain.messages.append({"role": "user", "content": i.text})
+        self.brain.messages.append({"role": "assistant", "content": ACK})
+        self._stamp_arrivals(batch, before)
+        self._stamp(via)
+        self._save()
+        mirror_turn(batch, ACK, via)
+        return ACK
+
     def _stamp_arrivals(self, batch: List[Incoming], before: int) -> None:
         """Each user message is stamped when it arrived, not when the reply was saved (soak friction 2)."""
         users = [m for m in self.brain.messages[before:] if m.get("role") == "user" and "at" not in m
                  and not str(m.get("content", "")).startswith("[System check")]
         from thirties_core import build
-        if self.brain_name == "slm" and users:
+        if self.brain_name in ("slm", "pipeline") and users:
             users[0]["at"], users[0]["via"], users[0]["build"] = batch[0].at, batch[0].via, build.BUILD
             return
         for item, m in zip(batch, users):
@@ -513,15 +679,92 @@ class ConversationManager:
         tracker.mark(now, listed, asked)
         return out
 
+    def _context(self) -> tuple:
+        """(config, state db) for what's laid out as the person wants it (reply_extras.py)."""
+        if self.scheduler is None:
+            return None, None
+        return getattr(self.scheduler, "config", None), self.scheduler.state_db
+
+    def _status_as_wanted(self, reply: str, said: str, before: int) -> str:
+        """The "You're in the … block" line once per block: left out when the block hasn't changed since a reply
+        last said it, unless the person asks where they are. Whether it's wanted at all is messages.status_wanted;
+        this also catches the line when the model wrote it itself."""
+        from thirties_core import reply_extras
+        from thirties_core.messages import WHERE_ASKED_RE, status_wanted
+        if not reply_extras.status_shown_in(reply) or WHERE_ASKED_RE.search(said or ""):
+            return reply
+        if not status_wanted(*self._context(), self.day_plan.target_date, said):
+            return reply_extras.without_status(reply)
+        now = get_current_time(self.day_plan.day_start.tzinfo)
+        last = reply_extras.status_block_last_shown(self.brain.messages[:before])  # the replies before this turn
+        if last is not None and last == thirty_of(now):
+            return reply_extras.without_status(reply)
+        return reply
+
+    def _with_whats_next(self, reply: str, said: str, before: int) -> str:
+        """Where things stand, under the reply, once (whats_next.py, one_schedule.place): show_schedule's view when
+        the model called it this turn; else, after a turn that changed something, tried to, or talked the plan
+        over (whats_next.follows_turn), the standard view as the person wants it (reply_extras.py). None in a turn
+        about what replies show. Whether the user asked to see the plan is never read off their words: the model
+        decides that, by calling show_schedule."""
+        from thirties_core import one_schedule, whats_next
+        from thirties_core.plan_tools import NOT_DONE, READ_ONLY_TOOLS
+        from thirties_core.verbs.specs import READ_ONLY_VERBS
+        read_only = READ_ONLY_TOOLS | READ_ONLY_VERBS
+        now = get_current_time(self.day_plan.day_start.tzinfo)
+        db = self._context()[1]
+        if self.tools.shown_schedule:
+            if self.tools.is_current(self.day_plan):
+                whats_next.SentSummaries(db).mark(self.day_plan, now, whole_day=True)  # the user has seen the day
+            return one_schedule.place(reply, self.tools.shown_schedule, self.day_plan)
+        if any(m.get("name") in ("set_reply_extras", "settings") for m in self.brain.messages[before:]):
+            return reply
+        if not whats_next.follows_turn(self.brain.messages[before:], reply, said, self.day_plan, read_only,
+                                       NOT_DONE):
+            return reply
+        from thirties_core.messages import MISSED_HEADING, MissedTracker, missed_for
+        moved = whats_next.moved_since(getattr(self, "_plan_before", {}), self.day_plan)
+        # A status view: worked out fresh from the plan for every slice, so what's still unmarked shows again in the
+        # next one. "Shown" only keeps the separate notices from listing them again; it never hides them here.
+        # Muted or not (a mute quiets check-ins, never where things stand); a list the model wrote itself goes
+        # (one_schedule.place), so the list is Python's, once.
+        unmarked = missed_for(self.tools, now, muted_too=True)
+        part = whats_next.summary(self.tools, now, None, moved, said, unmarked)  # as the person wants it
+        if part and self.tools.is_current(self.day_plan):
+            whats_next.SentSummaries(db).mark(self.day_plan, now)
+        if part and unmarked and MISSED_HEADING in part and self.scheduler is not None:
+            MissedTracker(self.scheduler.state_db).mark(now, unmarked)  # every one of them is listed
+            from thirties_core.away import LastSentList  # the list as last sent (away.py)
+            LastSentList(self.scheduler.state_db).mark(now, unmarked)
+        return one_schedule.place(reply, part, self.day_plan) if part else reply
+
     def _lost(self, batch: List[Incoming], before: int, changes_before: int, error: BrainUnavailable, via: str,
               attempts: int) -> str:
         """The model couldn't be reached. If something was already changed this turn, say plainly what; otherwise
         keep the user's messages, marked unanswered, so they're answered later (never silently dropped, T1)."""
         if self.tools.successful_changes > changes_before:
             from thirties_core.plan_tools import NOT_DONE, READ_ONLY_TOOLS
-            done = [str(m.get("content") or "").splitlines()[0] for m in self.brain.messages[before:]
-                    if m.get("role") == "tool" and m.get("name") not in READ_ONLY_TOOLS
-                    and str(m.get("content") or "").strip() and not str(m.get("content")).startswith(NOT_DONE)]
+            import json as _json
+            from thirties_core.verbs.specs import READ_ONLY_VERBS
+            read_only = READ_ONLY_TOOLS | READ_ONLY_VERBS
+            done = []
+            for m in self.brain.messages[before:]:
+                if m.get("role") != "tool" or m.get("name") in read_only:
+                    continue
+                raw = str(m.get("content") or "").strip()
+                if not raw or raw.startswith(NOT_DONE):
+                    continue
+                if raw.startswith("{"):
+                    try:
+                        rep = _json.loads(raw)
+                        if rep.get("ok") and not rep.get("dry_run"):
+                            s = str(rep.get("summary") or "").strip()
+                            if s:
+                                done.append(s)
+                        continue
+                    except ValueError:
+                        pass
+                done.append(raw.splitlines()[0])
             done = [re.sub(r"\s*\[?\bid[= ][0-9a-z:_-]+\]?", "", d).strip() for d in done]
             for m in self.brain.messages[before:]:
                 if m.get("role") == "assistant":
@@ -537,10 +780,12 @@ class ConversationManager:
         attempts += 1
         wait = LOST_RETRY_MINUTES[min(attempts - 1, len(LOST_RETRY_MINUTES) - 1)]
         retry_after = (get_current_time(self.day_plan.day_start.tzinfo) + timedelta(minutes=wait)).isoformat()
+        note = LOST_TURN_REPLY.format(why=error.why)
+        from thirties_core import fallback  # no assistant has quota left: wait for its reset time, and say until when
+        retry_after, note = fallback.lost_wait(self, error, retry_after, note)
         for i in batch:
             self.brain.messages.append({"role": "user", "content": i.text, "at": i.at, "via": i.via,
                                         "unanswered": True, "attempts": attempts, "retry_after": retry_after})
-        note = LOST_TURN_REPLY.format(why=error.why)
         if attempts == 1:  # said once; a retry that fails again stays quiet
             self.brain.messages.append({"role": "assistant", "content": note, "display_only": True,
                                         "kind": "status"})

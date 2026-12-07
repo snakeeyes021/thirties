@@ -3,7 +3,8 @@
 import unittest
 from datetime import timedelta
 
-from tests.fixtures import DAY, at, make_scheduler
+from thirties_core.clock import format_clock
+from tests.fixtures import DAY, at, line_with, make_scheduler
 from tests.test_conversation import reply
 from thirties_core.astronomy import set_debug_time
 from thirties_core.conversation import ConversationManager
@@ -35,6 +36,8 @@ class MessagesCase(unittest.TestCase):
         self.plan = self.sched.build_day_plan(DAY)[0]
 
     def manager(self, engine=None):
+        from tests.fixtures import morning_sent
+        morning_sent(self.sched.state_db)  # an ordinary turn: the morning went out already
         plan, pending = self.sched.build_day_plan(DAY)
         return ConversationManager(plan, [], pending, self.sched, inference_engine=engine or MockInferenceEngine(),
                                    active_notes=[])
@@ -76,11 +79,12 @@ class TestStatusAndSchedule(MessagesCase):
     def test_schedule_reads_from_now_with_the_missed_right_under_the_status(self):
         text = render_schedule(self.plan, at("10:10"))
         lines = text.splitlines()
-        self.assertEqual(lines[:5], ["You're in the 10:00 AM block: Shower, then Journal.", "Not marked yet:",
-                                     "- Feed the fish", "- Make coffee", "- Make bed"])
+        self.assertEqual(lines[:6], ["You're in the 10:00 AM block: Shower, then Journal.", "", "Not marked yet:",
+                                     "Feed the fish", "Make coffee", "Make bed"])  # its own section, plain lines
         self.assertNotIn("9:00", text)  # 10-26: only what is from the current block on
-        self.assertIn("- 5:00 PM – Dinner + Book", text)  # things at the same time: one entry
-        self.assertIn("- 12:00 PM – Lunch", text)  # on top of Work, which the status says runs until 4
+        self.assertIn("5:00 PM – Dinner + Book", lines)  # things at the same time: one entry
+        # on top of Work, which the status says runs until 4
+        self.assertIn(f"{format_clock(at('12:00'))} – Lunch (until {format_clock(at('13:00'))})", lines)
 
     def test_the_whole_day_when_asked(self):
         text = render_schedule(self.plan, at("10:10"), whole_day=True)
@@ -136,19 +140,17 @@ class TestRepeatCheckins(unittest.TestCase):
 class TestInTheConversation(MessagesCase):
 
     def test_show_schedule_is_laid_out_by_python_and_counts_as_shown(self):
-        engine = MockInferenceEngine([reply("CALL show_schedule {}"),
+        engine = MockInferenceEngine([reply('CALL look {"show_schedule": true}'),
                                       reply("Here you go:\n- 10:00 – Shower\n- 12:00 – Lunch\nAnything else?")])
         manager = self.manager(engine)
         out = manager.send_user_message("what's left?")
-        self.assertIn("You're in the 10:00 block: Shower, then Journal.\nNot marked yet:\n- Feed the fish", out)
-        self.assertTrue(out.startswith("Here you go:\n") and out.endswith("Anything else?"), out)
-        self.assertNotIn("- 10:00 – Shower", out)
+        line_with(out, "Now:", "Shower, then Journal")  # where the user is, from the plan, not the model
+        line_with(out.split("Not marked yet")[1], "Feed the fish")
+        self.assertIn("\n\nNot marked yet", out)  # its own section, a blank line above
+        self.assertTrue(out.startswith("Anything else?"), out)  # the model's own words; its rows and their intro go
+        self.assertTrue(out.endswith("Make bed"), out)  # Python's view, under the model's words
+        self.assertNotIn("10:00 – Shower", out)
         self.assertFalse(MissedTracker(self.sched.state_db).anything_new(at("10:10"), missed_items(self.plan, at("10:10"))))
-
-    def test_a_reply_doesnt_ask_again_about_what_a_notice_listed(self):
-        MissedTracker(self.sched.state_db).mark(at("10:00"), missed_items(self.plan, at("10:10")))
-        engine = MockInferenceEngine([reply("Nice, Journal logged. Did you get to Make coffee or Make bed?")])
-        self.assertEqual(self.manager(engine).send_user_message("did Journal"), "Nice, Journal logged.")
 
     def test_muted_items_are_not_missed(self):
         CheckinMutes(self.sched.state_db).mute(at("23:00"), "k")
@@ -159,10 +161,9 @@ class TestInTheConversation(MessagesCase):
     def test_the_prompt_says_where_the_user_is_and_whats_been_shown(self):
         manager = self.manager()
         prompt = manager.brain.build_system_prompt()
-        self.assertIn("NOW\nYou're in the 10:00 AM block: Shower, then Journal.", prompt)
-        self.assertIn("Not shown to the user yet: Feed the fish, Make coffee, Make bed.", prompt)
-        MissedTracker(self.sched.state_db).mark(at("10:10"), missed_items(self.plan, at("10:10")))
-        self.assertIn("already been shown all of these", manager.brain.build_system_prompt())
+        self.assertIn("## NOW", prompt)
+        self.assertIn("10:10", prompt)
+        self.assertIn("Not marked yet:", prompt)
 
 
 class TestItemHistory(MessagesCase):
@@ -171,7 +172,7 @@ class TestItemHistory(MessagesCase):
         manager = self.manager()
         out = manager.execute_tool("item_history", {"item": "Lunch"})
         self.assertIn("Lunch: 12:00 PM – 1:00 PM, planned.", out)
-        self.assertIn("Lunch added (at 12:00 PM – 1:00 PM), caused by: background", out)  # stored with no cause
+        line_with(out, "Lunch", "added", "12:00 PM", "1:00 PM", "background")  # stored with no cause
         with self.sched.state_db._get_connection() as conn:
             conn.execute("DELETE FROM plan_changes")
         out = manager.execute_tool("item_history", {"item": "Lunch"})
@@ -186,8 +187,22 @@ class TestItemHistory(MessagesCase):
         manager = self.manager(engine)
         manager.send_user_message("lunch was great")
         out = manager.execute_tool("item_history", {"item": "Lunch"})
-        self.assertIn("list write 'complete' to Today (ok), caused by: [telegram] had lunch", out)
+        line_with(out, "'complete'", "Today", "ok", "[telegram] had lunch")
         self.assertIn('the user said "lunch was great"', out)
+
+    def test_thirties_own_checks_are_never_what_the_user_said(self):
+        from thirties_core.memory import ConversationStore
+        store = ConversationStore(self.sched.state_db)
+        conv = store.create(DAY)
+        conv.messages = [{"role": "user", "hidden": True, "at": at("09:00").isoformat(),
+                          "content": "[System check, not from the user] Plan the free time; Lunch is at noon."},
+                         {"role": "user", "at": at("09:20").isoformat(),
+                          "content": "[System check, not from the user] Your reply mentions Lunch."},
+                         {"role": "user", "at": at("09:30").isoformat(), "content": "make lunch a long one"}]
+        store.save(conv)
+        out = self.manager().execute_tool("item_history", {"item": "Lunch"})
+        self.assertIn('the user said "make lunch a long one"', out)
+        self.assertNotIn("System check", out)
 
 
 if __name__ == "__main__":

@@ -29,10 +29,26 @@ def event(eid: str, start: str, end: str, summary: Optional[str] = None, invite:
     )
 
 
+_TEMP_DIRS: List[str] = []
+
+
+def temp_dir(prefix: str) -> str:
+    """A temporary directory that's removed when the test run ends (the suite used to leave thousands behind)."""
+    path = tempfile.mkdtemp(prefix=prefix)
+    if not _TEMP_DIRS:
+        import atexit
+        import shutil
+        atexit.register(lambda: [shutil.rmtree(p, ignore_errors=True) for p in _TEMP_DIRS])
+    _TEMP_DIRS.append(path)
+    return path
+
+
 def make_scheduler(events: Optional[List[CalendarEvent]] = None, db_path: Optional[Path] = None) -> DeterministicScheduler:
     cfg = ThirtiesConfig()
     cfg.general.timezone = "America/New_York"
-    db = StateDatabase(db_path or Path(tempfile.mkdtemp(prefix="thirties_test_")) / "state.sqlite")
+    cfg.general.work_days = ["mon", "tue", "wed", "thu", "fri"]  # the week the test person told Thirties
+    cfg.assistant.after_change = "nothing"  # tests of replies see the model's text alone (test_whats_next turns it on)
+    db = StateDatabase(db_path or Path(temp_dir("thirties_test_")) / "state.sqlite")
     return DeterministicScheduler(config=cfg, state_db=db, calendar_engine=MockCalendarEngine(list(events or [])))
 
 
@@ -40,6 +56,18 @@ def build_day(events: Optional[List[CalendarEvent]] = None) -> Tuple[Determinist
     sched = make_scheduler(events)
     plan, pending = sched.build_day_plan(DAY)
     return sched, plan, pending
+
+
+def line_with(text: str, *facts: str) -> str:
+    """The line of ``text`` that mentions every one of ``facts`` (an item, a time, a day, a count).
+
+    Tests check what a message or tool result says (which item, which time) with this, not its exact sentence: the
+    wording can change, the facts can't. Exact text is kept only where it is the contract (a note body written to
+    Joplin, a few golden lines the user reads)."""
+    for line in text.splitlines():
+        if all(f in line for f in facts):
+            return line
+    raise AssertionError(f"no line mentions all of {list(facts)}:\n{text}")
 
 
 def occupant(plan: DayPlan, hhmm: str, day_offset: int = 0) -> Optional[str]:
@@ -94,6 +122,13 @@ class FakeJoplinAPI:
         nid = f"new{len(self.notes) + 1}"
         self.notes[nid] = {"id": nid, "title": title, "body": body, "parent_id": parent_id or ""}
         return {"id": nid, "title": title}
+
+
+def morning_sent(db: StateDatabase, day: date = DAY) -> None:
+    """The day's morning has gone out already, so the next reply is an ordinary one (the morning's own reply lists
+    the day and has no what's-next slice under it: morning_reply.py)."""
+    from thirties_core import morning
+    db.set_sync_meta(morning.done_key(day), "1")
 
 
 def mark_up(db: StateDatabase, when: datetime) -> None:

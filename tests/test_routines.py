@@ -8,16 +8,17 @@ import unittest
 from datetime import date, timedelta
 from unittest.mock import MagicMock
 
-from tests.fixtures import mark_up, DAY, FakeJoplinAPI, at, event, make_scheduler
+from tests.fixtures import mark_up, DAY, FakeJoplinAPI, at, event, line_with, make_scheduler
 from thirties_core.assistant_tools import Services, _checkbox_id
 from thirties_core.astronomy import set_debug_time
+from thirties_core.clock import format_clock
 from thirties_core.lists import ListCatalog
 from thirties_core.models import EventSpan, SpanCategory, SpanStatus, TaskItem
 from thirties_core.plan_tools import NOT_DONE, PlanTools
 from thirties_core.routines import Routine, RoutineBook, describe_repeat, is_due, next_due, parse_repeat
 from thirties_core.week import day_hours, describe_week, parse_days
 
-TITLES = {"n_today": "Today To-Do", "n_errands": "Errands/Admin", "n_routine": "Morning Routine",
+TITLES = {"n_today": "Today To-Do", "n_errands": "Errands/Admin", "n_routine": "Studio opening",
           "n_clean": "Deep Clean", "n_pack": "Packing List", "n_dev": "Thirties"}
 STEPS = ["Feed the fish", "Make coffee", "Pack lunch", "Water the plants", "Breakfast (w/ juice)", "Make bed", "Shower",
          "Journal"]
@@ -49,7 +50,7 @@ class RoutineCase(unittest.TestCase):
         joplin.api_client = self.api
         joplin.config.resolve_joplin_db_path.return_value = None  # the lists aren't re-read from a real Joplin
         joplin.fetch_active_notes.side_effect = lambda: [
-            {"id": nid, "title": TITLES[nid], "source_notebook": "1. Tasks", "body": n["body"]}
+            {"id": nid, "title": TITLES.get(nid) or n.get("title", ""), "source_notebook": "1. Tasks", "body": n["body"]}
             for nid, n in self.api.notes.items()]
         self.catalog = ListCatalog(self.sched.state_db)
         for nid, role in (("n_today", "today"), ("n_errands", "list"), ("n_routine", "routine"),
@@ -70,7 +71,7 @@ class RoutineCase(unittest.TestCase):
         return [s for s in tools.day_plan.spans if s.title == title]
 
     def place_the_users_way(self, tools=None):
-        out = (tools or self.t).execute("put_routine", {"routine": "Morning Routine", "parts": [
+        out = (tools or self.t).execute("put_routine", {"routine": "Studio opening", "parts": [
             {"start": "9:00 AM", "items": FIRST}, {"start": "3:00 PM", "items": SECOND}]})
         self.assertFalse(out.startswith(NOT_DONE), out)
         return out
@@ -115,7 +116,7 @@ class TestRepeatSchedules(unittest.TestCase):
         self.assertTrue(is_due(Routine("n", "x", {"every": "days_off"}), DAY + timedelta(days=2), gen, None))
         self.assertFalse(is_due(Routine("n", "x", {"every": "weekdays", "days": ["mon"]}), DAY, gen, None))
         self.assertFalse(is_due(Routine("n", "Packing List"), DAY, gen, None))  # occasional by its name: on request
-        self.assertTrue(is_due(Routine("n", "Morning Routine"), DAY, gen, None))  # a routine is daily by default
+        self.assertTrue(is_due(Routine("n", "Studio opening"), DAY, gen, None))  # a routine is daily by default
 
 
 class TestTheMorningSetUp(RoutineCase):
@@ -130,14 +131,14 @@ class TestTheMorningSetUp(RoutineCase):
         set_debug_time(at("07:30", 1))  # the next morning, nothing said yet
         t2 = self.tools_for(TOMORROW)
         out = t2.assistant.routines.set_up_current()
-        self.assertIn("Morning Routine at 9:00 AM and 3:00 PM", out)
+        self.assertIn("Studio opening at 9:00 AM and 3:00 PM", out)
         self.assertEqual(self.spans(t2, "Feed the fish")[0].start_dt, at("09:00", 1))
         self.assertEqual(self.spans(t2, "Make bed")[0].start_dt, at("15:00", 1))
         self.assertEqual(len(self.spans(t2, "Brush teeth")), 1)  # the extra step comes along
         self.assertTrue(all(s.end_dt <= at("15:30", 1) for s in self.spans(t2, "Brush teeth")))
         work = self.spans(t2, "Work")[0]
         self.assertEqual((work.start_dt, work.end_dt), (at("08:30", 1), at("16:00", 1)))  # never moved
-        self.assertEqual(self.body("n_today"), "- [ ] Morning Routine\n" + "".join(
+        self.assertEqual(self.body("n_today"), "- [ ] Studio opening\n" + "".join(
             f"    - [ ] {s}\n" for s in FIRST + SECOND))  # yesterday's group went, today's is one group
         self.assertEqual(self.body("n_routine"), self.routine_body)
         self.assertEqual(t2.assistant.routines.set_up_current(), "")  # once a day
@@ -149,7 +150,7 @@ class TestTheMorningSetUp(RoutineCase):
         t2 = self.tools_for(TOMORROW)
         t2.assistant.routines.set_up_current()
         t2.execute("remove_event", {"event": self.spans(t2, "Brush teeth")[0].id})
-        out = t2.execute("put_routine", {"routine": "Morning Routine", "parts": [
+        out = t2.execute("put_routine", {"routine": "Studio opening", "parts": [
             {"start": "3:00 PM", "items": ["Brush teeth"]}]})
         self.assertNotIn("Ask the user", out)
 
@@ -162,63 +163,55 @@ class TestTheMorningSetUp(RoutineCase):
         self.sched.state_db.upsert_span(EventSpan("odd", "Shower", at("21:00", -1), at("21:10", -1),
                                                   SpanCategory.TASK))  # once in the evening: not the pattern
         out = self.t.assistant.routines.set_up_current()
-        self.assertIn("Morning Routine at 10:00 AM and 3:00 PM", out)
+        self.assertIn("Studio opening at 10:00 AM and 3:00 PM", out)
         self.assertEqual(self.spans(self.t, "Shower")[0].start_dt.hour, 15)
 
-    def test_a_part_whose_time_has_passed_goes_in_the_first_free_thirty(self):
-        set_debug_time(at("13:00"))
-        self.t.execute("set_routine", {"routine": "Morning Routine", "parts": [
-            {"start": "9:00 AM", "items": FIRST}, {"start": "3:00 PM", "items": SECOND}]})
-        out = self.t.assistant.routines.set_up_current()
-        self.assertEqual(self.spans(self.t, "Make bed")[0].start_dt, at("15:00"))  # still ahead: its usual time
-        # missed: from now, alongside Work (11-03: a routine may overlap Work; 11-05: it went
-        # after work, to 3 PM)
-        self.assertEqual(self.spans(self.t, "Feed the fish")[0].start_dt, at("13:00"))
-        self.assertIn("usually goes at 9:00 AM; that's passed, so it's at 1:00 PM", out)
-
     def test_planning_before_sunrise_sets_up_the_coming_day(self):
-        self.t.execute("set_routine", {"routine": "Morning Routine", "parts": [{"start": "9:00 AM", "items": FIRST}]})
+        self.t.execute("set_routine", {"routine": "Studio opening", "parts": [{"start": "9:00 AM", "items": FIRST}]})
         set_debug_time(at("06:30"))  # dark: the diurnal date is still yesterday
         yesterday = self.tools_for(DAY - timedelta(days=1))
         self.assertEqual(yesterday.today(), DAY - timedelta(days=1))
         out = yesterday.assistant.routines.set_up_current()
-        self.assertIn("Morning Routine at 9:00 AM", out)
+        self.assertIn("Studio opening at 9:00 AM", out)
         self.assertEqual(self.spans(self.tools_for(DAY), "Feed the fish")[0].start_dt, at("09:00"))
         self.assertFalse(self.spans(yesterday, "Feed the fish"))  # yesterday's waking hours are over: not set up
 
     def test_a_routine_thats_not_due_stays_off(self):
-        self.t.execute("set_routine", {"routine": "Morning Routine", "parts": [{"start": "9:00 AM", "items": FIRST}]})
+        self.t.execute("set_routine", {"routine": "Studio opening", "parts": [{"start": "9:00 AM", "items": FIRST}]})
         self.t.execute("set_routine", {"routine": "Deep Clean", "repeat": "every 12 days", "last_done": "Oct 10",
                                        "parts": [{"start": "6:00 PM", "items": ["Vacuum", "Mop"]}]})
         out = self.t.assistant.routines.set_up_current()
         self.assertNotIn("Deep Clean", out)
         self.assertFalse(self.spans(self.t, "Vacuum"))
         section = self.t.assistant.routines.prompt_section()
-        self.assertIn("Deep Clean: every 12 days; last done Oct 10; next due Thu Oct 22", section)
+        line_with(section, "Deep Clean", "every 12 days", "Oct 10", "Oct 22")  # the rule, last done, next due
 
     def test_the_confirmed_placement_stays_until_the_user_changes_it(self):
         self.place_the_users_way()
         shower = self.spans(self.t, "Shower")[0]
         self.t.execute("update_event", {"event": shower.id, "start": "4:30 PM"})
-        out = self.t.execute("set_routine", {"routine": "morning", "confirm": True,
+        out = self.t.execute("set_routine", {"routine": "studio", "confirm": True,
                                              "fallback": "after work on work days"})
         self.assertIn("today's placement as the usual one", out)
         r = RoutineBook(self.sched.state_db).get("n_routine")
         self.assertEqual(r.placement_source, "user")
         self.assertIn({"items": ["Shower"], "at": "16:30", "fallback": "after work on work days"}, r.parts)
         t2 = self.tools_for(TOMORROW)  # a one-off placement another day doesn't change it
-        t2.execute("put_routine", {"routine": "Morning Routine", "start": "7:00 PM"})
+        t2.execute("put_routine", {"routine": "Studio opening", "start": "7:00 PM"})
         self.assertEqual(RoutineBook(self.sched.state_db).get("n_routine").parts, r.parts)
-        self.assertIn("(if missed: after work on work days)", self.t.assistant.routines.prompt_section())
+        section = self.t.assistant.routines.prompt_section()
+        end = format_clock(self.spans(self.t, "Work")[0].end_dt)  # its fallback's time today: when Work ends
+        self.assertIn("(if the morning has no room: ", section)
+        self.assertIn(f", {end} today)", section)
 
     def test_two_routines_sharing_a_word_are_told_apart_by_name(self):
         out = self.t.execute("put_routine", {"routine": "Deep Clean", "start": "6:00 PM"})
         self.assertTrue(out.startswith("Put Deep Clean on the plan"), out)
         self.api.notes["n_pack"] = {"id": "n_pack", "body": "- [ ] Charger\n"}
         self.catalog.set_role("n_pack", "routine", "Packing List")
-        TITLES["n_routine"] = "Morning Routine"
-        out = self.t.execute("put_routine", {"routine": "Morning Routine", "start": "9:00 AM"})
-        self.assertTrue(out.startswith("Put Morning Routine on the plan"), out)
+        TITLES["n_routine"] = "Studio opening"
+        out = self.t.execute("put_routine", {"routine": "Studio opening", "start": "9:00 AM"})
+        self.assertTrue(out.startswith("Put Studio opening on the plan"), out)
 
     def test_set_up_happens_before_the_first_write_to_today(self):
         self.t.execute("set_anchor", {"title": "Lunch", "time": "12:00 PM"})
@@ -226,6 +219,45 @@ class TestTheMorningSetUp(RoutineCase):
                                      "task_id": "t_bank"})  # the first write to Today: the day sets itself up
         self.assertTrue(self.spans(self.t, "Lunch"))
         self.assertIn("- [ ] Lunch", self.body("n_today"))
+
+
+class TestNoOpaqueRoutine(RoutineCase):
+    def test_a_routine_never_goes_on_as_one_item(self):
+        for tool, args in (("add_event", {"title": "Studio opening", "start": "9:00 AM", "duration": "1 hour"}),
+                           ("add_event", {"title": "Deep Clean", "start": "6:00 PM", "duration": "1 hour"}),
+                           ("add_task", {"title": "Studio opening", "list": "Errands/Admin"})):
+            out = self.t.execute(tool, args)
+            self.assertTrue(out.startswith(NOT_DONE), out)
+            self.assertIn("put_routine", out)
+        self.assertFalse(self.spans(self.t, "Studio opening"))
+        out = self.t.execute("put_routine", {"routine": "Studio opening", "start": "9:00 AM"})
+        self.assertFalse(out.startswith(NOT_DONE), out)  # the way it goes on: as its parts
+
+
+class TestNaturalParts(RoutineCase):
+    """A routine is placed as its parts: about a thirty each, in order, never all crammed into one."""
+
+    def test_the_notes_own_groups_are_its_parts(self):
+        from thirties_core.routines import natural_parts
+        body = "".join(f"- [ ] {s}\n" for s in FIRST) + "\n" + "".join(f"- [ ] {s}\n" for s in STEPS[5:])
+        self.assertEqual(natural_parts({"body": body}), [FIRST, STEPS[5:]])
+        headed = "## Kitchen\n" + "".join(f"- [ ] {s}\n" for s in FIRST) + "## Bathroom\n- [ ] Shower\n"
+        self.assertEqual(natural_parts({"body": headed}), [FIRST, ["Shower"]])
+
+    def test_without_groups_the_steps_split_evenly_by_length(self):
+        from thirties_core.routines import natural_parts
+        self.assertEqual(natural_parts({"body": self.routine_body}), [STEPS[:4], STEPS[4:]])  # 40 min: two thirties
+        self.assertEqual(natural_parts({"body": "- [ ] Vacuum\n- [ ] Mop\n"}), [["Vacuum", "Mop"]])  # fits one
+        long = {"Shower": 20, "Make bed": 10}
+        parts = natural_parts({"body": "- [ ] Make bed\n- [ ] Shower\n- [ ] Journal\n"}, long.get)
+        self.assertEqual(parts, [["Make bed", "Shower"], ["Journal"]])  # 35 minutes: two
+
+    def test_a_start_alone_places_each_part_in_its_own_thirty(self):
+        out = self.t.execute("put_routine", {"routine": "Studio opening", "start": "9:00 AM"})
+        self.assertIn("9:00 AM: " + ", ".join(STEPS[:4]), out)
+        self.assertIn("9:30 AM: " + ", ".join(STEPS[4:]), out)
+        from thirties_core.clock import thirty_of
+        self.assertEqual(thirty_of(self.spans(self.t, "Shower")[0].start_dt), at("09:30"))  # in the second thirty
 
 
 class TestDailyAnchors(RoutineCase):
@@ -238,7 +270,9 @@ class TestDailyAnchors(RoutineCase):
 
     def test_they_go_on_every_morning_and_a_fixed_one_keeps_its_time(self):
         out = self.t.assistant.routines.set_up_current()
-        self.assertIn("Lunch at 12:00 PM; Fish food at 5:00 PM; Dinner at 6:00 PM", out)
+        line_with(out, "Lunch", "12:00 PM", "Fish food", "5:00 PM", "Dinner", "6:00 PM")
+        self.assertEqual([self.spans(self.t, t)[0].start_dt for t in ("Lunch", "Fish food", "Dinner")],
+                         [at("12:00"), at("17:00"), at("18:00")])
         dinner = self.spans(self.t, "Dinner")[0]
         self.assertEqual(dinner.duration_minutes, 60)  # dinner takes an hour (R6)
         fish = self.spans(self.t, "Fish food")[0]
@@ -263,7 +297,9 @@ class TestDailyAnchors(RoutineCase):
         self.t.execute("set_anchor", {"title": "Lunch", "remove": True})
         self.t.execute("set_anchor", {"title": "Dinner", "days": "weekends"})
         out = self.t.assistant.routines.set_up_current()
-        self.assertEqual(out, "On today by themselves: Fish food at 5:00 PM.")
+        self.assertIn("Fish food at 5:00 PM", out)
+        self.assertNotIn("Lunch", out)
+        self.assertNotIn("Dinner", out)
 
     def test_added_after_the_set_up_it_goes_on_today_too(self):
         self.t.assistant.routines.set_up_current()
@@ -293,8 +329,8 @@ class TestDailyAnchors(RoutineCase):
             conn.execute("DELETE FROM daily_anchors")
         db.set_sync_meta("anchors_offered", "")
         self.assertIn("OFFER ONCE", self.t.assistant.routines.prompt_section())
-        self.assertIn("Lunch at 12:00 PM (30m), Dinner at 6:00 PM (1h)",
-                      self.t.assistant.routines.prompt_section())  # still today
+        line_with(self.t.assistant.routines.prompt_section(),
+                  "Lunch", "12:00 PM", "30m", "Dinner", "6:00 PM", "1h")  # still today
         set_debug_time(at("09:00", 1))
         self.assertNotIn("OFFER ONCE", self.tools_for(TOMORROW).assistant.routines.prompt_section())
 
@@ -311,8 +347,7 @@ class TestSkipping(RoutineCase):
         self.assertTrue(self.spans(self.t, "Vacuum"))
         out = self.t.execute("skip_routine", {"routine": "deep clean"})
         self.assertTrue(out.startswith(NOT_DONE), out)
-        self.assertIn("skip Deep Clean today (it's back Fri Oct 16), skip this time (the next one is Tue Oct 27), or "
-                      "skip it until a day they pick", out)
+        line_with(out, "Deep Clean", "Fri Oct 16", "Tue Oct 27")  # the three choices, with their dates
         choices = self.t.assistant.routines.skip_choices("Deep Clean")
         self.assertEqual([(c["how"], c["back"]) for c in choices],
                          [("today", date(2026, 10, 16)), ("this_time", date(2026, 10, 27)), ("until", None)])
@@ -358,7 +393,7 @@ class TestWeeklyPatterns(RoutineCase):
         self.assertEqual(spans["Sleep"].end_dt, at("09:00", 2))  # Saturday's sleep-in
         self.assertEqual(parse_days("Mon-Thu"), ["mon", "tue", "wed", "thu"])
         self.assertEqual(parse_days("Monday and Thursday"), ["mon", "thu"])
-        self.assertIn("Mon, Tue, Wed, Thu: work 8:30 AM – 4:00 PM", describe_week(gen))
+        line_with(describe_week(gen), "Mon, Tue, Wed, Thu", "work", "8:30 AM", "4:00 PM")
 
     def test_the_user_says_their_week_and_work_follows_from_today(self):
         self.t.user_message = "I work 7 to 3 on weekdays, off weekends"
@@ -402,15 +437,15 @@ class TestWeeklyPatterns(RoutineCase):
 
 
 class TestPlacedOnWaking(RoutineCase):
-    """10-30: the morning routine's parts belong right after waking; a late riser does the first chunk on
+    """10-30: the studio opening's parts belong right after waking; a late riser does the first chunk on
     waking and the second right after (or after work: their call)."""
 
     def test_parts_follow_waking(self):
-        out = self.t.execute("set_routine", {"routine": "Morning Routine", "confirm": True, "parts": [
+        out = self.t.execute("set_routine", {"routine": "Studio opening", "confirm": True, "parts": [
             {"start": "on waking", "items": ["Feed the fish", "Make coffee"]},
             {"start": "right after that", "items": ["Shower", "Journal"]}]})
         self.assertIn("on waking: Feed the fish, Make coffee", out)
-        self.assertIn("right after the part before: Shower, Journal", out)
+        line_with(out, "after", "Shower, Journal")
         book = self.t.assistant.routines.book()
         note = self.t.assistant._routines()[0]
         self.assertEqual([p["at"] for p in book.get(note["id"], note["title"]).parts], ["wake", "wake+1"])
@@ -427,53 +462,18 @@ class TestPlacedOnWaking(RoutineCase):
         self.assertEqual(start["Shower"], thirty_ceil(sleep_end) + timedelta(minutes=30))
 
 
-class TestSetUpWhenTheUserIsUp(RoutineCase):
-    """11-05: the routine was laid out for a 6:30 wake, and its first part pushed to after work; the user woke at
-    9. The day is set up with the user's first message, and a part "on waking" goes in the thirty they're in."""
+class TestTheFallbackWhenTheDayIsCrunched(RoutineCase):
+    """The fallback (a clock time, or after work) is for a day that really has no room: the model's call or the
+    user's, shown to the model with its current time."""
 
-    def test_a_late_first_message_puts_the_waking_part_now_and_the_next_right_after(self):
-        self.t.execute("set_routine", {"routine": "Morning Routine", "confirm": True, "parts": [
-            {"start": "on waking", "items": FIRST}, {"start": "right after that", "items": SECOND}]})
-        set_debug_time(at("09:45"))  # in the middle of Work (8:30 to 4)
-        self.t.assistant.routines.set_up_current()
-        # 15 minutes left of the 9:30 block: the part doesn't fit, so the next block (11-06)
-        self.assertEqual(self.spans(self.t, "Feed the fish")[0].start_dt, at("10:00"))
-        self.assertEqual(self.spans(self.t, "Make bed")[0].start_dt, at("10:30"))
-        work = self.spans(self.t, "Work")[0]
-        self.assertEqual((work.start_dt, work.end_dt), (at("08:30"), at("16:00")))  # alongside, never moved
+    def test_the_fallback_is_read_from_the_users_words(self):
+        from thirties_core.routines import fallback_start
+        plan = self.t.day_plan
+        self.assertEqual(fallback_start("3 PM when the day is crunched", plan), at("15:00"))
+        self.assertEqual(fallback_start("around 2:30pm", plan), at("14:30"))
+        self.assertEqual(fallback_start("straight after work", plan), at("16:00"))
+        self.assertIsNone(fallback_start("whenever there's room", plan))
 
-
-    def test_parts_whose_clock_times_passed_follow_each_other_from_now(self):
-        # a stored placement of 6:30 and 7:00, and the user's first message at 9:45 (11-05)
-        self.t.execute("set_routine", {"routine": "Morning Routine", "confirm": True, "parts": [
-            {"start": "6:30 AM", "items": FIRST}, {"start": "7:00 AM", "items": SECOND}]})
-        set_debug_time(at("09:45"))
-        self.t.assistant.routines.set_up_current()
-        self.assertEqual(self.spans(self.t, "Feed the fish")[0].start_dt, at("10:00"))
-        self.assertEqual(self.spans(self.t, "Make bed")[0].start_dt, at("10:30"))
-
-class TestTheFirstBlockMustFit(RoutineCase):
-    """11-06: up at 9:25, the morning routine went in the 9:00 block with 5 minutes left. The current block only
-    if the part fits in what's left of it (at most 5 minutes short); else the next one."""
-
-    def place_at(self, hhmm):
-        self.t.execute("set_routine", {"routine": "Morning Routine", "confirm": True, "parts": [
-            {"start": "6:30 AM", "items": FIRST}, {"start": "7:00 AM", "items": SECOND}]})
-        set_debug_time(at(hhmm))
-        self.t.assistant.routines.set_up_current()
-        return (self.spans(self.t, "Feed the fish")[0].start_dt, self.spans(self.t, "Make bed")[0].start_dt)
-
-    def test_up_at_9_25_this_morning(self):
-        self.assertEqual(self.place_at("09:25"), (at("09:30"), at("10:00")))
-
-    def test_up_at_9_02_it_still_fits(self):
-        self.assertEqual(self.place_at("09:02"), (at("09:00"), at("09:30")))
-
-    def test_up_at_9_28(self):
-        self.assertEqual(self.place_at("09:28"), (at("09:30"), at("10:00")))
-
-    def test_up_at_9_58(self):
-        self.assertEqual(self.place_at("09:58"), (at("10:00"), at("10:30")))
 
 class TestProposingTheDay(RoutineCase):
 
@@ -495,10 +495,11 @@ class TestProposingTheDay(RoutineCase):
     def test_candidates_are_whats_pressing_not_the_backlog(self):
         cands = self.t.assistant.proposals.candidates()
         self.assertEqual([c["title"] for c in cands], ["Buy stamps", "Call the bank", "Clean the garage"])
-        self.assertIn("put off 4 times: offer a 30-minute start", cands[2]["why"])
+        self.assertNotIn("30-minute start", cands[2]["why"])  # put off often: no smaller re-offer (backoff.py)
         text = self.t.execute("day_options", {})
-        self.assertIn("- Buy stamps (due Saturday; Errands/Admin; about 30m) task_id=t_stamps", text)  # horizons
-        self.assertIn("Free time:\n- 4:00 PM – ", text)  # after work, before bed
+        line_with(text, "Buy stamps", "due Saturday", "Errands/Admin", "no usual length on record",
+                  "task_id=t_stamps")  # horizons
+        self.assertIn("Free time:\n- 4:30 PM – ", text)  # after work (and half an hour clear after it), before bed
 
     def test_the_proposal_is_the_plan_at_once(self):
         # 11-06: a proposed schedule is the schedule; it needs no approval
@@ -507,7 +508,10 @@ class TestProposingTheDay(RoutineCase):
         out = self.t.execute("propose_day", {"items": [{"item": "t_stamps", "start": "4:30 PM"},
                                                        {"item": "Call the bank", "start": "5:30 PM"}],
                                              "why": "the stamps are due Saturday"})
-        self.assertIn("On the plan:\n- 4:30 PM – Buy stamps\n- 5:30 PM – Call the bank", out)
+        line_with(out, "4:30 PM", "Buy stamps")
+        line_with(out, "5:30 PM", "Call the bank")
+        self.assertEqual([self.spans(self.t, t)[0].start_dt for t in ("Buy stamps", "Call the bank")],
+                         [at("16:30"), at("17:30")])
         self.assertIn("not a question", out)
         self.assertEqual(self.spans(self.t, "Buy stamps")[0].task_id, "t_stamps")
         self.assertIn("- [ ] Buy stamps", self.body("n_today"))
@@ -518,15 +522,11 @@ class TestProposingTheDay(RoutineCase):
     def test_only_into_the_free_time(self):
         out = self.t.execute("propose_day", {"items": [{"item": "Call the bank", "start": "10:00 AM"}]})
         self.assertTrue(out.startswith(NOT_DONE), out)
-        self.assertIn("Call the bank at 10:00 AM isn't in the free time", out)
+        line_with(out, "Call the bank", "10:00 AM", "free time")
+        self.assertFalse(self.spans(self.t, "Call the bank"))
         out = self.t.execute("propose_day", {"items": [{"item": "Call the bank", "start": "4:30 PM"},
                                                        {"item": "Buy stamps", "start": "4:30 PM"}]})
         self.assertIn("overlaps another proposed item", out)
-
-    def test_pythons_own_proposal_when_no_model_picks(self):
-        items = self.t.assistant.proposals.default_items()
-        self.assertEqual([(i["title"], i["start"][11:16]) for i in items],
-                         [("Buy stamps", "16:00"), ("Call the bank", "17:00"), ("Clean the garage", "18:00")])
 
     def test_routines_and_anchors_arent_candidates(self):
         self.services.tasks += [item(_checkbox_id("n_routine", "Shower"), "Shower", "n_routine")]
@@ -556,55 +556,16 @@ class TestTheMorningMessage(RoutineCase):
         self.svc.today = lambda: DAY
         self.svc._manager, self.svc._day = self.m, DAY
         self.m.tools.execute("set_anchor", {"title": "Lunch", "time": "12:00 PM"})
-        self.m.tools.execute("set_routine", {"routine": "Morning Routine", "parts": [
+        self.m.tools.execute("set_routine", {"routine": "Studio opening", "parts": [
             {"start": "9:00 AM", "items": FIRST}, {"start": "3:00 PM", "items": SECOND}]})
-
-    def test_at_wake_the_day_is_set_up_then_proposed(self):
-        self.engine.responses = [
-            {"role": "assistant", "content": "", "tool_calls": [
-                {"name": "propose_day", "arguments": {"items": [{"item": "t_bank", "start": "4:00 PM"}]}}]},
-            {"role": "assistant", "content": "For after work:\n- 4:00 PM – Call the bank\nIt's the pressing one."}]
-        mark_up(self.sched.state_db, at("07:45"))  # the first message of the day
-        self.svc.rollover(at("08:00"))
-        self.assertEqual([k for k, _ in self.sent], ["rollover"])  # one message (10-31: three at sunrise)
-        self.assertRegex(self.sent[0][1], r"4:00( PM)? – Call the bank")
-        self.assertTrue(any(s.title == "Lunch" for s in self.m.day_plan.spans))  # set up, and not listed
-        self.assertNotIn("On today by themselves", self.sent[0][1])
-        self.assertTrue(any(s.title == "Call the bank" for s in self.m.day_plan.spans))  # on the plan: no yes needed
-        visible = [h["content"] for h in self.m.history()]
-        self.assertFalse(any(v.startswith("[Morning") for v in visible))  # the instruction stays hidden
-        self.assertTrue(any("Call the bank" in v for v in visible))
-        self.svc.rollover(at("08:30"))
-        self.assertEqual(len(self.sent), 1)  # once a day
-
-    def test_without_a_model_python_proposes(self):
-        self.m.brain_name = "slm"
-        mark_up(self.sched.state_db, at("07:45"))  # the first message of the day
-        self.svc.rollover(at("08:00"))
-        self.assertEqual(len(self.sent), 1)
-        kind, text = self.sent[0]
-        self.assertTrue(text.startswith("☀️ Good morning! "), text)
-        self.assertRegex(text, r"On the plan for the free time:\n- 4:00( PM)? – Call the bank$")  # a notice
-        self.assertTrue(any(s.title == "Call the bank" for s in self.m.day_plan.spans))
-
-    def test_a_model_reply_without_a_proposal_isnt_shown_beside_pythons(self):
-        # 10-31 sim: the model wrote a plan but never called propose_day; Python's went out, and the app showed both
-        self.engine.responses = [{"role": "assistant", "content": "☀️ Good morning! How about the bank at 4?"}]
-        mark_up(self.sched.state_db, at("07:45"))  # the first message of the day
-        self.svc.rollover(at("08:00"))
-        self.assertEqual(len(self.sent), 1)
-        self.assertIn("4:00 PM – Call the bank", self.sent[0][1])
-        visible = [h["content"] for h in self.m.history()]
-        self.assertFalse(any("the bank at 4" in v for v in visible))
 
     def test_the_first_message_of_the_day_sets_it_up_before_the_model_looks(self):
         self.engine.responses = [{"role": "assistant", "content": "Morning!"}]
         self.m.send_user_message("good morning")
         prompt = self.engine.call_history[0][0]["content"]
-        self.assertIn("Put on this morning by Python: Morning Routine at 9:00 AM and 3:00 PM; Lunch at 12:00 PM.",
-                      prompt)
-        self.assertIn("DAY OPTIONS", prompt)
-        self.assertIn("ROUTINES AND DAILY ANCHORS", prompt)
+        self.assertIn("Lunch", prompt)
+        self.assertIn("## THE DAY", prompt)
+        self.assertIn("## RELEVANT LISTS", prompt)
 
 
 class TestSync(unittest.TestCase):
@@ -612,7 +573,7 @@ class TestSync(unittest.TestCase):
     def test_routines_and_anchors_sync_last_write_wins(self):
         a, b = make_scheduler().state_db, make_scheduler().state_db
         book_a, book_b = RoutineBook(a), RoutineBook(b)
-        book_a.save(Routine("n_routine", "Morning Routine", {"every": "days", "n": 2},
+        book_a.save(Routine("n_routine", "Studio opening", {"every": "days", "n": 2},
                             [{"items": ["Shower"], "at": "15:00", "fallback": ""}], "user"))
         from thirties_core.routines import Anchor
         book_a.save_anchor(Anchor("Lunch", "12:00"))

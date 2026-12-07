@@ -299,16 +299,65 @@ def timeline_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
 
 # --- the assistant ---
 
+NOT_READY = "Gemma runs privately on this computer. Gemini and Claude run in the cloud and are for developer debugging."
+
+
+ASSISTANT_TITLE = "Assistant"
+
+
+def _full_label_factory(combo: Adw.ComboRow) -> Gtk.SignalListItemFactory:
+    """A pulldown's open list with each choice's whole label (the default cuts long ones short) and a check on the
+    chosen one."""
+    factory = Gtk.SignalListItemFactory()
+    shown = []
+
+    def mark():
+        for item, check in shown:
+            check.set_opacity(1 if item.get_position() == combo.get_selected() else 0)
+
+    def setup(_factory, item):
+        box = Gtk.Box(spacing=12)
+        box.append(Gtk.Label(xalign=0, hexpand=True))
+        box.append(Gtk.Image(icon_name="object-select-symbolic"))
+        item.set_child(box)
+
+    def bind(_factory, item):
+        label, check = item.get_child().get_first_child(), item.get_child().get_last_child()
+        label.set_label(item.get_item().get_string())
+        shown.append((item, check))
+        mark()
+
+    def unbind(_factory, item):
+        shown[:] = [(i, c) for i, c in shown if i is not item]
+
+    factory.connect("setup", setup)
+    factory.connect("bind", bind)
+    factory.connect("unbind", unbind)
+    combo.connect("notify::selected", lambda *_: mark())
+    return factory
+
+
 def brain_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
+    """Which assistant answers: one pulldown of three (assistant_choice.py), the same as the main menu's Assistant
+    section, with Gemma's download and the smaller model shown while Gemma is chosen."""
+    from thirties_core import assistant_choice
     from thirties_core.brains import brain_unavailable_reason
     from thirties_core.brains.slm.runtime import find_model
-    group = Adw.PreferencesGroup(title="Assistant",
-                                 description="Gemma runs privately on this computer. Nothing you say leaves it.")
-    chosen = ctx.get("assistant.brain") or "slm"  # Gemma unless the user chose otherwise
-    gemma = Adw.ActionRow(title="Gemma (on this computer)")
-    gemma_check = Gtk.CheckButton(active=chosen == "slm", valign=Gtk.Align.CENTER)
-    gemma.add_prefix(gemma_check)
-    gemma.set_activatable_widget(gemma_check)
+    group = Adw.PreferencesGroup(description=NOT_READY)
+    db = getattr(getattr(ctx.core, "scheduler", None), "state_db", None)
+    keys = [key for key, _label in assistant_choice.CHOICES]
+    combo = Adw.ComboRow(title=ASSISTANT_TITLE)
+    combo.set_use_subtitle(True)  # the choice in full, under the title (set before the model, so the first shows)
+    combo.set_list_factory(_full_label_factory(combo))  # and in full in the open list
+    combo.set_model(Gtk.StringList.new([label for _key, label in assistant_choice.CHOICES]))
+    combo.set_selected(keys.index(assistant_choice.current(ctx.config(), db)))
+    combo.set_sensitive(not assistant_choice.held())  # held on by the environment for this run
+    group.add(combo)
+    note = Gtk.Label(wrap=True, xalign=0, margin_top=12, visible=False)  # a plain line under the rows
+    note.add_css_class("dim-label")
+    group.add(note)
+
+    gemma = Adw.ActionRow(title="Gemma")
     progress = Gtk.ProgressBar(valign=Gtk.Align.CENTER, visible=False, show_text=True)
     progress.set_size_request(160, -1)
     download = Gtk.Button(label="Download", valign=Gtk.Align.CENTER)
@@ -317,26 +366,29 @@ def brain_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     gemma.add_suffix(download)
     group.add(gemma)
 
-    gemini = Adw.ActionRow(title="Gemini (cloud, for developers)")
-    gemini_check = Gtk.CheckButton(group=gemma_check, active=chosen == "frontier", valign=Gtk.Align.CENTER)
-    gemini.add_prefix(gemini_check)
-    gemini.set_activatable_widget(gemini_check)
-    group.add(gemini)
+    def chosen():
+        return keys[combo.get_selected()] if combo.get_selected() < len(keys) else assistant_choice.FRONTIER
 
     def refresh():
+        choice = chosen()
         have = find_model(ctx.config().assistant.slm_model_path) is not None
         gemma.set_subtitle("Ready" if have else "Needs a one-time download (about 3 GB)")
+        gemma.set_visible(choice == assistant_choice.SLM or progress.get_visible())
         download.set_visible(not have and not progress.get_visible())
-        why = brain_unavailable_reason("frontier", ctx.config())
-        gemini.set_subtitle(why[0].upper() + why[1:] if why else "Ready (see Developer options below)")
-        gemini.set_sensitive(why is None or gemini_check.get_active())
+        why = brain_unavailable_reason("frontier", ctx.config()) if choice != assistant_choice.SLM else None
+        said = [why[0].upper() + why[1:]] if why else []
+        if choice == assistant_choice.AGENT:
+            said.append(assistant_choice.HELD if assistant_choice.held() else agent_mode_hint())
+        note.set_label(" ".join(said))
+        note.set_visible(bool(said))
 
-    def pick(check, name):
-        if check.get_active():
-            ctx.set("assistant.brain", name)
+    def pick(*_):
+        if assistant_choice.held():
+            return
+        assistant_choice.choose(chosen(), ctx.set)
+        refresh_all()
 
-    gemma_check.connect("toggled", pick, "slm")
-    gemini_check.connect("toggled", pick, "frontier")
+    combo.connect("notify::selected", pick)
     cancel = threading.Event()
 
     def on_download(_btn):
@@ -354,21 +406,59 @@ def brain_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
                 ctx.toast(f"The download stopped: {error}. Press Download to resume.")
             else:
                 ctx.toast("Gemma is ready")
-                if gemma_check.get_active():
+                if chosen() == assistant_choice.SLM:
                     ctx.set("assistant.brain", "slm")
             refresh()
         ctx.run_async(lambda: download_model(progress=report, cancel=cancel), finished)
 
     download.connect("clicked", on_download)
     group.connect("destroy", lambda *_: cancel.set())
-    group.refresh = refresh
-    refresh()
+
+    # The smaller model (fit.py): offered on a device under 8 GB, or once the bigger one has failed to fit
+    from thirties_core.brains.slm import fit
+    small = Adw.ActionRow(title=SMALL_MODEL_TITLE, subtitle=SMALL_MODEL_HINT)
+    small_btn = Gtk.Button(valign=Gtk.Align.CENTER)
+    small.add_suffix(small_btn)
+    group.add(small)
+
+    def refresh_small():
+        using = (ctx.get("assistant.slm_model") or "") == fit.SMALL_MODEL
+        offered = fit.FitRecord(ctx.core.scheduler.state_db).should_offer() if hasattr(ctx.core, "scheduler") else False
+        small.set_visible(chosen() == assistant_choice.SLM and (using or fit.small_device() or offered))
+        small_btn.set_label(SMALL_MODEL_BACK if using else SMALL_MODEL_USE)
+
+    def on_small(_btn):
+        from thirties_core.brains.slm import model_download as md
+        to_small = (ctx.get("assistant.slm_model") or "") != fit.SMALL_MODEL
+        gpu = (md.models_dir() / md.GEMMA_E4B.filename).exists() or (md.models_dir() / md.GEMMA_E2B.filename).exists()
+        small_btn.set_sensitive(False)
+
+        def finished(said, error):
+            small_btn.set_sensitive(True)
+            ctx.toast(str(error) if error else said)
+            refresh_small()
+        ctx.run_async(lambda: fit.swap(to_small, ctx.set, gpu=gpu, cancel=cancel), finished)
+
+    small_btn.connect("clicked", on_small)
+
+    def refresh_all():
+        refresh()
+        refresh_small()
+    group.refresh = refresh_all
+    group.combo, group.note, group.gemma_row, group.small_row = combo, note, gemma, small  # for tests
+    refresh_all()
     return group
+
+
+SMALL_MODEL_TITLE = "Smaller model (Gemma 4 E2B)"
+SMALL_MODEL_HINT = "2.6 GB and faster, but noticeably less accurate. For devices with less memory."
+SMALL_MODEL_USE = "Use it"
+SMALL_MODEL_BACK = "Switch back"
 
 
 def gemini_group(ctx: SettingsContext, on_change=None) -> Adw.PreferencesGroup:
     from thirties_core.inference import gemini_sources_status
-    group = Adw.PreferencesGroup(title="Developer options",
+    group = Adw.PreferencesGroup(title="Gemini",
                                  description="Gemini runs in Google's cloud. It needs the Antigravity CLI (installed as "
                                              "`agy` and signed in) and/or a Gemini API key.")
     cfg = ctx.config()
@@ -406,6 +496,55 @@ def gemini_group(ctx: SettingsContext, on_change=None) -> Adw.PreferencesGroup:
         group.add(row)
     first.set_sensitive(agy.get_active() and api.get_active())
     return group
+
+
+CLAUDE_FOLDER_REFUSED = "That folder can't be used: give a full path that isn't your own ~/.claude folder."
+
+
+def claude_group(ctx: SettingsContext, on_change=None) -> Adw.PreferencesGroup:
+    """Claude's developer options: the privacy switch (off by default) and the folder its account lives in."""
+    from thirties_core.agent_demo.claude import chosen_profile
+    group = Adw.PreferencesGroup(title="Claude",
+                                 description="Claude runs in the cloud. It needs the Claude command-line program "
+                                             "installed on this computer, and a folder of its own for its sign-in.")
+    shield = Adw.SwitchRow(
+        title="Hide private details from Claude",
+        subtitle="Off by default: Claude sees your private lists as they are. When on, it hides private "
+                 "details in chat and tool traffic only; Claude can still read your data directly.",
+        active=bool(ctx.get("assistant.agent_demo_shield", False)))
+    shield.connect("notify::active", lambda row, _p: ctx.set("assistant.agent_demo_shield", row.get_active()))
+    group.add(shield)
+
+    saved = str(getattr(ctx.config().assistant, "agent_cli_profile", "") or "")
+    folder_subtitle = "Folder holding your Claude login (never ~/.claude)"
+    folder = Adw.ActionRow(title="Claude account folder", subtitle=folder_subtitle)
+    entry = Gtk.Entry(text=saved, valign=Gtk.Align.CENTER, width_chars=28, placeholder_text="Full folder path")
+    folder.add_suffix(entry)
+    folder.set_activatable_widget(entry)
+
+    def save_folder(value):
+        if value and not chosen_profile(value):  # ~/.claude (however written) or a path that isn't absolute: refused
+            folder.set_subtitle(CLAUDE_FOLDER_REFUSED)
+            entry.add_css_class("error")
+            return
+        folder.set_subtitle(folder_subtitle)
+        entry.remove_css_class("error")
+        if value != str(getattr(ctx.config().assistant, "agent_cli_profile", "") or ""):
+            ctx.set("assistant.agent_cli_profile", value)
+            if on_change:
+                on_change()
+
+    save_as_you_type(entry, save_folder)
+    group.add(folder)
+    group.shield_row, group.folder_row, group.folder_entry, group.save_folder = shield, folder, entry, save_folder  # tests
+    return group
+
+
+def agent_mode_hint() -> str:
+    """What the Claude choice does, under the Assistant pulldown while it's chosen."""
+    from thirties_core.agent_demo import UNDO_COMMAND
+    return (f"Each message goes to Claude, which changes your lists and plan itself. Send {UNDO_COMMAND} to take "
+            "back its last change.")
 
 
 # --- tasks ---
@@ -734,7 +873,79 @@ def notebooks_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     save_as_you_type(someday, lambda text: ctx.set("joplin.someday_sections",
                                                    [x.strip() for x in text.split(",") if x.strip()]))
     group.add(someday)
+    list_structure_rows(ctx, group, cfg)
     return group
+
+
+# The list structure: notes to read beyond the notebooks, what a note that's one thing to do is, where done
+# items are filed, and the way to each note's use and time scale. The data is list_settings.py.
+ONE_OFF_LABELS = {"item": "One thing to do", "someday": "Someday: kept, never pushed", "ignore": "Skip it"}
+DONE_MONTHLY = "Monthly Done notes"
+DONE_ROLES_OK = ("ignore", "reference", "")  # a list can't hold done items: only a note of its own
+
+
+def done_note_row(ctx: SettingsContext, list_settings) -> Adw.ComboRow:
+    """Where done items are filed: Thirties' own monthly Done notes, or a note the user picks (one that isn't a
+    list: a list's items are things to do)."""
+    from thirties_core.lists import ListCatalog
+    try:
+        notes = ctx.core.joplin_engine.fetch_active_notes() or []
+    except Exception:
+        notes = []
+    roles = ListCatalog(ctx.core.scheduler.state_db).roles() if getattr(ctx.core, "scheduler", None) else {}
+    choices = [None] + sorted(({"id": n["id"], "title": n["title"]} for n in notes
+                               if (roles.get(n["id"]) or {}).get("role", "") in DONE_ROLES_OK),
+                              key=lambda n: n["title"].lower())
+    current = ctx.get(list_settings.DONE_NOTE_KEY)
+    if isinstance(current, dict) and current.get("id") and not any(c and c["id"] == current["id"] for c in choices):
+        choices.append({"id": current["id"], "title": current.get("title") or "(a note)"})  # chosen, gone from view
+    row = Adw.ComboRow(title="Where done items are filed",
+                       model=Gtk.StringList.new([DONE_MONTHLY] + [c["title"] for c in choices[1:]]))
+    index = next((i for i, c in enumerate(choices) if c and isinstance(current, dict) and c["id"] == current.get("id")),
+                 0)
+    row.set_selected(index)
+    row.connect("notify::selected", lambda r, _p: ctx.set(list_settings.DONE_NOTE_KEY, choices[r.get_selected()]))
+    row.choices = choices  # for tests
+    return row
+
+
+def list_structure_rows(ctx: SettingsContext, group: Adw.PreferencesGroup, cfg) -> None:
+    also = Adw.EntryRow(title="Also read these notes (titles, comma-separated)")
+    also.set_text(", ".join(cfg.joplin.whitelist_notes))
+    save_as_you_type(also, lambda text: ctx.set("joplin.whitelist_notes",
+                                                [x.strip() for x in text.split(",") if x.strip()]))
+    group.add(also)
+    group.one_off_row = group.done_row = None
+    try:
+        from thirties_core import list_settings
+    except ImportError:  # not in this build
+        list_settings = None
+    if list_settings is not None:
+        modes = list(list_settings.ONE_OFF_CHOICES)
+        one_off = Adw.ComboRow(title="A note that's a single thing, not a list", subtitle="How Thirties treats it",
+                               model=Gtk.StringList.new([ONE_OFF_LABELS.get(m, m) for m in modes]))
+        current = ctx.get(list_settings.ONE_OFF_KEY, "item") or "item"
+        one_off.set_selected(modes.index(current) if current in modes else 0)
+        one_off.connect("notify::selected", lambda r, _p: ctx.set(list_settings.ONE_OFF_KEY, modes[r.get_selected()]))
+        group.add(one_off)
+        group.one_off_row = one_off
+        group.done_row = done_note_row(ctx, list_settings)
+        group.add(group.done_row)
+    each = Adw.ActionRow(title="Each note's use and time scale", subtitle="What it's for, and when its items belong",
+                         activatable=True)
+    each.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+
+    def open_lists(_row):
+        window = ctx.parent
+        if window is None:
+            return
+        dialog = each.get_ancestor(Adw.Dialog)
+        if dialog is not None:
+            dialog.close()
+        window.activate_action("win.lists", None)
+    each.connect("activated", open_lists)
+    group.add(each)
+    group.also_row, group.each_row = also, each  # for tests
 
 
 def wishlists_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
@@ -742,15 +953,52 @@ def wishlists_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
                                  description="Optional. Thirties can suggest from your public want-to-read and "
                                              "watchlists. Your profile must be public; no passwords needed.")
     media = ctx.config().media
-    for key, title, value in (("media.goodreads_user_id", "Goodreads user ID (the number in your profile link)",
-                               media.goodreads_user_id),
-                              ("media.letterboxd_username", "Letterboxd username", media.letterboxd_username),
+    group.add(export_folder_row(ctx))
+    for key, title, value in (("media.letterboxd_username", "Letterboxd username", media.letterboxd_username),
                               ("media.serializd_username", "Serializd username", media.serializd_username)):
         row = Adw.EntryRow(title=title)
         row.set_text(value or "")
         save_as_you_type(row, lambda text, key=key: ctx.set(key, text) if text != (ctx.get(key, "") or "") else None)
         group.add(row)
     return group
+
+
+GOODREADS_HOW = ("On Goodreads: My Books → Import/Export → Export Library, then save the file in this folder. "
+                 "Thirties reads the newest one.")
+
+
+def export_folder_row(ctx: SettingsContext) -> Adw.ActionRow:
+    """The folder with Goodreads library exports (this computer's own), and how old the reading list is."""
+    from thirties_core.media_sources import reading_list_status
+    folder = ctx.config().media.goodreads_export_dir
+    row = Adw.ActionRow(title="Goodreads export folder")
+    if hasattr(row, "set_subtitle_lines"):
+        row.set_subtitle_lines(0)  # the folder, then how old the list is: both in full
+    choose = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+    row.add_suffix(choose)
+
+    def show() -> None:
+        status = reading_list_status(ctx.config())
+        row.set_subtitle("\n".join(x for x in ((ctx.config().media.goodreads_export_dir or "None chosen"),
+                                                 status or GOODREADS_HOW) if x))
+        row.status = status  # read by the tests
+
+    def on_choose(_btn):
+        dialog = Gtk.FileDialog(title="Choose the folder with your Goodreads export")
+
+        def chosen(d, result):
+            try:
+                f = d.select_folder_finish(result)
+            except GLib.Error:
+                return
+            if f is not None and f.get_path():
+                ctx.set("media.goodreads_export_dir", f.get_path())
+                show()
+        dialog.select_folder(row.get_root() if row.get_root() else None, None, chosen)
+    choose.connect("clicked", on_choose)
+    row.choose, row.update_status = choose, show  # what the tests call after setting a folder
+    show()
+    return row
 
 
 # --- sync ---
@@ -875,6 +1123,34 @@ def phone_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     return group
 
 
+# --- reminders Thirties can send on its own: rush tickets (tickets.py), keeping in touch (people.py) ---
+
+RUSH_TITLE = "Rush tickets"
+RUSH_TEXT = ("A message on days your theatre has a show that isn't sold out. Tell Thirties which theatre in the "
+             "chat. Checked once a day, by this computer only")
+NUDGES_TITLE = "Nudges to keep in touch"
+NUDGES_TEXT = "A message when it's been a while since you were in touch with someone"
+
+
+def reminders_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
+    """Two switches: the daily rush-ticket check (off unless turned on; this computer only) and the keep-in-touch
+    nudges (on unless turned off). Each shows only where its part of Thirties is built in."""
+    group = Adw.PreferencesGroup(title="Reminders")
+    group.rows = {}
+    for module, title, text, default in (("tickets", RUSH_TITLE, RUSH_TEXT, False),
+                                         ("people", NUDGES_TITLE, NUDGES_TEXT, True)):
+        try:
+            key = __import__(f"thirties_core.{module}", fromlist=["SETTING"]).SETTING
+        except (ImportError, AttributeError):
+            continue
+        row = Adw.SwitchRow(title=title, subtitle=text, active=bool(ctx.get(key, default)))
+        row.connect("notify::active", lambda r, _p, k=key: ctx.set(k, r.get_active()))
+        group.add(row)
+        group.rows[key] = row
+    group.set_visible(bool(group.rows))
+    return group
+
+
 def messages_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     group = Adw.PreferencesGroup(title="Messages",
                                  description="Sent to your desktop and, if paired, your phone, never while you're "
@@ -933,6 +1209,30 @@ def messages_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     items = Adw.SwitchRow(title="List the day's items in it", subtitle="What's on your plate, without times",
                           active=bool(getattr(cfg.assistant, "morning_message_items", True)))
     items.connect("notify::active", lambda r, _p: ctx.set("assistant.morning_message_items", r.get_active()))
+    afters = [("nothing", "Nothing"), ("rest", "The rest of today"), ("few", "Only the next few things")]
+    after = Adw.ComboRow(title="After a change, show", subtitle="At the end of the reply, on every device",
+                         model=Gtk.StringList.new([name for _, name in afters]))
+    from thirties_core.whats_next import mode_of
+    after_now = mode_of(getattr(cfg.assistant, "after_change", "rest"))
+    after.set_selected(next((i for i, (k, _) in enumerate(afters) if k == after_now), 1))
+    def choose(key, part, value):
+        ctx.set(key, value)
+        try:  # the choice here replaces one made in chat for today only
+            from thirties_core.reply_extras import clear_today
+            clear_today(ctx.core.scheduler.state_db, part)
+        except Exception:
+            pass
+    after.connect("notify::selected",
+                  lambda r, _p: choose("assistant.after_change", "whats_next", afters[r.get_selected()][0]))
+    unmarked = Adw.SwitchRow(title="Unmarked items under check-ins",
+                             subtitle="Under check-ins and start notices",
+                             active=bool(getattr(cfg.assistant, "after_change_unmarked", True)))
+    unmarked.connect("notify::active",
+                     lambda r, _p: choose("assistant.after_change_unmarked", "not_marked", r.get_active()))
+    status = Adw.SwitchRow(title="Say which block I'm in",
+                           subtitle="“You're in the 10:00 block”, once each time the block changes",
+                           active=bool(getattr(cfg.assistant, "status_line", True)))
+    status.connect("notify::active", lambda r, _p: choose("assistant.status_line", "status_line", r.get_active()))
     sunrise = Adw.SwitchRow(title="Tell me at sunrise", subtitle="Every day, at the real time: handy for the lights",
                             active=bool(ctx.get("assistant.sunrise_notice", False)))
     sunset = Adw.SwitchRow(title="Tell me at sunset", subtitle="Every day, at the real time",
@@ -942,7 +1242,7 @@ def messages_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     login.connect("notify::active", on_login)
     sunrise.connect("notify::active", lambda r, _p: ctx.set("assistant.sunrise_notice", r.get_active()))
     sunset.connect("notify::active", lambda r, _p: ctx.set("assistant.sunset_notice", r.get_active()))
-    for row in (level, first, items, delay, sunrise, sunset, background, login):
+    for row in (level, first, items, after, unmarked, status, delay, sunrise, sunset, background, login):
         group.add(row)
     return group
 
@@ -950,7 +1250,8 @@ def messages_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
 # --- calendars ---
 
 CALENDAR_CHOICES = [("mine", "Mine", "Your commitments: planned around"),
-                    ("", "Ask about its events", "Thirties asks once per event (once per series if it repeats)"),
+                    ("", "Leave out unless invited", "Shown as someone else's; Thirties asks only when you're invited"),
+                    ("ask", "Ask about its events", "Thirties asks once per event (once per series if it repeats)"),
                     ("show", "Show only", "On the Agenda as someone else's; takes no time, never asked about"),
                     ("ignore", "Ignore", "Never read"),
                     ("holidays", "Holidays", "Shown only; on a work day, Work comes off (you can put it back)")]
@@ -980,7 +1281,7 @@ def calendars_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
                                     subtitle="Add one in GNOME Settings → Online Accounts."))
             return
         for cal in calendars:
-            choices = CALENDAR_CHOICES if not cal["mine"] else [c for c in CALENDAR_CHOICES if c[0] != ""]
+            choices = CALENDAR_CHOICES if not cal["mine"] else [c for c in CALENDAR_CHOICES if c[0] not in ("", "ask")]
             row = Adw.ComboRow(title=cal["name"], model=Gtk.StringList.new([label for _, label, _ in choices]))
             current = cal["mode"] or ("mine" if cal["mine"] else "")
             index = next((i for i, (k, _, _) in enumerate(choices) if k == current), 0)
