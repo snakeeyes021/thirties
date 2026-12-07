@@ -41,9 +41,9 @@
   </branding>
 
   <releases>
-    <release version="0.4.0" date="2026-11-15" type="development">
+    <release version="0.3.0" date="2026-12-07" type="development">
       <description>
-        <p>One conversation on the desktop and the phone, what's next without asking, a schedule that keeps to what you said, a day that keeps a true record of what you're really doing, the days ahead in pencil, Month and Year in the Timeline, projects that move a piece at a time, and help with people, goals, reading and watching.</p>
+        <p>One conversation on the desktop and the phone, plans across weeks, months and years, Month and Year in the Timeline, what's next without asking, a schedule that keeps to what you said and sorts out what was missed, a day that keeps a true record of what you're really doing, the days ahead in pencil, projects that move a piece at a time, help with people, goals, reading and watching, and safer, quieter daily use.</p>
         <ul>
           <li>The app's chat and Telegram are one conversation: the same messages, in the same words, in both. The morning message is in the day it opens, and Telegram commands and their replies show in the app too</li>
           <li>When the assistant's usage limit is reached, a simpler assistant answers until it's back, and Thirties says so once; if none is available, your lists, the Day page and ticking things off still work, and your message is answered when the assistant returns</li>
@@ -61,10 +61,10 @@
           <li>The schedule holds your own items, each once, and nothing comes off it unless you ask. An item you put on a later day stays off today until you bring it up</li>
           <li>Before a reply goes out, what it says is checked against the plan: a move it mentions has to be on the plan, only what's finished is marked done, and a question changes nothing</li>
           <li>Started isn't done: an item is done when you say it's finished. Telling Thirties that something has begun notes when and leaves the plan as it is; a rest you ask for takes its time, and what's in the way moves</li>
-          <li>Anything you ask for today gets a time on today's plan, including an item added to a list for today and one pinned to the day</li>
+          <li>Anything you ask for today gets a time on today's plan, including an item added to a list for today and one pinned to the day; only when you say so ("if there's time", "no rush", "don't schedule it") does it go without one, under a new If there's time section at the end of the Agenda, the schedule message and the Today note</li>
           <li>Free time stays free unless you fill it, and when the day is full Thirties says where things go instead of offering to drop them</li>
           <li>Asked to choose, Thirties chooses and says why; told to stop doing something, it stops; asked why something is where it is, it answers from what it has on record</li>
-          <li>The morning says where each item kept from before went: "today at 3:00 PM", or "not today, later this week"</li>
+          <li>Something you missed gets its next day by itself: the first day from tomorrow with room for it, never past its deadline, or today if it can't wait ("as soon as possible"), and the morning says where each item kept from before went: "today at 3:00 PM", or "not today, later this week"</li>
           <li>Say you need quiet until something's over, and Thirties holds everything it would say by itself until then; reminders go out after, and a short line says messages are back on</li>
           <li>A reminder can carry details, and says them when it goes off. When something else is on after an item ends, the check-in asks whether you've started it</li>
           <li>Working longer on something counts as progress: whatever it pushed aside moves later instead of being marked missed, and a project's pieces are planned together</li>
@@ -95,32 +95,22 @@
           <li>A daily check of your theatre for rush tickets, off until you ask for it: tell Thirties the theatre and the page that lists its shows. Preferences has its switch, and one for the keep-in-touch nudges</li>
           <li>Thirties always works with the model and settings you chose: if its config file can't be read, reminders, check-ins, Telegram and sync don't start on stand-in choices until the file is fixed</li>
           <li>A note to the engineers ("for the developers: the timer label overlapped") is kept for them to read and never acted on</li>
-        </ul>
-      </description>
-    </release>
-    <release version="0.3.0" date="2026-11-12" type="development">
-      <description>
-        <p>Plans across weeks, months and years, a day that sorts out what was missed, and safer, quieter daily use.</p>
-        <ul>
           <li>Nothing very sensitive goes to Gemini: passwords, PINs, keys and codes, card and bank numbers, ID numbers, and medication or diagnosis names are swapped for placeholders before a message leaves the computer, and put back in the reply, even if the assistant writes one slightly off; a placeholder never ends up in your lists in place of the real thing</li>
           <li>Private notes (tagged "private" in Joplin, or in a list named Medical, Health or Finance) go to Gemini as item titles only, never their contents</li>
           <li>Safer Joplin writes: a change never overwrites an edit you make in the note at the same moment, a change Joplin saved without answering is never applied twice, and a morning's tidy-up of Today that has to wait never runs on a later day</li>
           <li>Items keep who they are when you reword, reorder or move them in Joplin: their plans, Today links and history follow them; a finished copy of a repeated item no longer hides the next copy, and an item written again after it was done is a new item</li>
-          <li>Anything you add for today gets a time on the plan at once, in the first free time that fits; only when you say so ("if there's time", "no rush", "don't schedule it") does it go without one, under a new If there's time section at the end of the Agenda, the schedule message and the Today note</li>
           <li>If there's time items can be done, scheduled in the next gap, or put off to tomorrow, later this week, or dropped; a full day puts new things there and says so; when a free gap opens, a notice already being sent may name one of them; and what's left at the day's end comes back the next morning for this week</li>
           <li>For developers testing Thirties' own on-device assistant (Gemma): under 8 GB of memory, or after the bigger model fails to fit, Preferences offers the smaller model (Gemma 4 E2B); it's downloaded, checked and tested before the bigger one is removed, and Thirties never switches by itself</li>
           <li>Model downloads come from a fixed release of each file, so a new download is exactly the build that was tested</li>
           <li>The first message of the day, if it goes out late because the computer was asleep, says the wake-up or sunrise time as past, never as the time now</li>
           <li>Windows and order you state for today's items ("before the 4:00 call", "only between 10 and 3") are kept wherever an item is placed, even before it's planned; a time picked for you moves to the nearest one that keeps them, and a time you name that would break one is asked about once</li>
           <li>Nothing is removed or rearranged in your lists, memory or calendars unless you ask outright: archiving an item, rewording, splitting or moving list lines, forgetting something the assistant remembers, rewriting a profile section, or changing a whole calendar. Otherwise Thirties does the gentle version (a drop, an added line, hiding just that event) and says so, or asks first</li>
-          <li>Something you missed gets its next day by itself: the first day from tomorrow with room for it, never past its deadline, or today if it can't wait ("as soon as possible"); the morning lists each one ("Keep: …, tomorrow") so you can change it</li>
           <li>Something skipped or left unmarked again and again no longer comes back every morning: after each miss in a row it rests longer (a day, then two, then four, and longer after that). A due date that's near still brings it back, and so does having said it can't wait, up to the third miss. After the third, Before today asks once whether you still want it: keep it for this week, park it for later, or drop it</li>
           <li>Time on a project can have a budget for a week, month, quarter, year or several years ("3 sessions this month"); it trickles down to each week and day, the week plan picks the days with room, and a deadline pulls the sessions earlier; a missed session is made up before its period ends, or counts toward the next</li>
           <li>Long sessions go on days off first, and anything outdoors needs daylight for its whole length</li>
           <li>Items can be in season only in some months ("only in summer", "May to September", or "(summer)" in the item); out of season they wait, and a deadline outside the season is moved to the last day in it</li>
           <li>A missed deadline that repeats (monthly, quarterly, yearly, or "(quarterly)" in the item) moves to its next date, and the work for it is planned back from there, sized to how much it takes: what you said, or the assistant's estimate, which it shows so you can correct it</li>
           <li>The longer plans keep adjusting as things finish or slip, pulling work forward when there's room (someday items too, last of all), with a bigger look at each new week, month and year</li>
-          <li>Someone else's events (show-only calendars) have their own section at the end of the day, Not yours today, with Hide for today and Not mine; hiding a whole calendar still needs you to say the calendar</li>
           <li>A calendar that can't be read no longer makes the day look free: it keeps what it showed last, or the Agenda, the assistant and the morning message say it couldn't be read; cancelled events and events marked free take no time</li>
           <li>On Telegram, editing a message that was already answered never repeats what it did: a typo fix passes quietly, and any other change gets a note to send it as a new message; after a restart the bridge carries on from the last message it read, and a reply that didn't get through is still sent if Telegram answers again within a few hours</li>
           <li>A message to Telegram is sent again only when it never got there: a slow answer no longer turns one message into many copies, a "too many requests" is waited out, and the same words never go out twice within ten minutes from the queue</li>
