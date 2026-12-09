@@ -316,6 +316,39 @@ class TestAllTwentyOneVerbs(unittest.TestCase):
         self.assertTrue(r_set["ok"], r_set)
         self._assert_touched_allowed("settings", r_set)
 
+    def test_record_day_accepts_all_normalized_hours(self):
+        set_debug_time(_dt(13, 0))
+        self._seed_span("work-1", "Work", 9, 17, cat=SpanCategory.WORK)
+        cases = [
+            ("10:00", _dt(10, 0)),
+            ("10 AM", _dt(10, 0)),
+            ("10:00 AM", _dt(10, 0)),
+            ("11:30", _dt(11, 30)),
+            ("12:00", _dt(12, 0)),
+            ("09:00", _dt(9, 0)),
+            ("16:30", _dt(16, 30)),
+        ]
+        for raw, want in cases:
+            with self.subTest(work_started=raw):
+                r = run("record_day", {"work_started": raw}, self.ctx)
+                self.assertTrue(r["ok"], r)
+                self._assert_touched_allowed("record_day", r)
+                sp = self.db.get_span("work-1")
+                self.assertEqual(sp.start_dt, want)
+                self.assertEqual(sp.actual_start, want)
+                self.assertEqual(sp.planned_start, _dt(9, 0))
+                und = run("undo", {"id": r["undo_id"]}, self.ctx)
+                self.assertTrue(und["ok"], und)
+                self.assertEqual(self.db.get_span("work-1").start_dt, _dt(9, 0))
+
+        # Also verify woke and work_ended in the 10-12 window.
+        r_both = run("record_day", {"woke": "10:00", "work_started": "10:00 AM", "work_ended": "12:00"}, self.ctx)
+        self.assertTrue(r_both["ok"], r_both)
+        self._assert_touched_allowed("record_day", r_both)
+        work = self.db.get_span("work-1")
+        self.assertEqual((work.actual_start, work.actual_end), (_dt(10, 0), _dt(12, 0)))
+        self.assertEqual(self.db.get_span("routine-2026-10-13-sleep").actual_end, _dt(10, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

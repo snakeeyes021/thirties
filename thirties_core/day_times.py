@@ -22,7 +22,7 @@ model's tool is a thin wrapper around it. Sleep and wake are asked for now.
 from __future__ import annotations
 
 import statistics
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from thirties_core.clock import ClockError, format_clock, resolve_clock
@@ -109,6 +109,8 @@ def _set(span: EventSpan, start: Optional[datetime], end: Optional[datetime], so
 
 
 def _clock(text: Any, plan: DayPlan, now: datetime, after: Optional[datetime] = None) -> datetime:
+    if isinstance(text, time):
+        return resolve_clock(text, plan.day_start, after=after)
     raw = str(text).strip().lower()
     if raw in ("now", "just now", "right now"):
         return now

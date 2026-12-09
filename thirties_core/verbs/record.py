@@ -418,7 +418,7 @@ def v_record_day(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_ru
     if energy is None and args.get("energy_note"):
         raise bad("energy_note needs energy.")
     if times:
-        clean = {k: parse_time(v, plan.day_start).strftime("%H:%M") for k, v in times.items()}
+        clean = {k: parse_time(v, plan.day_start).time() for k, v in times.items()}
         history = db.get_spans_between(plan.day_start - timedelta(hours=18), plan.day_end)
         try:
             changed, _said = record_day_times(plan, now, source="reported", history=history, **clean)
