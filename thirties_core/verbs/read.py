@@ -10,6 +10,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from thirties_core.memory import is_internal
 from thirties_core.models import DayPlan, EventSpan, SpanStatus
 from thirties_core.verbs import ops
 from thirties_core.verbs.envelope import (
@@ -142,7 +143,7 @@ def _shares_for(ctx: VerbContext, day: date) -> Dict[str, List[str]]:
 def _free_view(plan: DayPlan, lo: datetime, hi: datetime, *, min_minutes: int = 0, daylight: bool = False
                ) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
-    for a, b in ops.open_stretches(plan, lo, hi):
+    for a, b in ops.open_stretches(plan, lo, hi, exclude_work=True):
         if daylight:
             c = clip((a, b), plan.sunrise, plan.sunset)
             if c is None:
@@ -162,11 +163,26 @@ def _leftovers(ctx: VerbContext, plan: DayPlan, now: datetime, live: bool) -> Li
     db = ctx.scheduler.state_db
     planned_now = {s.task_id for s in plan.spans if s.task_id and s.status != SpanStatus.SKIPPED}
     planned_titles = {s.title.strip().lower() for s in plan.spans if s.status != SpanStatus.SKIPPED}
-    cutoff = now if live else plan.day_start
+    done_ids: Dict[str, datetime] = {}
+    done_titles: Dict[str, datetime] = {}
+    for d in list(db.get_spans_between(plan.day_start - timedelta(days=3), plan.day_end)) + list(plan.spans):
+        if d.status != SpanStatus.DONE:
+            continue
+        stamp = d.actual_end or d.actual_start or d.start_dt
+        if d.task_id:
+            done_ids[d.task_id] = max(stamp, done_ids.get(d.task_id, stamp))
+        title_key = d.title.strip().lower()
+        done_titles[title_key] = max(stamp, done_titles.get(title_key, stamp))
     out: List[Dict[str, Any]] = []
     seen: set = set()
     for s in sorted(db.get_spans_between(plan.day_start - timedelta(days=3), plan.day_start), key=lambda x: x.start_dt):
         if s.category not in PLANNABLE or s.shown_only or is_calendar(s):
+            continue
+        # Already finished later (by id or by title): never offered again as a leftover.
+        title_key = s.title.strip().lower()
+        finished = max([t for t in (done_ids.get(s.task_id or ""), done_titles.get(title_key)) if t is not None],
+                       default=None)
+        if finished is not None and finished >= s.start_dt:
             continue
         if s.status == SpanStatus.PLANNED and s.time_source not in ("running", "auto_done"):
             state = "unmarked"
@@ -424,8 +440,16 @@ def v_history(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: 
         if conv is None:
             raise VerbError(ERR_UNKNOWN_ID, f"No conversation {ident!r}.")
         out["day"] = conv.plan_date.isoformat()
-        out["messages"] = [{"role": m["role"], "text": m.get("content", "")} for m in conv.messages
-                           if m.get("role") in ("user", "assistant")][-40:]
+        real = [{"role": m["role"], "text": m.get("content", "")} for m in conv.messages
+                if m.get("role") in ("user", "assistant") and not is_internal(m)
+                and str(m.get("content") or "").strip() != "[quiet]"]
+        limit = max(1, int(args.get("limit") or 40))
+        total = len(real)
+        offset = max(0, int(args["offset"])) if args.get("offset") is not None else max(0, total - limit)
+        out["messages"] = real[offset:offset + limit]
+        out["total"] = total
+        out["offset"] = offset
+        out["truncated"] = offset > 0 or offset + limit < total
     elif kind == "stats":
         out["text"] = _call_text(_assistant(ctx).get_statistics, days or 60)
     elif kind == "week":
@@ -435,11 +459,11 @@ def v_history(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: 
 
         out["text"] = _call_text(people.overview, _assistant(ctx), query or ident)
     elif kind == "epic":
+        from thirties_core.project_tools import ProjectTools
+
         a = _assistant(ctx)
-        projects = getattr(a, "projects", None)
-        if projects is None or not hasattr(projects, "epic_report"):
-            raise VerbError(ERR_UNSUPPORTED, "Epic reports aren't available here.")
-        out["text"] = _call_text(projects.epic_report, query or ident)
+        report = getattr(a, "epic_report", None) or ProjectTools(a).epic_report
+        out["text"] = _call_text(report, query or ident)
     elif kind == "style":
         from thirties_core import task_style
 

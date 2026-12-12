@@ -125,14 +125,18 @@ def open_stretches(
     until_dt: datetime,
     *,
     ignore_ids: Optional[set] = None,
+    exclude_work: bool = False,
 ) -> List[Tuple[datetime, datetime]]:
-    """Compute free stretches in [from_dt, until_dt) around active non-envelope/non-ignored spans."""
+    """Compute free stretches in [from_dt, until_dt) around active non-envelope/non-ignored spans.
+
+    Work is an envelope that tasks may be placed inside, so by default it doesn't count as busy. With
+    ``exclude_work`` its hours are taken out of the free stretches too (what `look` reports as open time)."""
     ignore = ignore_ids or set()
     busy: List[Tuple[datetime, datetime]] = []
     for s in plan.spans:
         if s.id in ignore or s.shown_only or s.status in (SpanStatus.SKIPPED,):
             continue
-        if s.category == SpanCategory.WORK:
+        if s.category == SpanCategory.WORK and not exclude_work:
             continue
         if s.end_dt <= from_dt or s.start_dt >= until_dt:
             continue
