@@ -229,6 +229,57 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual(calls, [("if_there_is_time", {"item": "Water the ferns", "action": "schedule"}),
                                  ("if_there_is_time", {"item": "Water the ferns", "action": "drop"})])
 
+    def test_if_theres_time_surfaces_on_refresh_without_plan_span_changes(self) -> None:
+        # Placing an item under "If there's time" changes Today's note without changing plan spans;
+        # DayView.refresh_plan (without force=True) must still redraw Agenda and Timeline.
+        from thirties_core import verbs
+        from thirties_core.joplin_writeback import JoplinWriter
+        from thirties_core.lists import ListCatalog
+        from thirties_core.plan_tools import PlanTools
+        from thirties_core.assistant_tools import Services
+        from tests.fixtures import FakeJoplinAPI
+
+        api = FakeJoplinAPI({"n_today": {"id": "n_today", "title": "Today", "body": ""}})
+        joplin = unittest.mock.MagicMock()
+        joplin.api_client = api
+        joplin.fetch_active_notes.side_effect = lambda: [
+            {"id": nid, "title": n.get("title", ""), "source_notebook": "1. Tasks", "body": n["body"]}
+            for nid, n in api.notes.items()
+        ]
+        self.sched.config.joplin.write_back = True
+        self.sched.config.joplin.api_token = "tok"
+        ListCatalog(self.sched.state_db).set_role("n_today", "today", "Today")
+        services = Services.for_db(self.sched.state_db, [], joplin)
+        tools = PlanTools(self.plan, [], self.sched, services=services)
+        view = DayView()
+        view.agenda.read_tool = lambda name, args: tools.execute(name, args)
+        view.refresh_plan(self.plan)
+        self.assertNotIn("if_time", view.agenda.groups)
+        self.assertFalse(view.timeline.untimed_group.get_visible())
+
+        ctx = verbs.VerbContext(
+            scheduler=self.sched,
+            joplin_engine=joplin,
+            writer_factory=lambda: JoplinWriter(self.sched.config, self.sched.state_db, api),
+            plan_tools=tools,
+            assistant_tools=tools.assistant,
+            services=services,
+        )
+        rep = verbs.run("place", {"title": "Oil the hinges", "when": "if_time", "overlap": "leave"}, ctx)
+        self.assertTrue(rep["ok"], rep)
+        # Same DayPlan object, unchanged spans, force=False (as window._on_plan_updated calls it)
+        view.refresh_plan(self.plan)
+        self.assertIn("if_time", view.agenda.groups)
+        self.assertEqual([r.get_title() for r in _rows(view.agenda.groups["if_time"])], ["Oil the hinges"])
+        self.assertTrue(view.timeline.untimed_group.get_visible())
+        self.assertIn("Oil the hinges", view.timeline.untimed_chips)
+
+        # Marking it done removes it from the section on the next non-forced refresh too
+        tools.execute("if_there_is_time", {"item": "Oil the hinges", "action": "done"})
+        view.refresh_plan(self.plan)
+        self.assertNotIn("if_time", view.agenda.groups)
+        self.assertFalse(view.timeline.untimed_group.get_visible())
+
     def test_not_yours_today_has_only_its_own_three_actions(self) -> None:
         from thirties.views.agenda import AgendaPage
         plan, _ = self.sched.build_day_plan(DAY)

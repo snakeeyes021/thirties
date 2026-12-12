@@ -152,13 +152,13 @@ class DayView(Gtk.Box):
         return (plan.target_date, tuple(tuple(sorted(s.to_dict().items())) for s in plan.spans))
 
     def refresh_plan(self, day_plan: DayPlan, force: bool = False) -> None:
-        """Show a plan. Redraws only when the plan's content changed, or whether check-ins are paused did (Resume
-        changes no item, and the paused line must go at once)."""
+        """Show a plan. Redraws only when the plan's content, paused banner, other-people switch, or
+        If there's time list changed."""
         self.day_plan = day_plan
         self.solar_arc.set_day_plan(day_plan)
         self._update_title()
         self._update_tallies()
-        signature = (self._plan_signature(day_plan), self._paused_text(), self._theirs_shown())
+        signature = (self._plan_signature(day_plan), self._paused_text(), self._theirs_shown(), self._if_time_items())
         if not force and signature == self._signature:
             self.timeline.sync_units()
             self.tick()
@@ -193,6 +193,12 @@ class DayView(Gtk.Box):
     def _untimed_act(self, kind: str, title: str, action: str) -> None:
         if kind == "if_time":
             self.agenda._if_time(title, action)
+
+    def _if_time_items(self) -> tuple:
+        try:
+            return tuple(self._untimed()[1])
+        except Exception:
+            return ()
 
     def _theirs_shown(self) -> bool:
         try:

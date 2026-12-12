@@ -196,6 +196,7 @@ class AgendaPage(Gtk.ScrolledWindow):
         self.groups = {}
         self.skip_menus = {}
         self.not_yours_rows = {}
+        self.if_time_rows = {}
         from thirties_core.calendar_engine import unread_text
         unread = unread_text(plan.calendar_unread)
         if unread:  # first: an empty-looking day may not be free
