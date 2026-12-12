@@ -73,7 +73,8 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         # Schedule on the left, chat on the right (see window.ui)
         self.day_view = DayView()
         self.day_view.set_actions(self._run_day_tool, self._request_replan, on_notice=self._toast,
-                                  routines=self._day_routines, ongoing=self._ongoing)
+                                  routines=self._day_routines, ongoing=self._ongoing,
+                                  on_schedule_item=self._request_schedule_item)
         self.day_view.agenda.read_tool = lambda name, args: (self.conv_manager.execute_tool(name, args)
                                                              if self.conv_manager is not None else "")
         self.day_view.before.rows_provider = self._before_today  # the same records as the chat (11-06)
@@ -123,6 +124,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
 
         self._last_store_refresh = time.monotonic()
         self._refreshing = False  # a background reload is running
+        self._directive_busy = False  # a background UI directive (Schedule it or Replan) is running
         self._local_changes = 0  # changes made in the day view (see _on_store_refreshed)
         self._timers = [
             GLib.timeout_add_seconds(TICK_SECONDS, self._on_tick),
@@ -562,6 +564,44 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         self._push_sync()
         return result
 
+    def _run_background_directive(
+        self,
+        instruction: str,
+        pending_notice: str,
+        done_notice,
+        *,
+        promote_if_time: str = "",
+    ) -> None:
+        """Execute a UI directive silently via the active assistant on a worker thread."""
+        if self.conv_manager is None:
+            return
+        self._directive_busy = True
+        self._toast(pending_notice)
+        manager = self.conv_manager
+
+        def worker():
+            try:
+                ok, _reply = manager.run_directive(instruction, via="app_action", promote_if_time=promote_if_time)
+            except Exception as e:
+                logger.warning("Background UI directive failed: %s", e)
+                ok = False
+            GLib.idle_add(finish, ok)
+
+        def finish(ok: bool) -> bool:
+            self._directive_busy = False
+            self._local_changes += 1
+            if self.conv_manager is manager:
+                self.day_view.refresh_plan(manager.day_plan)
+            self._push_sync()
+            if ok:
+                msg = done_notice(manager) if callable(done_notice) else str(done_notice)
+                self._toast(msg)
+            else:
+                self._toast("Action did not finish.")
+            return False
+
+        threading.Thread(target=worker, name="gui-directive", daemon=True).start()
+
     def _request_replan(self) -> None:
         """Route Replan through an assistant turn so unmarked items and trade-offs are weighed in conversation."""
         from thirties.views.agenda import request_replan
@@ -571,6 +611,18 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             self.chat_panel,
             lambda: self.chat_toggle_btn.set_active(True),
             self._toast,
+        )
+
+    def _request_schedule_item(self, title: str) -> None:
+        """Run 'If there's time' → 'Schedule it' silently through the background assistant."""
+        from thirties.views.agenda import request_schedule_item
+        request_schedule_item(
+            title,
+            self.conv_manager,
+            self.config,
+            self._run_background_directive,
+            self._toast,
+            is_busy=self._directive_busy or getattr(self.chat_panel, "is_busy", False),
         )
 
     def _push_sync(self) -> None:

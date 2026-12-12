@@ -215,8 +215,11 @@ class DayViewTests(unittest.TestCase):
     def test_if_theres_time_comes_after_the_timed_items_with_its_actions(self) -> None:
         from thirties.views.agenda import AgendaPage
         plan, _ = self.sched.build_day_plan(DAY)
-        calls = []
-        page = AgendaPage(run_tool=lambda name, args: calls.append((name, args)) or "ok")
+        calls, scheduled = [], []
+        page = AgendaPage(
+            run_tool=lambda name, args: calls.append((name, args)) or "ok",
+            on_schedule_item=scheduled.append,
+        )
         page.read_tool = lambda name, args: "If there's time:\n- Water the ferns\n- Oil the hinges" \
             if name == "if_there_is_time_items" else ""
         page.refresh(plan, at("19:20"))
@@ -226,8 +229,8 @@ class DayViewTests(unittest.TestCase):
         done, schedule, later, menu = page.if_time_rows["Water the ferns"]
         schedule.emit("clicked")
         menu.get_last_child().emit("clicked")  # Not today → Drop
-        self.assertEqual(calls, [("if_there_is_time", {"item": "Water the ferns", "action": "schedule"}),
-                                 ("if_there_is_time", {"item": "Water the ferns", "action": "drop"})])
+        self.assertEqual(scheduled, ["Water the ferns"])
+        self.assertEqual(calls, [("if_there_is_time", {"item": "Water the ferns", "action": "drop"})])
 
     def test_if_theres_time_surfaces_on_refresh_without_plan_span_changes(self) -> None:
         # Placing an item under "If there's time" changes Today's note without changing plan spans;
@@ -397,6 +400,78 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual(sent, [])
         self.assertEqual(len(toasts), 1)
         self.assertIn("offline", toasts[0].lower())
+
+    def test_schedule_it_runs_assistant_in_background(self) -> None:
+        from types import SimpleNamespace
+        from thirties.views.agenda import request_schedule_item, schedule_done_notice, schedule_item_directive
+        from thirties_core.plan_tools import PlanTools
+
+        dispatched, toasts, tool_calls = [], [], []
+        busy = [False]
+        tools = PlanTools(self.plan, [], self.sched)
+        manager = SimpleNamespace(
+            brain=SimpleNamespace(inference_engine=MockInferenceEngine()),
+            brain_name="frontier",
+            tools=tools,
+        )
+        view = DayView()
+        view.agenda.read_tool = lambda name, args: "If there's time:\n- Oil the hinges" \
+            if name == "if_there_is_time_items" else ""
+        view.set_actions(
+            lambda name, args: tool_calls.append((name, args)) or "",
+            on_schedule_item=lambda title: request_schedule_item(
+                title, manager, self.sched.config,
+                lambda prompt, pending, done, **kw: dispatched.append((prompt, pending, done, kw)),
+                toasts.append,
+                is_busy=busy[0],
+            ),
+        )
+        view.refresh_plan(self.plan)
+
+        # Clicking "Schedule it" on Agenda dispatches a silent background directive (never calls Python placer)
+        _done, schedule_btn, _later, _menu = view.agenda.if_time_rows["Oil the hinges"]
+        with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False):
+            schedule_btn.emit("clicked")
+        self.assertEqual(tool_calls, [])
+        self.assertEqual(len(dispatched), 1)
+        self.assertEqual(dispatched[0][0], schedule_item_directive("Oil the hinges"))
+        self.assertEqual(dispatched[0][3], {"promote_if_time": "Oil the hinges"})
+        self.assertEqual(toasts, [])
+
+        # Confirmation toast reads the actual placed time deterministically (never raw model prose)
+        tools.execute("add_event", {"title": "Oil the hinges", "start": "9:30 PM", "duration": "30 minutes"})
+        self.assertEqual(schedule_done_notice(manager, "Oil the hinges"), 'Scheduled "Oil the hinges" for 9:30 PM.')
+
+        # Clicking "Schedule it" on Timeline's chip uses the same silent background directive
+        dispatched.clear()
+        chip = view.timeline.untimed_chips["Oil the hinges"]
+        with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False):
+            chip.actions["schedule"].emit("clicked")
+        self.assertEqual(tool_calls, [])
+        self.assertEqual(len(dispatched), 1)
+        self.assertEqual(dispatched[0][0], schedule_item_directive("Oil the hinges"))
+        self.assertEqual(dispatched[0][3], {"promote_if_time": "Oil the hinges"})
+
+        # Busy guard: waits with notice
+        dispatched.clear()
+        busy[0] = True
+        with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False):
+            schedule_btn.emit("clicked")
+        self.assertEqual(dispatched, [])
+        self.assertEqual(toasts[-1], "Wait for the current action to finish.")
+
+        # Unavailable assistant: shows an accurate notice without calling Python's direct placer
+        busy[0] = False
+        toasts.clear()
+        manager.brain.inference_engine = SimpleNamespace(is_available=lambda: False)
+        with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False), \
+                unittest.mock.patch("thirties_core.brains.brain_unavailable_reason",
+                                    return_value="no connection right now"):
+            schedule_btn.emit("clicked")
+        self.assertEqual(dispatched, [])
+        self.assertEqual(tool_calls, [])
+        self.assertEqual(len(toasts), 1)
+        self.assertIn("no connection right now", toasts[0])
 
     def test_agenda_displays_half_hour_blocks_while_keeping_calendar_starts(self) -> None:
         from thirties.views.agenda import AgendaPage

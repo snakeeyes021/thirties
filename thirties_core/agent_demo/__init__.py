@@ -224,8 +224,10 @@ def _wrapper(manager: Any, set_up: str, waiting: int) -> str:
     return "\n\n".join(parts) + "\n\n"
 
 
-def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
-    """(reply, True) when the agent answered; None when the regular assistant takes the turn."""
+def take_turn(manager: Any, batch: list, via: str, *, silent: bool = False) -> Optional[tuple]:
+    """(reply, True) when handled here; None when the fallback assistant takes the turn.
+
+    When ``silent=True``, tools run and the plan refreshes while chat history and Telegram remain untouched."""
     import uuid
     from thirties_core.agent_demo import calls, claude, route, workspace
     from thirties_core.agent_demo.bridge import ToolBridge
@@ -244,8 +246,9 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
     set_up = route.before_the_agent(manager)  # the app's own bookkeeping, as for any turn; the agent is told of it
     head = _wrapper(manager, set_up, workspace.waiting(ws))
     before = len(manager.brain.messages)
-    for item in batch:
-        manager.brain.messages.append({"role": "user", "content": item.text})
+    if not silent:
+        for item in batch:
+            manager.brain.messages.append({"role": "user", "content": item.text})
     shield = _truthy(_setting(manager, SHIELD_SETTING, False))
     text = "\n".join(i.text for i in batch)
     if shield:
@@ -255,9 +258,13 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
     said = f"[{via}] " + " / ".join(without_note(i.text) for i in batch)  # the cause the journal keeps for each change
     agent_calls = calls.make_calls(manager, said, uuid.uuid4().hex)
     named = workspace.sent(ws)
+    prompt_lead = (
+        "Direct UI action (silent mode; apply changes immediately and reply with a single short confirmation):\n"
+        if silent else "The user:\n"
+    )
     try:
         with ToolBridge(ws / "app.sock", lambda name, args: calls.call(agent_calls, shield, name, args)):
-            result = claude.run(ws, head + "The user:\n" + text, manager.day_plan.target_date, _profile(manager),
+            result = claude.run(ws, head + prompt_lead + text, manager.day_plan.target_date, _profile(manager),
                                 getattr(assistant, "agent_model", ""), getattr(assistant, "agent_cli_effort", ""),
                                 float(getattr(assistant, "agent_timeout_seconds", 0) or 600.0))
     except Exception as e:
@@ -271,8 +278,11 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
         if agent_calls.plan_set:
             route.morning_built(manager, manager.day_plan.target_date)
     if not result.ok:
-        del manager.brain.messages[before:]
+        if not silent:
+            del manager.brain.messages[before:]
         if agent_calls.writes:  # it changed things and then failed: say so, never hand the same words to another model
+            if silent:
+                return changed, True
             for item in batch:
                 manager.brain.messages.append({"role": "user", "content": item.text})
             return route._store(manager, batch, before, changed, via), True
@@ -283,6 +293,8 @@ def take_turn(manager: Any, batch: list, via: str) -> Optional[tuple]:
     if shield:
         from thirties_core.privacy import SHIELD
         reply = SHIELD.restore(reply)
+    if silent:
+        return reply, True
     return route._store(manager, batch, before, reply, via), True
 
 

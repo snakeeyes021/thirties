@@ -94,6 +94,58 @@ def assistant_available(manager, config) -> tuple[bool, str]:
     return (False, why) if why else (True, "")
 
 
+def schedule_done_notice(manager, title: str) -> str:
+    """Deterministic confirmation toast read from the updated plan (never raw model text)."""
+    clean = str(title or "").strip()
+    tools = getattr(manager, "tools", None) if manager is not None else None
+    if tools is not None:
+        from thirties_core.if_time import on_plan_today
+        span = on_plan_today(tools, clean)
+        if span is not None:
+            return f'Scheduled "{clean}" for {format_clock(span.start_dt)}.'
+    return f'Updated plan for "{clean}".'
+
+
+def schedule_item_directive(title: str) -> str:
+    """Silent directive for the 'Schedule it' button on an 'If there's time' row or chip."""
+    clean = str(title).strip()
+    return (
+        f'UI action: Place "{clean}" (currently under If there\'s time) into a timed block today '
+        "at the best available slot, shifting flexible blocks if needed and linking its home list if present. "
+        "The untimed copy leaves that section once scheduled. "
+        "Apply directly; reply with one brief line stating the chosen time."
+    )
+
+
+def request_schedule_item(
+    title: str,
+    manager,
+    config,
+    run_async: Callable[..., None],
+    notify: Callable[[str], None],
+    *,
+    is_busy: bool = False,
+) -> bool:
+    """Dispatch 'Schedule it' as a background directive."""
+    clean = str(title or "").strip()
+    if manager is None or not clean:
+        return False
+    if is_busy:
+        notify("Wait for the current action to finish.")
+        return False
+    ok, why = assistant_available(manager, config)
+    if not ok:
+        notify(f"Unable to schedule: {why}" if why else "Unable to schedule: assistant unavailable.")
+        return False
+    run_async(
+        schedule_item_directive(clean),
+        f'Scheduling "{clean}"…',
+        lambda m: schedule_done_notice(m, clean),
+        promote_if_time=clean,
+    )
+    return True
+
+
 def request_replan(manager, config, chat_panel, show_chat: Callable[[], None],
                    notify: Callable[[str], None]) -> bool:
     """Route clicking Replan through an assistant turn, falling back gracefully with a notice if offline."""
@@ -171,9 +223,10 @@ def _children(widget: Gtk.Widget) -> List[Gtk.Widget]:
 
 class AgendaPage(Gtk.ScrolledWindow):
 
-    def __init__(self, run_tool: Optional[Tool] = None, on_replan: Optional[Callable[[], None]] = None) -> None:
+    def __init__(self, run_tool: Optional[Tool] = None, on_replan: Optional[Callable[[], None]] = None,
+                 on_schedule_item: Optional[Callable[[str], None]] = None) -> None:
         super().__init__(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.run_tool, self.on_replan = run_tool, on_replan
+        self.run_tool, self.on_replan, self.on_schedule_item = run_tool, on_replan, on_schedule_item
         self._tz = None
         self._work_step = None
         self.work_btn = None
@@ -444,10 +497,14 @@ class AgendaPage(Gtk.ScrolledWindow):
             self.if_time_rows[title] = (done, schedule, later, box)
 
     def _if_time(self, title: str, action: str) -> None:
+        if action == "schedule":
+            if self.on_schedule_item is not None:
+                self.on_schedule_item(title)
+            elif self.on_notice is not None:
+                self.on_notice("Unable to schedule: assistant unavailable.")
+            return
         if self.run_tool is not None:
-            out = self.run_tool("if_there_is_time", {"item": title, "action": action})
-            if out and self.on_notice is not None and action == "schedule":
-                self.on_notice(out)
+            self.run_tool("if_there_is_time", {"item": title, "action": action})
 
     def _fill_drafts(self, plan: DayPlan) -> None:
         """A later day's draft, pencilled in: light and slanted, at its drafted times, with nothing to tick. It's

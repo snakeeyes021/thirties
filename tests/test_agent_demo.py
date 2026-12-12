@@ -534,5 +534,79 @@ class TestTheWorkspace(DemoCase):
         self.assertNotEqual(bad.returncode, 0)
 
 
+class TestSilentDirective(DemoCase):
+
+    def test_run_directive_silently_keeps_chat_history_unchanged(self):
+        mgr = self.manager()
+        mgr.brain.messages.append({"role": "user", "content": "Morning"})
+        mgr.brain.messages.append({"role": "assistant", "content": "Ready."})
+        before = list(mgr.brain.messages)
+        seen = {}
+
+        def fake_run(ws, prompt, day, profile, model, effort, timeout):
+            seen["prompt"] = prompt
+            return TurnResult(True, reply='Scheduled "Oil the hinges" for 11:30 AM.')
+
+        with patch.object(agent_demo, "for_manager", return_value=True), \
+                patch.object(claude, "run", side_effect=fake_run):
+            ok, reply = mgr.run_directive('Schedule "Oil the hinges".')
+        self.assertTrue(ok)
+        self.assertEqual(reply, 'Scheduled "Oil the hinges" for 11:30 AM.')
+        self.assertIn("Direct UI action (silent mode", seen["prompt"])
+        self.assertEqual(mgr.brain.messages, before)
+
+    def test_run_directive_on_frontier_leaves_chat_history_untouched(self):
+        mgr = self.manager()
+        mgr.brain.messages.append({"role": "user", "content": "Hi"})
+        before = list(mgr.brain.messages)
+
+        def fake_respond(text):
+            mgr.brain.messages.append({"role": "user", "content": text})
+            mgr.brain.messages.append({"role": "assistant", "content": "Placed at 1:00 PM."})
+            return "Placed at 1:00 PM."
+
+        with patch.object(agent_demo, "for_manager", return_value=False), \
+                patch.object(mgr.brain, "respond", side_effect=fake_respond):
+            ok, reply = mgr.run_directive('Schedule "Repot the fern".')
+        self.assertTrue(ok)
+        self.assertEqual(reply, "Placed at 1:00 PM.")
+        self.assertEqual(mgr.brain.messages, before)
+
+    def test_run_directive_promote_if_time_moves_line_out_of_heading_when_placed(self):
+        from thirties_core import if_time
+        mgr = self.manager()
+        self.api.notes["n_today"] = {"id": "n_today", "title": "Today", "parent_id": "nb1",
+                                     "body": "## If there's time\n- [ ] Oil the hinges\n"}
+        ListCatalog(self.sched.state_db).set_role("n_today", "today", title="Today")
+        mgr.reload_backlog()
+
+        def fake_place(text):
+            mgr.tools.execute("add_event", {
+                "title": "Oil the hinges", "start": "11:30 AM", "duration": "30 minutes", "category": "task",
+            })
+            return "Placed."
+
+        with patch.object(agent_demo, "for_manager", return_value=False), \
+                patch.object(mgr.brain, "respond", side_effect=fake_place):
+            ok, _ = mgr.run_directive('Schedule "Oil the hinges".', promote_if_time="Oil the hinges")
+        self.assertTrue(ok)
+        self.assertEqual(if_time.items(self.api.notes["n_today"]), [])
+        self.assertIn("- [ ] Oil the hinges", self.api.notes["n_today"]["body"])
+
+    def test_run_directive_promote_if_time_keeps_line_when_not_placed(self):
+        from thirties_core import if_time
+        mgr = self.manager()
+        self.api.notes["n_today"] = {"id": "n_today", "title": "Today", "parent_id": "nb1",
+                                     "body": "## If there's time\n- [ ] Oil the hinges\n"}
+        ListCatalog(self.sched.state_db).set_role("n_today", "today", title="Today")
+        mgr.reload_backlog()
+
+        with patch.object(agent_demo, "for_manager", return_value=False), \
+                patch.object(mgr.brain, "respond", return_value="No slot found."):
+            ok, _ = mgr.run_directive('Schedule "Oil the hinges".', promote_if_time="Oil the hinges")
+        self.assertTrue(ok)
+        self.assertEqual(if_time.items(self.api.notes["n_today"]), ["Oil the hinges"])
+
+
 if __name__ == "__main__":
     unittest.main()

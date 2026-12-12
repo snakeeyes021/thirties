@@ -86,9 +86,13 @@ class DayView(Gtk.Box):
         from thirties.views.agenda import AgendaPage
         from thirties.views.timeline import TimelinePage
         self.run_tool = None
-        self.agenda = AgendaPage(run_tool=lambda name, args: self.run_tool(name, args) if self.run_tool else "",
-                                 on_replan=lambda: self.on_replan() if self.on_replan else None)
         self.on_replan = None
+        self.on_schedule_item = None
+        self.agenda = AgendaPage(
+            run_tool=lambda name, args: self.run_tool(name, args) if self.run_tool else "",
+            on_replan=lambda: self.on_replan() if self.on_replan else None,
+            on_schedule_item=lambda title: self.on_schedule_item(title) if self.on_schedule_item else None,
+        )
         self.agenda.ongoing = self._ongoing
         self.timeline = TimelinePage()
         self.timeline.run_tool = lambda name, args: self.run_tool(name, args) if self.run_tool else ""
@@ -119,11 +123,13 @@ class DayView(Gtk.Box):
         self.append(switcher)
         self.append(self.stack)
 
-    def set_actions(self, run_tool, on_replan=None, on_notice=None, routines=None, ongoing=None) -> None:
+    def set_actions(self, run_tool, on_replan=None, on_notice=None, routines=None, ongoing=None,
+                    on_schedule_item=None) -> None:
         """``run_tool(name, args)`` runs a schedule tool (and refreshes); ``on_replan()`` asks the assistant to replan;
+        ``on_schedule_item(title)`` asks the assistant in the background to schedule an 'If there's time' item today;
         ``on_notice(text)`` shows a short result (a skip); ``routines(plan)`` lists the day's routines with their
         skip choices (RoutineTools.day_routines); ``ongoing()`` gives a span -> bool for ongoing items."""
-        self.run_tool, self.on_replan = run_tool, on_replan
+        self.run_tool, self.on_replan, self.on_schedule_item = run_tool, on_replan, on_schedule_item
         self.agenda.on_notice, self.agenda.routines = on_notice, routines
         self.before.on_notice = on_notice
         self.ongoing_provider = ongoing

@@ -309,6 +309,54 @@ class ConversationManager:
             self._stamp(via=via)
             self._save()
 
+    def run_directive(self, instruction: str, via: str = "app_action", *, promote_if_time: str = "") -> tuple[bool, str]:
+        """Run a silent UI-button directive through the active assistant in the background, leaving history untouched.
+        When ``promote_if_time`` is set and lands on today's plan, moves its line out of Today's 'If there's time'
+        heading via ``if_time.planned_out``. Returns ``(ok, reply_or_error)``."""
+        from thirties_core import agent_demo
+        from thirties_core.inference import TRANSPORT_FAILURE_PREFIXES
+        with self.turn_lock:
+            self._catch_up()
+            self.reload_backlog()
+            ok, text = False, ""
+            handled = False
+            if agent_demo.for_manager(self):
+                taken = agent_demo.take_turn(
+                    self, [Incoming(instruction, via, self._now_iso())], via, silent=True
+                )
+                if taken is not None:
+                    handled = True
+                    reply = str(taken[0] or "").strip()
+                    if reply.startswith(TRANSPORT_FAILURE_PREFIXES):
+                        return False, reply
+                    ok, text = True, reply
+            if not handled:
+                before = len(self.brain.messages)
+                try:
+                    reply = self.brain.respond(instruction)
+                except BrainUnavailable as e:
+                    logger.warning("Directive skipped (brain unavailable): %s", e)
+                    return False, str(e)
+                except Exception as e:
+                    logger.warning("Directive failed: %s", e)
+                    return False, str(e)
+                finally:
+                    if isinstance(self.brain.messages, list) and len(self.brain.messages) > before:
+                        del self.brain.messages[before:]
+                text = reply.strip() if isinstance(reply, str) else ""
+                if not text or text.startswith(TRANSPORT_FAILURE_PREFIXES):
+                    return False, text
+                ok = True
+            if ok and promote_if_time and getattr(self.tools, "assistant", None) is not None:
+                from thirties_core import if_time
+                if if_time.on_plan_today(self.tools, promote_if_time) is not None:
+                    try:
+                        if if_time.planned_out(self.tools.assistant, promote_if_time):
+                            self.reload_backlog()
+                    except Exception as e:
+                        logger.warning("Moving %r out of If there's time failed: %s", promote_if_time, e)
+            return ok, text
+
     def assistant_turn(self, instruction: str) -> str:
         """A turn the assistant starts itself (morning, proactive moments): the instruction is for the model only
         and stays out of the visible history; a [quiet] or transport-failure reply is hidden and returns ''."""

@@ -400,6 +400,8 @@ class AgendaLaneTests(unittest.TestCase):
         self.assertFalse(hasattr(self.view.agenda, "energy_today"))
 
     def test_if_theres_time_on_the_timeline_with_the_agendas_actions(self) -> None:
+        scheduled = []
+        self.view.on_schedule_item = scheduled.append
         agenda = self.view.agenda
         agenda.read_tool = lambda name, args: "If there's time:\n- Repot the fern" \
             if name == "if_there_is_time_items" else ""
@@ -410,7 +412,8 @@ class AgendaLaneTests(unittest.TestCase):
         chip = page.untimed_chips["Repot the fern"]
         self.assertEqual(sorted(chip.actions), ["done", "drop", "schedule", "tomorrow", "week"])
         chip.actions["schedule"].emit("clicked")
-        self.assertEqual(self.calls[-1], ("if_there_is_time", {"item": "Repot the fern", "action": "schedule"}))
+        self.assertEqual(scheduled, ["Repot the fern"])
+        self.assertNotIn(("if_there_is_time", {"item": "Repot the fern", "action": "schedule"}), self.calls)
         chip.actions["week"].emit("clicked")
         self.assertEqual(self.calls[-1], ("if_there_is_time", {"item": "Repot the fern", "action": "week"}))
 
