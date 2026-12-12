@@ -1247,6 +1247,138 @@ def messages_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
     return group
 
 
+SCHEDULE_FORMAT_KEY = "schedule.format"
+SCHEDULE_FORMAT_SECTIONS = (
+    ("now", "Now"),
+    ("next", "Next"),
+    ("not_marked", "Not Marked Yet"),
+    ("if_time", "If there's time"),
+    ("done", "Done today"),
+)
+SCHEDULE_FORMAT_DEFAULT = {
+    "sections": ["now", "next", "not_marked", "if_time"],
+    "clock_12h": True,
+    "half_hour_blocks": True,
+    "hide_envelopes_in_now": True,
+    "ranges_only_before_gap": True,
+    "group_routines": True,
+}
+_SCHEDULE_FORMAT_OPTIONS = (
+    ("clock_12h", "12-hour clock", "Show 12-hour times instead of 24-hour times"),
+    ("half_hour_blocks", "Half-hour blocks", "Round flexible items to half-hour blocks"),
+    ("hide_envelopes_in_now", "Hide Work and Sleep in Now", "Show only active tasks and events in the Now section"),
+    ("ranges_only_before_gap", "End times only before a gap",
+     "Leave out end times when the next item starts right away"),
+    ("group_routines", "Group routine steps", "Combine steps of a routine under one heading"),
+)
+
+
+def _normalise_schedule_format(raw) -> dict:
+    valid = [tok for tok, _ in SCHEDULE_FORMAT_SECTIONS]
+    cfg = dict(SCHEDULE_FORMAT_DEFAULT)
+    cfg["sections"] = list(SCHEDULE_FORMAT_DEFAULT["sections"])
+    if not isinstance(raw, dict):
+        return cfg
+    if isinstance(raw.get("sections"), list):
+        seen = set()
+        cleaned = []
+        for tok in raw["sections"]:
+            if tok in valid and tok not in seen:
+                seen.add(tok)
+                cleaned.append(tok)
+        cfg["sections"] = cleaned
+    for key, _, _ in _SCHEDULE_FORMAT_OPTIONS:
+        if key in raw:
+            cfg[key] = bool(raw[key])
+    return cfg
+
+
+def schedule_format_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
+    """Configurable schedule message layout stored under the shared 'schedule.format' setting."""
+    group = Adw.PreferencesGroup(
+        title="Schedule format",
+        description="Choose which sections appear in schedule messages, their order, and how times are written.",
+    )
+    state = _normalise_schedule_format(ctx.get(SCHEDULE_FORMAT_KEY))
+    all_tokens = [tok for tok, _ in SCHEDULE_FORMAT_SECTIONS]
+    labels = dict(SCHEDULE_FORMAT_SECTIONS)
+    order = list(state["sections"]) + [tok for tok in all_tokens if tok not in state["sections"]]
+    enabled = {tok: (tok in state["sections"]) for tok in all_tokens}
+    options = {key: bool(state[key]) for key, _, _ in _SCHEDULE_FORMAT_OPTIONS}
+
+    def save() -> None:
+        ctx.set(SCHEDULE_FORMAT_KEY, {
+            "sections": [tok for tok in order if enabled[tok]],
+            **{key: bool(options[key]) for key, _, _ in _SCHEDULE_FORMAT_OPTIONS},
+        })
+
+    sections_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+    sections_box.add_css_class("boxed-list")
+    sections_box.set_margin_bottom(12)
+    group.add(sections_box)
+    group.sections_box = sections_box
+    group.section_rows = {}
+
+    def sync_order() -> None:
+        while (child := sections_box.get_first_child()) is not None:
+            sections_box.remove(child)
+        last = len(order) - 1
+        for idx, tok in enumerate(order):
+            entry = group.section_rows[tok]
+            entry["up"].set_sensitive(idx > 0)
+            entry["down"].set_sensitive(idx < last)
+            sections_box.append(entry["row"])
+
+    def move(tok: str, delta: int) -> None:
+        idx = order.index(tok)
+        target = idx + delta
+        if not (0 <= target < len(order)):
+            return
+        order[idx], order[target] = order[target], order[idx]
+        sync_order()
+        save()
+
+    for tok in all_tokens:
+        row = Adw.ActionRow(title=labels[tok])
+        up_btn = Gtk.Button(icon_name="go-up-symbolic", valign=Gtk.Align.CENTER,
+                            tooltip_text=f"Move {labels[tok]} up")
+        up_btn.add_css_class("flat")
+        down_btn = Gtk.Button(icon_name="go-down-symbolic", valign=Gtk.Align.CENTER,
+                              tooltip_text=f"Move {labels[tok]} down")
+        down_btn.add_css_class("flat")
+        sw = Gtk.Switch(active=enabled[tok], valign=Gtk.Align.CENTER)
+        sw.update_property([Gtk.AccessibleProperty.LABEL], [f"Show {labels[tok]}"])
+
+        up_btn.connect("clicked", lambda _b, t=tok: move(t, -1))
+        down_btn.connect("clicked", lambda _b, t=tok: move(t, 1))
+
+        def on_toggle(switch, _p, t=tok):
+            enabled[t] = switch.get_active()
+            save()
+
+        sw.connect("notify::active", on_toggle)
+        row.add_suffix(up_btn)
+        row.add_suffix(down_btn)
+        row.add_suffix(sw)
+        group.section_rows[tok] = {"row": row, "switch": sw, "up": up_btn, "down": down_btn}
+
+    sync_order()
+
+    group.option_rows = {}
+    for key, title, subtitle in _SCHEDULE_FORMAT_OPTIONS:
+        opt_row = Adw.SwitchRow(title=title, subtitle=subtitle, active=options[key])
+
+        def on_opt(r, _p, k=key):
+            options[k] = r.get_active()
+            save()
+
+        opt_row.connect("notify::active", on_opt)
+        group.add(opt_row)
+        group.option_rows[key] = opt_row
+
+    return group
+
+
 # --- calendars ---
 
 CALENDAR_CHOICES = [("mine", "Mine", "Your commitments: planned around"),

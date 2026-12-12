@@ -1477,6 +1477,54 @@ class SetupAndPreferencesTests(unittest.TestCase):
         group.units_row.set_selected(1)
         self.assertEqual(self.core.settings.get("timeline.free_units"), "hours")
 
+    def test_schedule_format_preferences_load_reorder_toggle_and_persist(self):
+        ctx = settings_rows.SettingsContext(self.core)
+        group = settings_rows.schedule_format_group(ctx)
+
+        # Defaults loaded cleanly
+        self.assertTrue(group.section_rows["now"]["switch"].get_active())
+        self.assertTrue(group.section_rows["next"]["switch"].get_active())
+        self.assertTrue(group.section_rows["not_marked"]["switch"].get_active())
+        self.assertTrue(group.section_rows["if_time"]["switch"].get_active())
+        self.assertFalse(group.section_rows["done"]["switch"].get_active())
+        self.assertFalse(group.section_rows["now"]["up"].get_sensitive())
+        self.assertFalse(group.section_rows["done"]["down"].get_sensitive())
+        for key in ("clock_12h", "half_hour_blocks", "hide_envelopes_in_now",
+                    "ranges_only_before_gap", "group_routines"):
+            self.assertTrue(group.option_rows[key].get_active(), key)
+
+        # Reorder: move "Not Marked Yet" up above "Next"
+        group.section_rows["not_marked"]["up"].emit("clicked")
+        saved = self.core.settings.get("schedule.format")
+        self.assertEqual(saved["sections"], ["now", "not_marked", "next", "if_time"])
+
+        # Toggle "Done today" on and "If there's time" off
+        group.section_rows["done"]["switch"].set_active(True)
+        group.section_rows["if_time"]["switch"].set_active(False)
+        saved = self.core.settings.get("schedule.format")
+        self.assertEqual(saved["sections"], ["now", "not_marked", "next", "done"])
+
+        # Toggle display options and verify persistence on reload
+        group.option_rows["clock_12h"].set_active(False)
+        group.option_rows["group_routines"].set_active(False)
+        saved = self.core.settings.get("schedule.format")
+        self.assertEqual(saved, {
+            "sections": ["now", "not_marked", "next", "done"],
+            "clock_12h": False,
+            "half_hour_blocks": True,
+            "hide_envelopes_in_now": True,
+            "ranges_only_before_gap": True,
+            "group_routines": False,
+        })
+
+        # Reopening Preferences loads the saved order and toggles
+        reloaded = settings_rows.schedule_format_group(settings_rows.SettingsContext(self.core))
+        titles = [r.get_title() for r in _rows(reloaded.sections_box)]
+        self.assertEqual(titles, ["Now", "Not Marked Yet", "Next", "Done today", "If there's time"])
+        self.assertFalse(reloaded.option_rows["clock_12h"].get_active())
+        self.assertFalse(reloaded.option_rows["group_routines"].get_active())
+        self.assertTrue(reloaded.option_rows["half_hour_blocks"].get_active())
+
     def test_each_calendar_is_mine_show_only_or_ignored(self):
         from unittest import mock
         self.core.scheduler.calendar_engine = mock.MagicMock()
