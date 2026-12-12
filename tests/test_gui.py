@@ -359,47 +359,57 @@ class DayViewTests(unittest.TestCase):
 
     def test_replan_routes_through_assistant_turn_and_handles_offline(self) -> None:
         from types import SimpleNamespace
-        from thirties.views.agenda import REPLAN_REQUEST, request_replan
+        from thirties.views.agenda import REPLAN_DIRECTIVE, plan_snapshot, replan_done_notice, request_replan
 
-        sent, toasts, shown = [], [], []
+        dispatched, toasts = [], []
+        busy = [False]
         manager = SimpleNamespace(
             brain=SimpleNamespace(inference_engine=MockInferenceEngine()),
             brain_name="frontier",
+            day_plan=self.plan,
         )
-        chat_panel = SimpleNamespace(is_busy=False, send_user_text=sent.append)
         view = DayView(self.plan)
         view.set_actions(
             lambda *_: "",
             on_replan=lambda: request_replan(
-                manager, self.sched.config, chat_panel, lambda: shown.append(True), toasts.append
+                manager, self.sched.config,
+                lambda prompt, pending, done, **kw: dispatched.append((prompt, pending, done, kw)),
+                toasts.append,
+                is_busy=busy[0],
             ),
         )
 
         with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False):
             view.agenda.replan_btn.emit("clicked")
-        self.assertEqual(shown, [True])
-        self.assertEqual(sent, [REPLAN_REQUEST])
+        self.assertEqual(len(dispatched), 1)
+        self.assertEqual(dispatched[0][0], REPLAN_DIRECTIVE)
         self.assertEqual(toasts, [])
 
-        # Busy chat: waits instead of queueing a duplicate replan
-        sent.clear()
-        chat_panel.is_busy = True
+        # Confirmation toast summarizes plan diffs deterministically (never raw model text)
+        before = plan_snapshot(manager)
+        self.assertEqual(replan_done_notice(before, manager), "Schedule kept as is.")
+        self.plan.spans.append(EventSpan("r_new", "Sort tools", at("15:00"), at("15:30"), SpanCategory.TASK))
+        self.assertEqual(replan_done_notice(before, manager), "Replanned today (1 change).")
+
+        # Busy guard: waits instead of queueing a duplicate replan
+        dispatched.clear()
+        busy[0] = True
         with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False):
             view.agenda.replan_btn.emit("clicked")
-        self.assertEqual(sent, [])
-        self.assertEqual(toasts[-1], "Wait for the current reply first.")
+        self.assertEqual(dispatched, [])
+        self.assertEqual(toasts[-1], "Wait for the current action to finish.")
 
-        # Offline fallback: shows a notice without crashing or sending
-        chat_panel.is_busy = False
+        # Unavailable fallback: shows an accurate notice without crashing or dispatching
+        busy[0] = False
         toasts.clear()
         manager.brain.inference_engine = SimpleNamespace(is_available=lambda: False)
         with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False), \
                 unittest.mock.patch("thirties_core.brains.brain_unavailable_reason",
                                     return_value="no connection right now"):
             view.agenda.replan_btn.emit("clicked")
-        self.assertEqual(sent, [])
+        self.assertEqual(dispatched, [])
         self.assertEqual(len(toasts), 1)
-        self.assertIn("offline", toasts[0].lower())
+        self.assertIn("no connection right now", toasts[0])
 
     def test_schedule_it_runs_assistant_in_background(self) -> None:
         from types import SimpleNamespace

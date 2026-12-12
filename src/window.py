@@ -603,14 +603,14 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         threading.Thread(target=worker, name="gui-directive", daemon=True).start()
 
     def _request_replan(self) -> None:
-        """Route Replan through an assistant turn so unmarked items and trade-offs are weighed in conversation."""
+        """Run Replan silently through the background assistant."""
         from thirties.views.agenda import request_replan
         request_replan(
             self.conv_manager,
             self.config,
-            self.chat_panel,
-            lambda: self.chat_toggle_btn.set_active(True),
+            self._run_background_directive,
             self._toast,
+            is_busy=self._directive_busy or getattr(self.chat_panel, "is_busy", False),
         )
 
     def _request_schedule_item(self, title: str) -> None:

@@ -72,7 +72,11 @@ def _day_text(d: Optional[date], today: Optional[date] = None) -> str:
 
 BEHIND_TITLE = "Not marked yet"
 BEHIND_TEXT = "Past their time with nothing said: not assumed done."
-REPLAN_REQUEST = "Please replan the rest of today from now, including any unmarked items still worth fitting in."
+REPLAN_DIRECTIVE = (
+    "UI action: Replan. Reorder remaining flexible items from now onward, deciding how to handle "
+    "unmarked past entries and tight stretches while keeping calendar appointments and bedtime intact. "
+    "Apply directly; reply with one brief confirmation."
+)
 
 
 def assistant_available(manager, config) -> tuple[bool, str]:
@@ -146,20 +150,49 @@ def request_schedule_item(
     return True
 
 
-def request_replan(manager, config, chat_panel, show_chat: Callable[[], None],
-                   notify: Callable[[str], None]) -> bool:
-    """Route clicking Replan through an assistant turn, falling back gracefully with a notice if offline."""
+def plan_snapshot(manager) -> Dict[str, tuple]:
+    """Non-envelope span timings keyed by id for diffing after replan."""
+    plan = getattr(manager, "day_plan", None) if manager is not None else None
+    if plan is None:
+        return {}
+    return {
+        s.id: (s.start_dt, s.end_dt, s.status)
+        for s in plan.spans
+        if not s.is_envelope
+    }
+
+
+def replan_done_notice(before: Dict[str, tuple], manager) -> str:
+    """Deterministic confirmation toast comparing plan spans before and after Replan (never raw model text)."""
+    after = plan_snapshot(manager)
+    changed = sum(1 for sid in (set(before) | set(after)) if before.get(sid) != after.get(sid))
+    if changed == 0:
+        return "Schedule kept as is."
+    if changed == 1:
+        return "Replanned today (1 change)."
+    return f"Replanned today ({changed} changes)."
+
+
+def request_replan(
+    manager,
+    config,
+    run_async: Callable[..., None],
+    notify: Callable[[str], None],
+    *,
+    is_busy: bool = False,
+) -> bool:
+    """Dispatch Replan as a background directive."""
     if manager is None:
         return False
-    if getattr(chat_panel, "is_busy", False):
-        notify("Wait for the current reply first.")
+    if is_busy:
+        notify("Wait for the current action to finish.")
         return False
     ok, why = assistant_available(manager, config)
     if not ok:
-        notify(f"Can't replan offline: {why}" if why else "Can't replan right now: the assistant isn't available.")
+        notify(f"Unable to replan: {why}" if why else "Unable to replan: assistant unavailable.")
         return False
-    show_chat()
-    chat_panel.send_user_text(REPLAN_REQUEST)
+    before = plan_snapshot(manager)
+    run_async(REPLAN_DIRECTIVE, "Replanning today…", lambda m: replan_done_notice(before, m))
     return True
 
 GUTTER = 60  # px: the block times' column, to the left of the cards
