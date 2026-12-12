@@ -336,10 +336,16 @@ class SourceLinks(HandsBase):
 
     # --- one line, a group of lines, a whole note ---
 
-    def test_single_line_source_acts_like_line(self):
+    def test_single_line_source_defaults_safely_and_direct_ticks_it(self):
         sp = self.place(source=f"l:{self.books}")
         self.assertEqual((sp.title, sp.task_id), ("Return library books", self.books))
-        self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        r = self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertIn("- [ ] Return library books", self.body("note-errands"))
+        self.assertIn("- [x] Return library books", self.body("note-today"))
+        self.assertTrue(any("stays open by default" in n for n in r["notes"]), r["notes"])
+        # Explicitly passing relation='direct' finishes the source line
+        self.call("undo", {"id": r["undo_id"]})
+        self.call("record", {"item": f"p:{sp.id}", "status": "done", "relation": "direct"})
         self.assertIn("- [x] Return library books", self.body("note-errands"))
 
     def test_slice_of_a_big_item_as_session_keeps_the_line_open(self):
@@ -396,6 +402,14 @@ class SourceLinks(HandsBase):
 
     # --- session vs direct on a single line ---
 
+    def test_menu_line_without_relation_stays_open_by_default(self):
+        bread = self.line_id("note-menu", "Bake rye bread")
+        sp = self.place(line=f"l:{bread}")
+        r = self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertIn("- [ ] Bake rye bread", self.body("note-menu"))
+        self.assertIn("- [x] Bake rye bread", self.body("note-today"))
+        self.assertTrue(any("stays open by default" in n for n in r["notes"]), r["notes"])
+
     def test_menu_line_as_session_stays_open(self):
         bread = self.line_id("note-menu", "Bake rye bread")
         sp = self.place(line=f"l:{bread}", relation="session")
@@ -404,20 +418,31 @@ class SourceLinks(HandsBase):
         self.assertIn("- [x] Bake rye bread", self.body("note-today"))
 
     def test_tick_source_false_leaves_the_line_open(self):
-        sp = self.place(line=f"l:{self.stamps}")
+        sp = self.place(line=f"l:{self.stamps}", relation="direct")
         self.call("record", {"item": f"p:{sp.id}", "status": "done", "tick_source": False})
         self.assertIn("- [ ] Buy stamps", self.body("note-errands"))
         self.assertIn("- [x] Buy stamps", self.body("note-today"))
 
-    def test_plain_line_still_ticks_as_before(self):
+    def test_plain_line_leaves_source_open_until_direct_or_tick_source(self):
         sp = self.place(line=f"l:{self.stamps}")
-        self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        r = self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertIn("- [ ] Buy stamps", self.body("note-errands"))
+        self.assertIn("- [x] Buy stamps", self.body("note-today"))
+        self.call("undo", {"id": r["undo_id"]})
+        self.call("record", {"item": f"p:{sp.id}", "status": "done", "tick_source": True})
         self.assertIn("- [x] Buy stamps", self.body("note-errands"))
 
     def test_record_relation_overrides_how_it_was_placed(self):
-        sp = self.place(line=f"l:{self.stamps}")
+        sp = self.place(line=f"l:{self.stamps}", relation="direct")
         self.call("record", {"item": f"p:{sp.id}", "status": "done", "relation": "session"})
         self.assertIn("- [ ] Buy stamps", self.body("note-errands"))
+
+    def test_line_only_record_leaves_source_open_by_default(self):
+        r = self.call("record", {"item": f"l:{self.stamps}", "status": "done"})
+        self.assertIn("- [ ] Buy stamps", self.body("note-errands"))
+        self.assertTrue(any("stays open by default" in n for n in r["notes"]), r["notes"])
+        self.call("record", {"item": f"l:{self.stamps}", "status": "done", "relation": "direct"})
+        self.assertIn("- [x] Buy stamps", self.body("note-errands"))
 
     def test_direct_done_closes_earlier_open_copies(self):
         yday = DAY - timedelta(days=1)

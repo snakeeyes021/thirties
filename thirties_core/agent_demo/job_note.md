@@ -53,7 +53,8 @@ report everything they touched.
   for the same thing. Tell them it exists after a change they didn't ask for.
 - An item can come from list lines that aren't one to one: `source` is one line (`l:…`), several (`[l:…, l:…]`)
   or a whole note (`n:…`), and `relation` says how: `direct` (the item is that work, so finishing it finishes
-  the line) or `session` (time spent on it, which leaves the line open).
+  the line) or `session` (time spent on it, which leaves the line open; omitted defaults safely to leaving the
+  source line open until you pass `relation: "direct"` or `tick_source: true`).
 - Their own list lines: tick, untick or edit them freely and name each one in your reply. Before removing a line
   they wrote, ask; the tool answers `needs_confirmation` and you call again with `"confirmed": true` once they've
   said yes.

@@ -68,19 +68,6 @@ def _save(ctx: VerbContext, span: EventSpan) -> None:
         _persist(ctx, span)
 
 
-def _kind_of(fx: Facts, span: Optional[EventSpan], home: Optional[LineInfo]) -> str:
-    """once | ongoing | daily from stored data only: the item's own stored kind, else its list's role."""
-    from thirties_core.kinds import ROLE_KIND
-
-    for title in [t for t in (span.title if span else "", home.text if home else "") if t]:
-        found = fx.store.get(title)
-        if found is not None and found.kind:
-            return found.kind
-    if home is not None and home.role in ROLE_KIND:
-        return ROLE_KIND[home.role]
-    return "once"
-
-
 def _ended(args: Dict[str, Any], day_start: datetime, now: datetime) -> Optional[datetime]:
     """When it ended, from exactly one of `ended_at`, `at` (a clock time) or `minutes_ago`."""
     given = [k for k in ("ended_at", "at", "minutes_ago") if args.get(k) is not None and args.get(k) != ""]
@@ -334,13 +321,14 @@ def _close_parent(ctx: VerbContext, child: Optional[Tuple[str, int, int, str]], 
 
 
 def _tick_today_copy(ctx: VerbContext, index: NoteIndex, span: EventSpan, home: Optional[LineInfo],
-                     notes: List[str]) -> None:
-    """Tick only the item's Today copy (a session), never a source line; a source that lives on Today stays open."""
+                     notes: List[str], *, allow_today_home: bool = False) -> None:
+    """Tick only the item's Today copy, never an external source line. When the item lives only on Today,
+    leave it open for an explicit session (`allow_today_home=False`)."""
     note = index.role_note("today")
     if note is None:
         return
     nid = str(note["id"])
-    if home is not None and home.note_id == nid:
+    if not allow_today_home and home is not None and home.note_id == nid:
         return
     text = today_line_for(ctx, span, index)
     if text and not stage_tick(ctx, nid, text, because="own_line", ticked=True) and not _joplin_on():
@@ -431,7 +419,6 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
     if span is None:
         return _record_line_only(args, ctx, plan, home, index, fx, now, notes, someone_else)
 
-    kind = _kind_of(fx, span, home)
     planned_window = (span.start_dt, span.end_dt)
     stored = SpanSources(db).get(span.id) or {"refs": [], "relation": ""}
     relation = args.get("relation") or stored["relation"]
@@ -469,15 +456,21 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
         _capture_context(ctx, plan, span, now)
         for_good = bool(args.get("for_good"))
         child = _today_child(ctx, index, span) if status == "done" else None
+        today_note = index.role_note("today")
+        today_nid = str(today_note["id"]) if today_note is not None else ""
+        finish_source = (tick_source is True) or (tick_source is None and (for_good or relation == "direct"))
         if status == "partial":
             notes.append("A session on it: its list line stays open.")
-        elif tick_source is False or (tick_source is None and not for_good
-                                      and (relation == "session" or (spread and relation != "direct"))):
-            # a session: the block and its Today copy are done; the source stays open until finished for good
-            _tick_today_copy(ctx, index, span, home, notes)
-            notes.append("A session on it: its source stays open.")
-        elif tick_source is None and not for_good and not relation and kind == "ongoing":
-            notes.append("A session on an ongoing item: its list line stays open.")
+        elif not finish_source:
+            # Safe default: tick only the Today copy; never guess from list roles whether to tick an external source.
+            today_only = home is not None and home.note_id == today_nid and not spread
+            explicit_session = relation == "session" or tick_source is False
+            _tick_today_copy(ctx, index, span, home, notes, allow_today_home=(today_only and not explicit_session))
+            has_external_source = spread or (home is not None and home.role != "routine" and home.note_id != today_nid)
+            if explicit_session:
+                notes.append("A session on it: its source stays open.")
+            elif has_external_source:
+                notes.append("Source line stays open by default; pass relation='direct' or tick_source=true to finish it.")
         else:
             if spread:
                 _tick_sources(ctx, index, span, refs, notes)
@@ -632,7 +625,6 @@ def _record_line_only(args: Dict[str, Any], ctx: VerbContext, plan: DayPlan, hom
         _tick_lines(ctx, index, None, home, home.text, notes, ticked=False)
         _unfile_if_filed(ctx, home.text, notes)
         return {"notes": notes}
-    kind = _kind_of(fx, None, home)
     started, ended, said_both = _times(args, plan.day_start, now, None)
     if started or ended:  # the time it took goes on the record as its own logged item
         usual = fx.store.get(home.text)
@@ -646,10 +638,14 @@ def _record_line_only(args: Dict[str, Any], ctx: VerbContext, plan: DayPlan, hom
         plan.spans.append(logged)
         _persist(ctx, logged)
     tick_source, relation = args.get("tick_source"), args.get("relation") or ""
-    if status == "partial" or tick_source is False or (
-            tick_source is None and not args.get("for_good")
-            and (relation == "session" or (not relation and kind == "ongoing"))):
+    for_good = bool(args.get("for_good"))
+    explicit_session = status == "partial" or tick_source is False or relation == "session"
+    finish_source = (tick_source is True) or (tick_source is None and (for_good or relation == "direct"))
+    if explicit_session:
         notes.append("A session on it: its list line stays open.")
+        return {"notes": notes}
+    if not finish_source and home.role != "today":
+        notes.append("Source line stays open by default; pass relation='direct' or tick_source=true to finish it.")
         return {"notes": notes}
     try:
         db.record_task_completed(home.id, plan.target_date)
