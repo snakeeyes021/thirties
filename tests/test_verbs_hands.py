@@ -506,5 +506,55 @@ class TodayParent(HandsBase):
         self.assertIn("- [ ] Kiln room", body)
 
 
+# ----------------------------------------------------------------------------
+# 6. replan: past items the assistant names (or all of them) move into the range
+# ----------------------------------------------------------------------------
+
+class ReplanPast(HandsBase):
+    clock = (14, 10)
+
+    def setUp(self):
+        super().setUp()
+        self.seed("memo", "Draft budget memo", _dt(10, 0), _dt(11, 0))
+        self.seed("garden", "Water garden", _dt(12, 0), _dt(12, 30))
+        self.seed("done", "Fold laundry", _dt(11, 0), _dt(11, 30), status=SpanStatus.DONE)
+        self.seed("later", "Call the bank", _dt(16, 0), _dt(16, 30))
+
+    def test_past_items_stay_by_default(self):
+        self.call("replan", {"mode": "relayout", "from": "15:00", "until": "19:00"})
+        self.assertEqual(self.db.get_span("memo").start_dt, _dt(10, 0))
+        self.assertEqual(self.db.get_span("garden").start_dt, _dt(12, 0))
+
+    def test_named_past_item_moves_into_the_range(self):
+        r = self.call("replan", {"mode": "relayout", "from": "15:00", "until": "19:00", "include": ["p:garden"]})
+        g = self.db.get_span("garden")
+        self.assertGreaterEqual(g.start_dt, _dt(15, 0))
+        self.assertLessEqual(g.end_dt, _dt(19, 0))
+        self.assertEqual(self.db.get_span("memo").start_dt, _dt(10, 0), "an item not named stays")
+        self.call("undo", {"id": r["undo_id"]})
+        self.assertEqual(self.db.get_span("garden").start_dt, _dt(12, 0))
+
+    def test_include_past_moves_every_unmarked_past_item(self):
+        r = self.call("replan", {"mode": "relayout", "from": "15:00", "until": "19:00", "include_past": True})
+        for sid in ("memo", "garden"):
+            sp = self.db.get_span(sid)
+            self.assertGreaterEqual(sp.start_dt, _dt(15, 0), sid)
+            self.assertLessEqual(sp.end_dt, _dt(19, 0), sid)
+        self.assertEqual(self.db.get_span("done").start_dt, _dt(11, 0), "a done item never moves")
+        spans = sorted((self.db.get_span(s) for s in ("memo", "garden", "later")), key=lambda s: s.start_dt)
+        for a, b in zip(spans, spans[1:]):
+            self.assertLessEqual(a.end_dt, b.start_dt, "moved items don't land on each other")
+        self.call("undo", {"id": r["undo_id"]})
+        self.assertEqual(self.db.get_span("memo").start_dt, _dt(10, 0))
+        self.assertEqual(self.db.get_span("garden").start_dt, _dt(12, 0))
+
+    def test_include_past_respects_keep_and_started(self):
+        self.call("record", {"item": "p:memo", "status": "started", "started_at": "10:05"})
+        self.call("replan", {"mode": "relayout", "from": "15:00", "until": "19:00", "include_past": True,
+                             "keep": ["p:garden"]})
+        self.assertEqual(self.db.get_span("garden").start_dt, _dt(12, 0))
+        self.assertEqual(self.db.get_span("memo").start_dt, _dt(10, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

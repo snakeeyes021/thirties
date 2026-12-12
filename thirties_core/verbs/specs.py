@@ -177,6 +177,7 @@ VERB_SPECS: List[Dict[str, Any]] = [
             "keep": {"type": "array", "items": _ITEM_ID},
             "priority": {"type": "array", "items": _ITEM_ID},
             "include": {"type": "array", "items": _ITEM_ID},
+            "include_past": {"type": "boolean", "default": False, "description": "Also move every unmarked item whose time is already over into the range."},
             "add": {
                 "type": "array",
                 "items": {

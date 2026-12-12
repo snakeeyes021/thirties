@@ -1476,6 +1476,13 @@ def v_replan(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
         if sp is not None and sp not in movable and not is_envelope(sp) and not is_calendar(sp) \
                 and sp.status == SpanStatus.PLANNED:
             movable.append(sp)
+    # include_past: every unmarked item whose time is over (started ones are under way, not unmarked)
+    if args.get("include_past"):
+        for sp in sorted(plan.spans, key=lambda x: x.start_dt):
+            if (sp not in movable and sp.id not in keep and not sp.shown_only and sp.status == SpanStatus.PLANNED
+                    and sp.category in PLANNABLE and not is_calendar(sp) and not is_envelope(sp)
+                    and sp.end_dt <= now and sp.actual_start is None):
+                movable.append(sp)
     movable_ids = {s.id for s in movable}
     unplaced: List[EventSpan] = []
     moved_ids: List[str] = []
