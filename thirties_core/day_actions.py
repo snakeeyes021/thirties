@@ -19,7 +19,6 @@ from thirties_core.clock import format_clock
 from thirties_core.models import DayPlan, EventSpan, SpanStatus
 
 START_EARLY = timedelta(hours=1)    # "Started work" shows from this long before Work's planned start
-END_LATE = timedelta(hours=3)       # "Finished work" stays this long after its planned end, if not said yet
 RELIABLE = ("reported", "checkin", "tracker")  # day_times.RELIABLE: times the user gave, not guessed
 
 WORK_START, WORK_END = "start", "end"
@@ -53,8 +52,8 @@ def work_step(plan: DayPlan, now: Optional[datetime]) -> Optional[Tuple[str, Eve
         return None
     if not _said(work, end=False) and planned_start - START_EARLY <= now < end:
         return WORK_START, work
-    if (_said(work, end=False) or now >= end) and now < end + END_LATE:
-        return WORK_END, work  # once started, or past its end with no start said: finishing is still worth saying
+    if (_said(work, end=False) or now >= end) and now < plan.day_end:
+        return WORK_END, work  # once started, or past its end with no start said: stays until recorded or day ends
     return None
 
 

@@ -54,7 +54,16 @@ class TestWorkButton(unittest.TestCase):
 
     def test_finished_work_even_when_the_start_was_never_said(self):
         self.assertEqual(work_step(self.t.day_plan, at("16:20"))[0], WORK_END)  # Work was until 4 PM
-        self.assertIsNone(work_step(self.t.day_plan, at("19:30")))  # long after: nothing to ask
+        self.assertEqual(work_step(self.t.day_plan, at("19:30"))[0], WORK_END)  # working late: still shown
+        self.assertEqual(work_step(self.t.day_plan, at("22:45"))[0], WORK_END)  # stays until diurnal day ends
+        self.assertIsNone(work_step(self.t.day_plan, self.t.day_plan.day_end))  # diurnal day over: no button
+
+    def test_finished_work_stays_visible_when_working_late_until_recorded(self):
+        self.t.execute(*work_call(WORK_START, at("09:40")))
+        self.assertEqual(work_step(self.t.day_plan, at("20:30"))[0], WORK_END)  # >3h after planned end
+        set_debug_time(at("20:30"))
+        self.t.execute(*work_call(WORK_END, at("20:30")))
+        self.assertIsNone(work_step(self.t.day_plan, at("20:35")))  # hidden once work end is recorded
 
     def test_no_work_no_button(self):
         work = next(s for s in self.t.day_plan.spans if s.category == SpanCategory.WORK)
