@@ -154,5 +154,64 @@ class RoutineNameAndWeek(HandsBase):
         self.assertEqual(r["error"]["code"], "bad_args")
 
 
+# ----------------------------------------------------------------------------
+# 2. routine place again: Today lines reused, links kept
+# ----------------------------------------------------------------------------
+
+class RoutinePlaceAgain(HandsBase):
+    PART1 = ["Check the kiln", "Wedge clay"]
+    PART2 = ["Sweep the studio", "Rinse the brushes"]
+
+    def place(self, start: str, steps: list) -> dict:
+        return self.call("routine", {"op": "place", "name": "Kiln room", "parts": [{"start": start, "steps": steps}]})
+
+    def assert_no_duplicate_lines(self):
+        lines = [ln.strip() for ln in self.lines("note-today")]
+        self.assertEqual(len(lines), len(set(lines)), f"duplicate Today lines:\n{self.body('note-today')}")
+
+    def test_parts_placed_separately_then_moved_leave_one_line_each(self):
+        self.place("10:00", self.PART1)
+        self.place("14:00", self.PART2)
+        moved = self.place("15:00", self.PART2)
+        self.assert_no_duplicate_lines()
+        body = self.body("note-today")
+        self.assertEqual(body.count("Kiln room"), 1, body)
+        for step in self.PART1 + self.PART2:
+            self.assertEqual(body.count(step), 1, body)
+            self.assertEqual(len([s for s in self.spans_titled(step) if s.status == SpanStatus.PLANNED]), 1)
+        sweep = next(s for s in self.spans_titled("Sweep the studio") if s.status == SpanStatus.PLANNED)
+        self.assertEqual(sweep.start_dt, _dt(15, 0))
+
+        # every step's Today line points at its routine-note line
+        from thirties_core.today import TodayLinks
+
+        links = TodayLinks(self.db)
+        for step in self.PART1 + self.PART2:
+            self.assertEqual(links.home_of(step)["home_id"], self.line_id("note-kiln", step))
+
+        # recording each step done ticks exactly its own Today line
+        for step in self.PART1 + self.PART2:
+            sp = next(s for s in self.spans_titled(step) if s.status == SpanStatus.PLANNED)
+            set_debug_time(sp.end_dt + timedelta(minutes=1))
+            self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+            self.assertIn(f"- [x] {step}", self.body("note-today"))
+        self.assertNotIn("- [ ] Check", self.body("note-today"))
+        self.assertNotIn("- [ ] Sweep", self.body("note-today"))
+        self.assertEqual(self.body("note-kiln"), KILN_BODY, "routine note must never be written")
+        self.assertTrue(moved["undo_id"])
+
+    def test_move_undo_round_trip(self):
+        self.place("10:00", self.PART1)
+        self.place("14:00", self.PART2)
+        before = self.body("note-today")
+        moved = self.place("16:00", self.PART2)
+        self.assertEqual(self.body("note-today"), before, "moving a part must not touch Today's lines")
+        self.call("undo", {"id": moved["undo_id"]})
+        sweep = [s for s in self.spans_titled("Sweep the studio") if s.status == SpanStatus.PLANNED]
+        self.assertEqual([s.start_dt for s in sweep], [_dt(14, 0)])
+        self.assertEqual(self.body("note-today"), before)
+        self.assert_no_duplicate_lines()
+
+
 if __name__ == "__main__":
     unittest.main()

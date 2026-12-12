@@ -623,7 +623,8 @@ def has_open_line(ctx: VerbContext, note_id: str, title: str, *, section: Option
     return False
 
 
-def open_line_titles(body: str, *, section: Optional[str] = None) -> List[str]:
+def open_line_titles(body: str, *, section: Optional[str] = None, nested: bool = False) -> List[str]:
+    """Open checklist lines (top-level only, unless `nested`), optionally only those under one heading."""
     out: List[str] = []
     inside = section is None
     for line in (body or "").splitlines():
@@ -633,7 +634,7 @@ def open_line_titles(body: str, *, section: Optional[str] = None) -> List[str]:
                 inside = h.group(1).strip().rstrip(":").lower() == section.lower()
             continue
         m = CHECKBOX_REGEX.match(line)
-        if m and inside and not m.group(1):
+        if m and inside and (nested or not m.group(1)):
             out.append(m.group(2).strip())
     return out
 
@@ -686,7 +687,7 @@ def today_line_for(ctx: VerbContext, span: EventSpan, index: NoteIndex) -> Optio
     if note is None:
         return None
     _, body = note_body(ctx, str(note["id"]))
-    opens = open_line_titles(body)
+    opens = open_line_titles(body, nested=True)  # a routine's steps sit nested under the routine's line
     wanted: List[str] = []
     try:
         from thirties_core.today import TodayLinks

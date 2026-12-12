@@ -594,22 +594,30 @@ class _RoutineRun:
         writer = self.ctx.writer_factory() if self.ctx.writer_factory else None
         if not today or writer is None or not getattr(writer, "allowed", False):
             return
-        scope = active_scope()
-        if scope is not None:
-            scope.tag_reason(f"n:{today}", "today_copy")
-        title = str(note.get("title") or "").strip()
-        titles = {t.strip().lower() for t, _ in self._checklist_of(today)}
-        if title.lower() not in titles:
-            writer.submit({"op": "add_task", "note_id": today, "title": title})
-        writer.submit({"op": "break_down", "note_id": today, "parent_title": title,
-                       "steps": [s.title for s in placed]})
+        from thirties_core.models import TaskItem
+        from thirties_core.today import TodayLinks, group_items
+        from thirties_core.verbs.plan import note_body
 
-    def _checklist_of(self, note_id: str) -> List[Tuple[str, bool]]:
-        from thirties_core.item_ids import checklist_lines
-        try:
-            return checklist_lines(self.lists.body_of(self.lists.note_by_id(note_id)))
-        except VerbError:
-            return []
+        title = str(note.get("title") or "").strip()
+        _, body = note_body(self.ctx, today)  # as this call sees it, earlier staged edits included
+        have = group_items({"body": body}, title)
+        have_keys = {t.strip().lower() for t in (have or [])}
+        # a step already under the routine's Today line keeps that line: placing it again moves only the plan item
+        missing = list(dict.fromkeys(s.title for s in placed if s.title.strip().lower() not in have_keys))
+        if missing:
+            scope = active_scope()
+            if scope is not None:
+                scope.tag_reason(f"n:{today}", "today_copy")
+            if have is None:
+                writer.submit({"op": "add_task", "note_id": today, "title": title})
+            writer.submit({"op": "break_down", "note_id": today, "parent_title": title, "steps": missing,
+                           "ticked_too": True})
+        links = TodayLinks(self.db)
+        for sp in placed:  # each step's Today line stands for its line in the routine note
+            if sp.task_id:
+                links.link(sp.title, TaskItem(id=sp.task_id, source_notebook="", title=sp.title,
+                                              is_checkbox_item=True, parent_note_id=str(note["id"]),
+                                              parent_note_title=title, list_role="routine"))
 
     # --- anchor ---
 
