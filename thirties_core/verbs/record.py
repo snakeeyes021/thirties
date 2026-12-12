@@ -79,11 +79,28 @@ def _kind_of(fx: Facts, span: Optional[EventSpan], home: Optional[LineInfo]) -> 
     return "once"
 
 
-def _times(args: Dict[str, Any], day_start: datetime, now: datetime, planned: Optional[Tuple[datetime, datetime]]
-           ) -> Tuple[Optional[datetime], Optional[datetime], bool]:
-    """(start, end, explicit_pair): parsed endpoints filled in from `minutes` or planned duration."""
+def _ended(args: Dict[str, Any], day_start: datetime, now: datetime) -> Optional[datetime]:
+    """When it ended, from exactly one of `ended_at`, `at` (a clock time) or `minutes_ago`."""
+    given = [k for k in ("ended_at", "at", "minutes_ago") if args.get(k) is not None and args.get(k) != ""]
+    if len(given) > 1:
+        raise bad(f"Give one of ended_at, at or minutes_ago, not {' and '.join(given)}.")
+    if not given:
+        return None
+    key = given[0]
+    if key == "minutes_ago":
+        ago = args["minutes_ago"]
+        if isinstance(ago, bool) or not isinstance(ago, int) or ago < 0:
+            raise bad(f"minutes_ago expects a whole number of minutes, 0 or more, got {ago!r}.")
+        return now.replace(second=0, microsecond=0) - timedelta(minutes=ago)
+    return parse_time(args[key], day_start)
+
+
+def _times(args: Dict[str, Any], day_start: datetime, now: datetime, planned: Optional[Tuple[datetime, datetime]],
+           known_start: Optional[datetime] = None) -> Tuple[Optional[datetime], Optional[datetime], bool]:
+    """(start, end, explicit_pair): parsed endpoints filled in from `minutes`, a start already recorded
+    (`known_start`, from record started/still_going), or the planned duration, in that order."""
     started = parse_time(args["started_at"], day_start) if args.get("started_at") else None
-    ended = parse_time(args["ended_at"], day_start) if args.get("ended_at") else None
+    ended = _ended(args, day_start, now)
     mins = timedelta(minutes=parse_minutes(args["minutes"])) if args.get("minutes") else None
     if _is_future(started, now) or _is_future(ended, now):
         raise VerbError(ERR_BAD_TIME, "That time is still ahead; record what has happened by now.")
@@ -92,6 +109,13 @@ def _times(args: Dict[str, Any], day_start: datetime, now: datetime, planned: Op
         ended = started + mins
     elif ended and started is None and mins:
         started = ended - mins
+    if started is None and known_start is not None and (ended is None or known_start < ended):
+        started = known_start  # its start is already on the record: keep it
+        if ended is not None:
+            said_both = True
+        elif planned is not None:
+            ended = max(started + timedelta(minutes=1),
+                        min(started + (planned[1] - planned[0]), now.replace(second=0, microsecond=0)))
     if started and ended and ended <= started:
         raise VerbError(ERR_BAD_TIME, "ended_at must be after started_at.")
     if planned is not None:
@@ -220,7 +244,8 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
     planned_window = (span.start_dt, span.end_dt)
 
     if status in ("done", "partial"):
-        started, ended, said_both = _times(args, plan.day_start, now, planned_window if not is_calendar(span) else None)
+        started, ended, said_both = _times(args, plan.day_start, now, planned_window if not is_calendar(span) else None,
+                                           known_start=span.actual_start)
         if is_calendar(span):
             length = span.end_dt - span.start_dt
             if started and not ended:

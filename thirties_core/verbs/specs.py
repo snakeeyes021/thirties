@@ -213,6 +213,8 @@ VERB_SPECS: List[Dict[str, Any]] = [
             "status": {"type": "string", "enum": ["done", "partial", "skipped", "started", "still_going", "open", "unknown"]},
             "started_at": _TIME,
             "ended_at": _TIME,
+            "at": {"type": "string", "description": "When it was finished, as a clock time ('14:30' or '2:30 PM'); same as ended_at."},
+            "minutes_ago": {"type": "integer", "minimum": 0, "maximum": 1440, "description": "It was finished this many minutes ago (0 = just now)."},
             "minutes": _MIN,
             "expected_end": _TIME,
             "by": {"type": "string", "enum": ["user", "someone_else"], "default": "user"},

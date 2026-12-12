@@ -213,5 +213,84 @@ class RoutinePlaceAgain(HandsBase):
         self.assert_no_duplicate_lines()
 
 
+# ----------------------------------------------------------------------------
+# 3. record: a past completion time, and a start already on the record
+# ----------------------------------------------------------------------------
+
+class RecordPastTimes(HandsBase):
+    clock = (16, 0)
+
+    def setUp(self):
+        super().setUp()
+        self.seed("memo", "Draft budget memo", _dt(14, 0), _dt(15, 0))
+        self.seed("other", "Fold laundry", _dt(15, 0), _dt(15, 30))
+
+    def test_at_sets_the_end(self):
+        r = self.call("record", {"item": "p:memo", "status": "done", "at": "2:30 PM"})
+        sp = self.db.get_span("memo")
+        self.assertEqual(sp.status, SpanStatus.DONE)
+        self.assertEqual(sp.actual_end, _dt(14, 30))
+        self.assertEqual(self.db.get_span("other").start_dt, _dt(15, 0), "no other item moves")
+        self.call("undo", {"id": r["undo_id"]})
+        sp = self.db.get_span("memo")
+        self.assertEqual((sp.status, sp.actual_end, sp.start_dt), (SpanStatus.PLANNED, None, _dt(14, 0)))
+
+    def test_at_in_24_hour_form(self):
+        self.call("record", {"item": "p:memo", "status": "done", "at": "15:20"})
+        self.assertEqual(self.db.get_span("memo").actual_end, _dt(15, 20))
+
+    def test_minutes_ago_sets_the_end(self):
+        self.call("record", {"item": "p:memo", "status": "done", "minutes_ago": 25})
+        self.assertEqual(self.db.get_span("memo").actual_end, _dt(15, 35))
+
+    def test_minutes_ago_zero_is_now(self):
+        self.call("record", {"item": "p:memo", "status": "done", "minutes_ago": 0})
+        self.assertEqual(self.db.get_span("memo").actual_end, _dt(16, 0))
+
+    def test_two_end_times_are_refused(self):
+        r = run("record", {"item": "p:memo", "status": "done", "at": "14:30", "minutes_ago": 5}, self.ctx)
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.db.get_span("memo").status, SpanStatus.PLANNED)
+
+    def test_future_at_is_refused(self):
+        r = run("record", {"item": "p:memo", "status": "done", "at": "17:30"}, self.ctx)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"]["code"], "bad_time")
+
+    def test_recorded_start_is_kept_when_the_end_is_given(self):
+        self.call("record", {"item": "p:memo", "status": "started", "started_at": "14:10"})
+        for key, value, end in (("ended_at", "15:40", _dt(15, 40)), ("at", "3:40 PM", _dt(15, 40)),
+                                ("minutes_ago", 20, _dt(15, 40))):
+            with self.subTest(key=key):
+                r = self.call("record", {"item": "p:memo", "status": "done", key: value})
+                sp = self.db.get_span("memo")
+                self.assertEqual(sp.actual_start, _dt(14, 10), "the recorded start must not move")
+                self.assertEqual(sp.actual_end, end)
+                self.assertEqual(sp.time_source, "reported")
+                self.call("undo", {"id": r["undo_id"]})
+                self.assertEqual(self.db.get_span("memo").actual_start, _dt(14, 10))
+                self.assertEqual(self.db.get_span("memo").status, SpanStatus.PLANNED)
+
+    def test_recorded_start_is_kept_with_no_times(self):
+        self.call("record", {"item": "p:memo", "status": "started", "started_at": "14:10"})
+        self.call("record", {"item": "p:memo", "status": "done"})
+        sp = self.db.get_span("memo")
+        self.assertEqual(sp.actual_start, _dt(14, 10))
+        self.assertEqual(sp.actual_end, _dt(15, 10))
+
+    def test_no_recorded_start_still_uses_planned_length(self):
+        self.call("record", {"item": "p:memo", "status": "done", "ended_at": "15:40"})
+        sp = self.db.get_span("memo")
+        self.assertEqual(sp.actual_start, _dt(14, 0))  # ran long from its planned start
+        self.assertEqual(sp.actual_end, _dt(15, 40))
+
+    def test_recorded_start_after_the_end_falls_back(self):
+        self.call("record", {"item": "p:memo", "status": "started", "started_at": "15:50"})
+        self.call("record", {"item": "p:memo", "status": "done", "at": "15:30"})
+        sp = self.db.get_span("memo")
+        self.assertEqual(sp.actual_end, _dt(15, 30))
+        self.assertLess(sp.actual_start, sp.actual_end)
+
+
 if __name__ == "__main__":
     unittest.main()
