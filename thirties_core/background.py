@@ -26,6 +26,7 @@ conversation, so the reply can come from either place.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -1310,9 +1311,16 @@ class BackgroundService:
         items = [t for t in tasks if getattr(t, "list_role", "") == "dropbox" and not getattr(t, "is_completed", False)]
         if not items:
             return
+        sig = hashlib.sha256("\n".join(sorted(str(t.id) for t in items)).encode("utf-8")).hexdigest()
+        key = f"dropbox_checked:{now.date().isoformat()}"
+        db = getattr(self.scheduler, "state_db", None)
+        if db is not None and db.get_sync_meta(key) == sig:
+            return
         facts = "Drop box items: " + "; ".join(f"l:{t.id} {t.title}" for t in items[:20])
-        from thirties_core.moments import run_moment
-        text = run_moment(manager, "dropbox", facts, now)
+        from thirties_core.moments import run_moment_result
+        text, transport_failed = run_moment_result(manager, "dropbox", facts, now)
+        if not transport_failed and db is not None:
+            db.set_sync_meta(key, sig)
         if text:
             self.send(text, "dropbox", now=now)
 

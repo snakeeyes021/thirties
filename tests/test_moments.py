@@ -105,6 +105,34 @@ class TestRunMomentResult(unittest.TestCase):
         self.assertEqual(text, "")
         self.assertFalse(failed)
 
+    def test_quiet_moment_rolls_back_messages_and_does_not_persist_them(self):
+        from tests.fixtures import DAY, at, make_scheduler
+        from thirties_core import morning
+        from thirties_core.astronomy import set_debug_time
+        from thirties_core.conversation import ConversationManager
+        from thirties_core.inference import MockInferenceEngine
+        from thirties_core.memory import ConversationStore
+        set_debug_time(at("14:00"))
+        self.addCleanup(set_debug_time, None)
+        sched = make_scheduler()
+        morning.mark_done(sched.state_db, DAY, at("08:00"), "in_conversation")
+        plan, pending = sched.build_day_plan(DAY)
+        engine = MockInferenceEngine()
+        mgr = ConversationManager(plan, [], pending, sched, inference_engine=engine, active_notes=[])
+        engine.set_next_response({"role": "assistant", "content": "Happy to help.", "tool_calls": []})
+        mgr.send_user_message("hello")
+        count_before = len(mgr.brain.messages)
+        engine.set_next_response({"role": "assistant", "content": QUIET, "tool_calls": []})
+        text, failed = run_moment_result(mgr, "dropbox", "Drop box items: l:d1 Check porch light")
+        self.assertEqual((text, failed), ("", False))
+        self.assertEqual(len(mgr.brain.messages), count_before)
+        self.assertFalse(any("[System check" in str(m.get("content", "")) for m in mgr.brain.messages))
+        self.assertFalse(any(m.get("content") == QUIET for m in mgr.brain.messages))
+        saved = ConversationStore(sched.state_db).latest_for_day(DAY)
+        self.assertIsNotNone(saved)
+        self.assertFalse(any("[System check" in str(m.get("content", "")) for m in saved.messages))
+        self.assertFalse(any(m.get("content") == QUIET for m in saved.messages))
+
 
 if __name__ == "__main__":
     unittest.main()

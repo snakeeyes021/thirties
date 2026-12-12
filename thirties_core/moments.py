@@ -48,6 +48,28 @@ MOMENT_TEXT: dict[str, str] = {
 }
 
 
+def _rollback_messages(manager: Any, before: int) -> None:
+    """Remove temporary moment messages from brain history and saved conversation."""
+    try:
+        brain_msgs = manager.brain.messages
+    except Exception:
+        return
+    if not isinstance(brain_msgs, list) or len(brain_msgs) <= before:
+        return
+    del brain_msgs[before:]
+    save = getattr(manager, "_save", None)
+    if callable(save) and getattr(manager, "conversation", None) is not None:
+        try:
+            turn_lock = getattr(manager, "turn_lock", None)
+            if turn_lock is not None:
+                with turn_lock:
+                    save()
+            else:
+                save()
+        except Exception as e:
+            logger.warning("Failed to persist moment rollback: %s", e)
+
+
 def run_moment_result(manager: Any, kind: str, facts: str, now: Any = None) -> tuple:
     """Hand one moment to the assistant. Returns (text, transport_failed).
     text is '' when quiet, empty, or failed. transport_failed is True only on transport errors (not quiet)."""
@@ -64,30 +86,38 @@ def run_moment_result(manager: Any, kind: str, facts: str, now: Any = None) -> t
         reply = manager.assistant_turn(body)
     except BrainUnavailable as e:
         logger.warning("Moment %s skipped (brain unavailable): %s", kind, e)
+        _rollback_messages(manager, before)
         return "", True
     except Exception as e:
         logger.warning("Moment %s failed: %s", kind, e)
+        _rollback_messages(manager, before)
         return "", True
     if not isinstance(reply, str):
+        _rollback_messages(manager, before)
         return "", True
     text = reply.strip()
     if text:
         if text == QUIET:
+            _rollback_messages(manager, before)
             return "", False
         if text.startswith(TRANSPORT_FAILURE_PREFIXES):
+            _rollback_messages(manager, before)
             return "", True
         return text, False
     # reply was '' (quiet, transport failure, or empty); distinguish by checking the new hidden message
+    transport_failed = False
     try:
         new_messages = manager.brain.messages[before:]
         for m in (new_messages if isinstance(new_messages, list) else []):
             if m.get("role") == "assistant" and m.get("hidden"):
                 content = m.get("content", "")
                 if isinstance(content, str) and content.strip().startswith(TRANSPORT_FAILURE_PREFIXES):
-                    return "", True
+                    transport_failed = True
+                    break
     except Exception:
         pass
-    return "", False
+    _rollback_messages(manager, before)
+    return "", transport_failed
 
 
 def run_moment(manager: Any, kind: str, facts: str, now: Any = None) -> str:

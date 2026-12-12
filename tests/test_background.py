@@ -603,3 +603,73 @@ class TestQuietOnce(unittest.TestCase):
         self.assertGreaterEqual(first_calls, 1, "model was not called at stretch_end")
         self.assertEqual(len(call_count), first_calls, "model was called again after quiet reply")
 
+
+class TestDropboxDeduplication(unittest.TestCase):
+    """Dropbox background check runs once per day per open item set, and [quiet] turns leave no history."""
+
+    def setUp(self):
+        set_debug_time(at("14:00"))
+        self.addCleanup(set_debug_time, None)
+        self.sched = make_scheduler()
+        self.sched.config.assistant.message_level = "medium"
+        joplin = MagicMock()
+        joplin.fetch_tasks.return_value, joplin.fetch_active_notes.return_value = [], []
+        self.desktop = []
+        self.engine = MockInferenceEngine()
+        self.svc = BackgroundService(self.sched.config, lambda t, b, k: self.desktop.append((k, b)),
+                                     scheduler=self.sched, joplin_engine=joplin,
+                                     inference_engine=self.engine, sync_engine=MagicMock())
+        self.svc.today = lambda: DAY
+
+    def test_same_items_checked_once_per_day_and_quiet_not_stored(self):
+        from thirties_core.memory import ConversationStore
+        from thirties_core.models import TaskItem
+        mgr = self.svc.manager()
+        mgr.tools.services.tasks.append(
+            TaskItem(id="db1", title="Replace flashlight batteries", source_notebook="Inbox", list_role="dropbox")
+        )
+        self.engine.set_next_response({"role": "assistant", "content": "[quiet]", "tool_calls": []})
+        self.svc.dropbox(at("14:00"))
+        self.assertEqual(len(self.engine.call_history), 1)
+        self.assertEqual(self.desktop, [])
+        self.assertFalse(any("[System check" in str(m.get("content", "")) for m in mgr.brain.messages))
+        saved = ConversationStore(self.sched.state_db).latest_for_day(DAY)
+        if saved is not None:
+            self.assertEqual(saved.messages, [])
+
+        # Same item set later the same afternoon (even after cooldown): skipped without calling the model
+        self.svc._last_dropbox = 0.0
+        self.svc.dropbox(at("14:35"))
+        self.assertEqual(len(self.engine.call_history), 1)
+
+        # Adding a new open item changes the signature, so dropbox runs again
+        mgr.tools.services.tasks.append(
+            TaskItem(id="db2", title="Order printer paper", source_notebook="Inbox", list_role="dropbox")
+        )
+        self.engine.set_next_response({"role": "assistant", "content": "[quiet]", "tool_calls": []})
+        self.svc._last_dropbox = 0.0
+        self.svc.dropbox(at("15:10"))
+        self.assertEqual(len(self.engine.call_history), 2)
+
+        # On a new day, the same item set is checked again
+        self.svc._last_dropbox = 0.0
+        self.engine.set_next_response({"role": "assistant", "content": "[quiet]", "tool_calls": []})
+        self.svc.dropbox(at("14:00", 1))
+        self.assertEqual(len(self.engine.call_history), 3)
+
+    def test_transport_failure_does_not_mark_dropbox_checked(self):
+        from thirties_core.models import TaskItem
+        from thirties_core.turns import BrainUnavailable
+        mgr = self.svc.manager()
+        mgr.tools.services.tasks.append(
+            TaskItem(id="db1", title="Sort receipts", source_notebook="Inbox", list_role="dropbox")
+        )
+        with patch.object(mgr.brain, "respond", side_effect=BrainUnavailable("offline")):
+            self.svc.dropbox(at("14:00"))
+        self.assertIsNone(self.sched.state_db.get_sync_meta(f"dropbox_checked:{DAY.isoformat()}"))
+        self.svc._last_dropbox = 0.0
+        self.engine.set_next_response({"role": "assistant", "content": "[quiet]", "tool_calls": []})
+        self.svc.dropbox(at("14:35"))
+        self.assertEqual(len(self.engine.call_history), 1)
+        self.assertTrue(self.sched.state_db.get_sync_meta(f"dropbox_checked:{DAY.isoformat()}"))
+
