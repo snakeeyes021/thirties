@@ -324,7 +324,9 @@ CREATE TABLE IF NOT EXISTS horizon_plan (
     period TEXT NOT NULL,
     slot TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL DEFAULT 'in',
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    sessions INTEGER NOT NULL DEFAULT 0,
+    minutes INTEGER NOT NULL DEFAULT 0
 );
 """
 

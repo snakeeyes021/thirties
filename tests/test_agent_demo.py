@@ -277,6 +277,17 @@ class TestTheVerbs(DemoCase):
             logged = [r["verb"] for r in conn.execute("SELECT verb FROM verb_calls WHERE verb = 'period' AND dry_run = 0")]
         self.assertEqual(len(logged), 2)
 
+    def test_period_pin_can_be_undone(self):
+        manager = self.manager()
+        c = calls.make_calls(manager, "[test] pin and undo")
+        item = self.call(c, "find", text="Mix the celadon batch")["data"]["items"][0]["id"]
+        pinned = self.call(c, "period", op="pin", period="week", items=[item])
+        self.assertTrue(pinned["ok"], pinned)
+        undone = self.call(c, "undo", id=pinned["undo_id"])
+        self.assertTrue(undone["ok"], undone)
+        shown = self.call(c, "period", op="show", period="week")
+        self.assertEqual(shown["data"]["items"], [])
+
     def test_epic_history_answers_for_the_agent(self):
         c = calls.make_calls(self.manager())
         out = self.call(c, "history", kind="epic")

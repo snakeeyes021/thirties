@@ -44,6 +44,7 @@ _DDL_ONLY_RE = re.compile(
     r"^\s*(?:(?:--[^\n]*\n|\s)*(?:CREATE|ALTER)\s+(?:TABLE|INDEX|TRIGGER|VIEW)\b[^;]*;\s*)+$",
     re.IGNORECASE,
 )
+_ALTER_TABLE_RE = re.compile(r'^\s*ALTER\s+TABLE\s+(?:main\.)?"?([A-Za-z_]\w*)"?\b', re.IGNORECASE)
 
 
 @dataclass
@@ -82,7 +83,11 @@ class _ScopedConnection:
         stripped = sql.strip().upper()
         if stripped in ("BEGIN", "BEGIN IMMEDIATE", "BEGIN DEFERRED", "BEGIN EXCLUSIVE", "COMMIT", "END", "END TRANSACTION"):
             return self._raw.cursor()
-        return self._raw.execute(sql, parameters)
+        cur = self._raw.execute(sql, parameters)
+        m = _ALTER_TABLE_RE.match(sql)
+        if m:
+            self._scope.refresh_triggers(force_tables={m.group(1)})
+        return cur
 
     def executemany(self, sql: str, seq_of_parameters: Any):
         return self._raw.executemany(sql, seq_of_parameters)
@@ -470,14 +475,21 @@ class VerbScope:
         self._token = _active_scope.set(self)
         return self
 
-    def refresh_triggers(self) -> None:
+    def refresh_triggers(self, force_tables: Optional[set] = None) -> None:
         assert self._raw is not None
+        force = set(force_tables or ())
         rows = self._raw.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         ).fetchall()
         for r in rows:
             tbl = str(r[0])
-            if tbl in EXCLUDED_TABLES or tbl in self._attached_tables:
+            if tbl in EXCLUDED_TABLES:
+                continue
+            if tbl in force:
+                for suf in ("i", "u", "d"):
+                    self._raw.execute(f'DROP TRIGGER IF EXISTS temp."cap_{tbl}_{suf}"')
+                self._attached_tables.discard(tbl)
+            elif tbl in self._attached_tables:
                 continue
             cols_info = self._raw.execute(f'PRAGMA table_info("{tbl}")').fetchall()
             if not cols_info:

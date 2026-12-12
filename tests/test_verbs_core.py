@@ -244,6 +244,19 @@ class VerbStep2Harness(unittest.TestCase):
         # Raw op injection path (write_op) is removed in favor of consolidated verbs.
         self.assertFalse(hasattr(demo_calls, "write_op"))
 
+    def test_alter_table_inside_scope_refreshes_capture_triggers(self):
+        with self.db._get_connection() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS sample_items (id TEXT PRIMARY KEY, name TEXT NOT NULL)")
+        with VerbScope(self.db_path, is_write=True, dry_run=False, now=_dt(9, 15), db=self.db) as scope:
+            with self.db._get_connection() as conn:
+                conn.execute("ALTER TABLE sample_items ADD COLUMN extra INTEGER NOT NULL DEFAULT 0")
+                conn.execute("INSERT INTO sample_items (id, name, extra) VALUES ('s1', 'Jar', 3)")
+            rows = [r for r in scope.captured_rows() if r["tbl"] == "sample_items"]
+            scope.commit()
+        self.assertEqual(len(rows), 1)
+        after = json.loads(rows[0]["after"])
+        self.assertEqual(after, {"id": "s1", "name": "Jar", "extra": 3})
+
 
 if __name__ == "__main__":
     unittest.main()
