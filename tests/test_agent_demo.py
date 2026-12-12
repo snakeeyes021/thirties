@@ -412,6 +412,79 @@ class TestTheMorningFacts(DemoCase):
         self.assertNotIn("Day not yet set up", text)
 
 
+class TestTheCarryOver(DemoCase):
+    """The first turn of a day brings a few durable lessons from the last days, and nothing else."""
+
+    def undone(self, n: int, days_ago: int = 1) -> None:
+        from thirties_core.verbs.journal import ensure_schema
+        ensure_schema(self.sched.state_db)
+        when = at("09:00", -days_ago).astimezone(timezone.utc).isoformat()
+        with self.sched.state_db._get_connection() as conn:
+            conn.execute("INSERT INTO verb_calls (undo_id, at, verb, args, origin, ok, summary, message) "
+                         "VALUES (?, ?, 'place', '{}', 'assistant', 1, ?, ?)",
+                         (f"u_c{n}", when, f"moved the jar task {n}", f"move jar task {n}"))
+            conn.execute("INSERT INTO corrections (at, undo_id, item_id, kind, via, field, assistant_set, user_set) "
+                         "VALUES (?, ?, ?, 'undo', 'undo', '', '', '')", (when, f"u_c{n}", f"p:{n}"))
+
+    def wrapper(self, last_end: str = "") -> str:
+        if last_end:
+            self.sched.state_db.set_sync_meta(agent_demo.LAST_END, last_end)
+        return agent_demo._wrapper(self.manager(), "", 0)
+
+    def test_the_first_turn_of_a_day_carries_recent_corrections_and_rules(self):
+        from thirties_core.memory import ProfileStore
+        self.undone(1)
+        ProfileStore(self.sched.state_db).append("Approved rules", "- R1: Keep the evening free (saved 2026-10-01)")
+        text = self.wrapper()
+        self.assertIn("## CARRY-OVER FROM RECENT DAYS", text)
+        carried = text.split("## CARRY-OVER FROM RECENT DAYS\n")[1]
+        self.assertIn("R1: Keep the evening free", carried)
+        self.assertIn("move jar task 1", carried)
+
+    def test_it_is_capped_at_a_few_lines(self):
+        for n in range(15):
+            self.undone(n)
+        carried = self.wrapper().split("## CARRY-OVER FROM RECENT DAYS\n")[1]
+        self.assertLessEqual(len(carried.strip().splitlines()), agent_demo.CARRY_LINES)
+
+    def test_older_corrections_stay_behind(self):
+        self.undone(1, days_ago=6)
+        self.assertNotIn("CARRY-OVER", self.wrapper())
+
+    def test_nothing_to_carry_means_no_section(self):
+        self.assertNotIn("CARRY-OVER", self.wrapper())
+
+    def test_a_later_turn_the_same_day_carries_nothing(self):
+        self.undone(1)
+        text = self.wrapper(last_end=at("08:30").astimezone(timezone.utc).isoformat())
+        self.assertNotIn("CARRY-OVER", text)
+
+    def test_a_turn_from_yesterday_still_counts_as_the_first_of_today(self):
+        self.undone(1)
+        text = self.wrapper(last_end=at("20:30", -1).astimezone(timezone.utc).isoformat())
+        self.assertIn("CARRY-OVER", text)
+
+
+class TestTheJobNote(unittest.TestCase):
+    NOTE = (workspace.HERE / "job_note.md").read_text()
+
+    def test_the_blueprint_comes_before_the_tools(self):
+        self.assertLess(self.NOTE.index("blueprint/"), self.NOTE.index("## The tools"))
+        self.assertIn("Never guess", self.NOTE)
+
+    def test_it_says_to_report_plainly_and_not_edit_when_only_asked_why(self):
+        self.assertIn("Don't walk back an accurate diagnosis", " ".join(self.NOTE.split()))
+        self.assertIn("asks for an explanation, not a change", self.NOTE)
+
+    def test_it_names_the_schedule_look_and_the_list_source_words(self):
+        for words in ('"scope":"schedule"', "If there's time", "`source`", "`relation`", "`direct`", "`session`",
+                      "Writing to `from-agent/` needs no asking"):
+            self.assertIn(words, self.NOTE)
+
+    def test_it_stays_short(self):
+        self.assertLess(len(self.NOTE.splitlines()), 90)
+
+
 class TestTheWorkspace(DemoCase):
 
     def test_the_job_note_and_the_one_command_are_put_in_place(self):

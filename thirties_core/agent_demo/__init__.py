@@ -34,6 +34,9 @@ UNDO_COMMAND = "/agent-undo"  # takes the agent's last change back (the app's ch
 LAST_END = "agent_demo_last_turn_end"  # the app's own record of when the last turn ended
 KIND = "gemini_run"  # how the conversation marks an agent's reply (route._store)
 MAX_SAID = 10
+CARRY_DAYS = 3   # how far back the first turn of a day looks for corrections worth carrying over
+CARRY_LINES = 8  # and how much of them it brings: lean, and only durable facts (what was undone or corrected)
+CARRY_RULES = 4  # of those lines, at most this many are saved rules
 
 
 def _truthy(value: Any) -> bool:
@@ -153,9 +156,45 @@ def _app_placements(db: Any, since: str, limit: int = 8) -> List[str]:
     return [f"The app changed: {r['summary']} [{r['undo_id']}]" for r in rows if r["summary"]]
 
 
+def _first_turn_of_the_day(manager: Any) -> bool:
+    """True when the last agent turn ended before this day began (or there has been none)."""
+    last = manager.scheduler.state_db.get_sync_meta(LAST_END)
+    if not last:
+        return True
+    try:
+        ended = datetime.fromisoformat(str(last))
+        if ended.tzinfo is None:
+            ended = ended.replace(tzinfo=timezone.utc)
+        return ended < manager.day_plan.day_start
+    except (ValueError, TypeError):
+        return True
+
+
+def _carry_over(manager: Any) -> str:
+    """What the last few days taught, in a handful of lines for the first turn of a day: the saved rules, then the
+    recent corrections (what was undone or changed back, and what they wanted instead). Facts only: nothing from a
+    passing mood, and never more than ``CARRY_LINES`` lines."""
+    db = manager.scheduler.state_db
+    rules: List[str] = []
+    try:
+        from thirties_core.memory import ProfileStore
+        rules = [ln.strip() for ln in ProfileStore(db).sections().get("Approved rules", "").splitlines()
+                 if ln.strip()][:CARRY_RULES]
+    except Exception as e:
+        logger.warning("Couldn't read the saved rules: %s", e)
+    corrections: List[str] = []
+    try:
+        from thirties_core.verbs.journal import format_corrections_for_context
+        corrections = format_corrections_for_context(db, days=CARRY_DAYS, limit=CARRY_LINES).splitlines()
+    except Exception as e:
+        logger.warning("Couldn't read the recent corrections: %s", e)
+    return "\n".join((rules + corrections)[:CARRY_LINES])
+
+
 def _wrapper(manager: Any, set_up: str, waiting: int) -> str:
-    """What goes before the person's words: where the state database is, what changed since the last turn, and the
-    recent corrections (verbs.journal), each under its own heading."""
+    """What goes before the person's words: where the state database is, what changed since the last turn, the
+    recent corrections (verbs.journal) and, on the first turn of a day, a short carry-over from the last few days,
+    each under its own heading."""
     db_path = getattr(manager.scheduler.state_db, "db_path", "")
     parts = [f"(From the app, not the user. The app's state database is {db_path}.)"]
     since = _since_last_turn(manager, set_up, waiting)
@@ -169,6 +208,10 @@ def _wrapper(manager: Any, set_up: str, waiting: int) -> str:
         corrections = ""
     if corrections:
         parts.append("## RECENT CORRECTIONS\n" + corrections)
+    if _first_turn_of_the_day(manager):
+        carried = _carry_over(manager)
+        if carried:
+            parts.append("## CARRY-OVER FROM RECENT DAYS\n" + carried)
     return "\n\n".join(parts) + "\n\n"
 
 
