@@ -3,7 +3,7 @@
 A personal assistant for your time. Thirties gathers your tasks and calendar into one place, lays the day out as 48 half-hour "thirties" anchored to sunrise and sunset, and lets you plan, re-plan and review the day in plain conversation. The aim is to take the work of *organizing the organizing* off you, the way a good executive assistant would.
 
 - A language model handles the conversation. Deterministic Python handles all time math, schedule state, invariants and integrations.
-- Thirties' own assistant is a small model that runs privately on your computer (the **SLM Brain**, Gemma). Because it is still in development, it is opt-in for now while Gemini (the **Frontier Brain**) serves as a temporary stand-in.
+- Thirties is built around a private assistant that runs locally on your computer (Gemma, in development), and also supports cloud assistants in Preferences.
 - Connected so far: Joplin (tasks and notes) and GNOME Evolution Data Server (calendar). More connectors are planned.
 
 Read [`AGENTS.md`](./AGENTS.md) for the mission and architecture, and [`docs/ROADMAP.md`](./docs/ROADMAP.md) for what's next.
