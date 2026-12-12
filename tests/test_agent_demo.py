@@ -240,6 +240,49 @@ class TestTheVerbs(DemoCase):
             origins = [r["origin"] for r in conn.execute("SELECT origin FROM verb_calls ORDER BY at")]
         self.assertIn("user_command", origins)
 
+    def test_the_calls_carry_the_plan_and_assistant_tools(self):
+        manager = self.manager()
+        c = calls.make_calls(manager)
+        self.assertIs(c.ctx.plan_tools, manager.tools)
+        self.assertIs(c.ctx.assistant_tools, manager.tools.assistant)
+        self.assertIsNotNone(c.ctx.assistant_tools)
+
+    def test_period_show_and_candidates_work_for_the_agent(self):
+        c = calls.make_calls(self.manager())
+        shown = self.call(c, "period", op="show", period="week")
+        self.assertTrue(shown["ok"], shown)
+        self.assertIn("items", shown["data"])
+        cands = self.call(c, "period", op="candidates", period="week")
+        self.assertTrue(cands["ok"], cands)
+        self.assertIn("candidates", cands["data"])
+
+    def test_period_pin_and_unpin_are_journaled(self):
+        manager = self.manager()
+        c = calls.make_calls(manager, "[test] pin the batch")
+        item = self.call(c, "find", text="Mix the celadon batch")["data"]["items"][0]["id"]
+        pinned = self.call(c, "period", op="pin", period="week", items=[item])
+        self.assertTrue(pinned["ok"], pinned)
+        self.assertTrue(pinned["undo_id"])
+        self.assertEqual(pinned["changed"][0]["kind"], "period")
+        self.assertEqual(c.writes, 1)
+        shown = self.call(c, "period", op="show", period="week")
+        self.assertEqual([row["title"] for row in shown["data"]["items"]], ["Mix the celadon batch"])
+        gone = self.call(c, "period", op="unpin", period="week", items=[item])
+        self.assertTrue(gone["ok"], gone)
+        self.assertTrue(gone["undo_id"])
+        self.assertEqual(c.writes, 2)
+        shown = self.call(c, "period", op="show", period="week")
+        self.assertEqual(shown["data"]["items"], [])
+        with self.sched.state_db._get_connection() as conn:
+            logged = [r["verb"] for r in conn.execute("SELECT verb FROM verb_calls WHERE verb = 'period' AND dry_run = 0")]
+        self.assertEqual(len(logged), 2)
+
+    def test_epic_history_answers_for_the_agent(self):
+        c = calls.make_calls(self.manager())
+        out = self.call(c, "history", kind="epic")
+        self.assertTrue(out["ok"], out)
+        self.assertIn("No epics yet", out["data"]["text"])
+
     def test_the_undo_command_with_nothing_to_undo_says_so(self):
         self.assertIn("nothing recent to undo", agent_demo.undo_last(self.manager()).lower())
 

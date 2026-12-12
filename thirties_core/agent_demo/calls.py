@@ -274,8 +274,10 @@ class Calls:
             api = getattr(joplin, "api_client", None) if joplin is not None else None
             return None if scheduler is None or api is None else JoplinWriter(scheduler.config, scheduler.state_db, api)
 
+        plan_tools = getattr(manager, "tools", None)  # what the brains hand the verbs (period, history, weather…)
         self.ctx = VerbContext(scheduler=scheduler, joplin_engine=joplin, writer_factory=writer, brain=BRAIN,
-                               turn_id=turn_id or uuid.uuid4().hex, message=message, origin=origin)
+                               turn_id=turn_id or uuid.uuid4().hex, message=message, origin=origin,
+                               plan_tools=plan_tools, assistant_tools=getattr(plan_tools, "assistant", None))
 
     def _db_path(self) -> Any:
         return getattr(self.manager.scheduler.state_db, "db_path", None)
