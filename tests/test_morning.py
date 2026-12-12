@@ -124,9 +124,9 @@ class TestMorningGather(unittest.TestCase):
         plan, pending = self.sched.build_day_plan(DAY)
         m = ConversationManager(plan, [], pending, self.sched, inference_engine=MockInferenceEngine(),
                                 active_notes=[])
-        summary = "Morning set up: Stretch (stretching, 5 items): usual time has passed, not placed."
+        summary = "Morning set up: Stretch (stretching, 5 items): usual time has passed — needs a time."
         facts = morning.gather(m, setup_summary=summary)
-        self.assertIn("usual time has passed, not placed", facts)
+        self.assertIn("usual time has passed — needs a time", facts)
         self.assertTrue(facts.startswith(summary))
 
     def test_gather_without_summary_does_not_error(self):
@@ -207,19 +207,19 @@ class TestRoutineSummaryUnplaced(unittest.TestCase):
 
     def test_unplaced_only_returns_nonblank(self):
         from thirties_core.routines import RoutineTools
-        state = {"placed": [], "unplaced": ["Stretch (neck, back): usual time has passed, not placed"],
+        state = {"placed": [], "unplaced": ["Stretch (neck, back): usual time has passed — needs a time"],
                  "moved": [], "on_today": []}
         s = RoutineTools.summary(state)
-        self.assertIn("usual time has passed, not placed", s)
+        self.assertIn("usual time has passed — needs a time", s)
         self.assertTrue(s.strip(), "summary should be non-empty when there are unplaced items")
 
     def test_unplaced_included_alongside_placed(self):
         from thirties_core.routines import RoutineTools
-        state = {"placed": ["Tea 8:00 AM"], "unplaced": ["Stretch: usual time has passed, not placed"],
+        state = {"placed": ["Tea 8:00 AM"], "unplaced": ["Stretch: usual time has passed — needs a time"],
                  "moved": [], "on_today": []}
         s = RoutineTools.summary(state)
         self.assertIn("Tea", s)
-        self.assertIn("usual time has passed, not placed", s)
+        self.assertIn("usual time has passed — needs a time", s)
 
     def test_set_up_day_unplaced_reaches_gather(self):
         """set_up_day returns unplaced text when usual time passed; gather() forwards it to the assistant."""
@@ -227,7 +227,7 @@ class TestRoutineSummaryUnplaced(unittest.TestCase):
         from thirties_core.conversation import ConversationManager
         from thirties_core.routines import RoutineTools
         # Directly verify: summary with unplaced appears in gather() output
-        state = {"placed": [], "unplaced": ["Morning routine: usual time has passed, not placed"],
+        state = {"placed": [], "unplaced": ["Morning routine: usual time has passed — needs a time"],
                  "moved": [], "on_today": []}
         summary = RoutineTools.summary(state)
         self.assertTrue(summary, "summary must be non-empty")
@@ -235,7 +235,7 @@ class TestRoutineSummaryUnplaced(unittest.TestCase):
         m = ConversationManager(plan, [], pending, self.sched,
                                 inference_engine=MockInferenceEngine(), active_notes=[])
         facts = morning.gather(m, setup_summary=summary)
-        self.assertIn("usual time has passed, not placed", facts)
+        self.assertIn("usual time has passed — needs a time", facts)
 
     def setUp(self):
         set_debug_time(at("10:00"))

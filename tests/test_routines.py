@@ -260,6 +260,74 @@ class TestNaturalParts(RoutineCase):
         self.assertEqual(thirty_of(self.spans(self.t, "Shower")[0].start_dt), at("09:30"))  # in the second thirty
 
 
+class TestDueSetupFacts(RoutineCase):
+    """What's due today as plain facts for whoever builds the day: nothing is placed, nothing is dropped."""
+
+    def facts(self, tools=None):
+        t = tools or self.t
+        return t.assistant.routines.due_setup_facts(t.day_plan, t._now())
+
+    def test_a_due_routine_and_the_anchors_are_listed_with_their_usual_facts(self):
+        self.place_the_users_way()
+        self.t.execute("set_anchor", {"title": "Fish food", "time": "5:00 PM", "fixed": True})
+        self.t.execute("set_anchor", {"title": "Dinner", "time": "6:00 PM", "duration": "1 hour"})
+        set_debug_time(at("07:30", 1))
+        t2 = self.tools_for(TOMORROW)
+        out = self.facts(t2)
+        line_with(out, "Studio opening", "9:00 AM", "Make coffee", "3:00 PM", "Make bed")
+        line_with(out, "Fish food", "5:00 PM", "30m", "fixed")
+        line_with(out, "Dinner", "6:00 PM", "1h")
+        self.assertNotIn("passed", out)
+
+    def test_it_places_nothing_and_writes_nothing(self):
+        self.place_the_users_way()
+        set_debug_time(at("07:30", 1))
+        t2 = self.tools_for(TOMORROW)
+        before = [(s.id, s.title) for s in t2.day_plan.spans]
+        body = self.body("n_today")
+        self.facts(t2)
+        self.assertEqual([(s.id, s.title) for s in t2.day_plan.spans], before)
+        self.assertEqual(self.body("n_today"), body)
+        self.assertEqual(t2.assistant.routines.set_up_state(TOMORROW), {})  # the day isn't marked as set up
+
+    def test_a_usual_time_that_has_passed_is_said_not_dropped(self):
+        self.place_the_users_way()
+        set_debug_time(at("11:00", 1))
+        t2 = self.tools_for(TOMORROW)
+        out = self.facts(t2)
+        line_with(out, "Studio opening", "9:00 AM", "that time has passed", "3:00 PM")
+        self.assertNotIn("not placed", out)
+
+    def test_a_late_anchor_is_still_listed_with_its_time(self):
+        self.t.execute("set_anchor", {"title": "Lunch", "time": "12:00 PM"})
+        set_debug_time(at("13:00"))
+        out = self.facts()
+        line_with(out, "Lunch", "12:00 PM", "that time has passed")
+
+    def test_what_is_already_on_the_plan_is_left_out(self):
+        self.t.execute("set_anchor", {"title": "Lunch", "time": "12:00 PM"})
+        self.t.assistant.routines.set_up_current()
+        self.assertNotIn("Lunch", self.facts())
+
+    def test_an_anchor_not_due_today_is_left_out(self):
+        self.t.execute("set_anchor", {"title": "Lunch", "time": "12:00 PM", "days": "weekends"})
+        self.assertNotIn("Lunch", self.facts())
+
+    def test_set_up_day_still_works_for_direct_callers(self):
+        self.t.execute("set_anchor", {"title": "Lunch", "time": "12:00 PM"})
+        out = self.t.assistant.routines.set_up_current()
+        self.assertIn("Lunch at 12:00 PM", out)
+        self.assertEqual(self.spans(self.t, "Lunch")[0].start_dt, at("12:00"))
+
+    def test_the_unplaced_wording_asks_for_a_time(self):
+        self.place_the_users_way()
+        set_debug_time(at("15:40", 1))
+        t2 = self.tools_for(TOMORROW)
+        out = t2.assistant.routines.set_up_current()
+        self.assertIn("usual time has passed — needs a time", out)
+        self.assertNotIn("not placed", out)
+
+
 class TestDailyAnchors(RoutineCase):
 
     def setUp(self):

@@ -4,8 +4,9 @@ A turn is the person's messages, the agent's reply and whatever it changed throu
 stored in the day's conversation like any other turn, so the app and Telegram show the same thing.
 
 The app's bookkeeping runs as it does for any turn (``before_the_agent``): the "user wrote" stamp that the
-background reads (the user is up; check-ins hold off while they talk), the morning reset, and the day's routines
-and anchors placed before the agent looks. When the agent sets the plan for the day being lived, the morning counts
+background reads (the user is up; check-ins hold off while they talk) and the morning reset. The day's due routines
+and anchors are handed over as facts (usual times, lengths, fallbacks), never placed behind the agent's back: where
+and whether they go is the agent's call. When the agent sets the plan for the day being lived, the morning counts
 as done, so no second morning is built over it.
 
 When the agent can't be reached (no program, no account folder, its usage limit, an error), the usual assistant
@@ -58,11 +59,11 @@ def ignored_notes(manager: Any):
 
 def before_the_agent(manager: Any) -> str:
     """What a usual turn does before its model looks: the lists re-read, the user's message stamped (the user is
-    up; check-ins hold off while they talk), the morning reset on the first turn of the day (yesterday's routine
-    ticks cleared), and the day's routines and anchors put on, once a day, where they usually go
-    (routines.set_up_current, as before a usual turn). Meals, appointments, what's pressing and free-time picks are
-    left for the agent to fit in. None of these steps reads the user's words. Returns what the set-up put on (its
-    own short summary), or ''."""
+    up; check-ins hold off while they talk) and the morning reset on the first turn of the day (yesterday's routine
+    ticks cleared). Nothing is placed: the day's due routines and anchors come back as facts
+    (routines.due_setup_facts) for the agent to place when it builds the day, with meals, appointments, what's
+    pressing and free-time picks. None of these steps reads the user's words. Returns those facts while the morning
+    isn't done, or ''."""
     manager.reload_backlog()  # anything older is from before this turn (and the privacy shield learns the lists)
     if manager.scheduler is None:
         return ""
@@ -72,15 +73,16 @@ def before_the_agent(manager: Any) -> str:
         return ""
     from thirties_core import morning
     plan = manager.day_plan
-    if manager.tools.is_current(plan) and not morning.is_done(manager.scheduler.state_db, plan.target_date):
-        try:  # the morning reset, as the usual first turn runs it (morning.prepare): once a day, by its own record
-            assistant.start_the_day(plan.target_date)
-        except Exception as e:
-            logger.warning("The morning reset failed: %s", e)
-    try:  # the routines and anchors, as before a usual turn: once a day, by its own record (day_set_up)
-        return assistant.routines.set_up_current() or ""
+    if not manager.tools.is_current(plan) or morning.is_done(manager.scheduler.state_db, plan.target_date):
+        return ""
+    try:  # the morning reset, as the usual first turn runs it (morning.prepare): once a day, by its own record
+        assistant.start_the_day(plan.target_date)
     except Exception as e:
-        logger.warning("Setting up the day failed: %s", e)
+        logger.warning("The morning reset failed: %s", e)
+    try:  # what's due, as facts: nothing is put on the plan here
+        return assistant.routines.due_setup_facts(plan, _now(manager)) or ""
+    except Exception as e:
+        logger.warning("Reading what's due today failed: %s", e)
         return ""
 
 

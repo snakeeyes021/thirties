@@ -376,6 +376,42 @@ class TestTheTurn(DemoCase):
         self.assertIsNone(done)
 
 
+class TestTheMorningFacts(DemoCase):
+    """Due routines and anchors reach the agent as facts; the app places nothing behind its back."""
+
+    def anchored(self) -> ConversationManager:
+        manager = self.manager()
+        manager.tools.execute("set_anchor", {"title": "Feed the fish", "time": "5:00 PM", "fixed": True})
+        return manager
+
+    def test_before_the_agent_hands_over_what_is_due_and_places_nothing(self):
+        manager = self.anchored()
+        facts = route.before_the_agent(manager)
+        self.assertIn("Feed the fish", facts)
+        self.assertIn("5:00 PM", facts)
+        self.assertNotIn("Feed the fish", [s.title for s in manager.tools.day_plan.spans])
+        self.assertEqual(manager.tools.assistant.routines.set_up_state(manager.day_plan.target_date), {})
+
+    def test_the_facts_come_again_until_the_morning_is_done(self):
+        from thirties_core import morning
+        manager = self.anchored()
+        self.assertIn("Feed the fish", route.before_the_agent(manager))
+        self.assertIn("Feed the fish", route.before_the_agent(manager))
+        morning.mark_done(self.sched.state_db, manager.day_plan.target_date, at("11:10"), "in_conversation")
+        self.assertEqual(route.before_the_agent(manager), "")
+
+    def test_the_wrapper_says_the_day_is_not_yet_set_up(self):
+        manager = self.anchored()
+        text = agent_demo._wrapper(manager, "Daily anchors: Feed the fish (usually 5:00 PM, 30m, fixed).", 0)
+        self.assertIn("Day not yet set up — due today (for you to place when building the day): Daily anchors: "
+                      "Feed the fish", text)
+        self.assertNotIn("The app set up the day", text)
+
+    def test_the_wrapper_has_no_set_up_line_when_nothing_is_due(self):
+        text = agent_demo._wrapper(self.manager(), "", 0)
+        self.assertNotIn("Day not yet set up", text)
+
+
 class TestTheWorkspace(DemoCase):
 
     def test_the_job_note_and_the_one_command_are_put_in_place(self):

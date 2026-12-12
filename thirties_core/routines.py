@@ -884,6 +884,55 @@ class RoutineTools:
             out = (out + " " + unplaced_line) if out else unplaced_line
         return out
 
+    def due_setup_facts(self, plan: Optional["DayPlan"] = None, now: Optional[datetime] = None) -> str:
+        """What's due today and not on the plan yet, as plain facts for whoever builds the day: each due routine with
+        its parts, their usual times and fallbacks, and each daily anchor with its usual time, length and whether it's
+        fixed. A usual time that has already passed is said so, never dropped: choosing a time is the builder's call.
+        Read-only: nothing is placed or written. '' when nothing is due."""
+        plan = plan or self.pt.day_plan
+        if self.db is None or self.pt.scheduler is None or plan is None:
+            return ""
+        now = now or self.pt._now()
+        on_plan = {s.title.strip().lower() for s in plan.spans if s.status != SpanStatus.SKIPPED}
+        from thirties_core.away_periods import kept_steps, paused_on
+        book = self.book()
+        routines: List[str] = []
+        for note in self.a._routines():
+            r = book.get(note["id"], note["title"])
+            if not is_due(r, plan.target_date, self.gen, self.last_done(note, r)) \
+                    or paused_on(self.db, note["title"], plan.target_date):
+                continue
+            parts, _ = self.parts_for(note, r, plan.target_date)
+            if not parts:
+                routines.append(f"{note['title']} (no usual time yet)")
+                continue
+            bits = []
+            for part in parts:
+                items = kept_steps(self.db, plan.target_date, part["items"])
+                if not items or all(str(i).strip().lower() in on_plan for i in items):
+                    continue
+                start = self._part_start(plan, part["at"])
+                passed = start is not None and start + timedelta(minutes=30) <= now
+                bits.append(f"{', '.join(str(i) for i in items)}, usually {_clock_of(part['at'])}"
+                            + (", that time has passed" if passed else "") + self._fallback_words(part, plan))
+            if bits:
+                routines.append(f"{note['title']} ({'; '.join(bits)})")
+        anchors: List[str] = []
+        for anchor in book.anchors():
+            if not anchor.on(plan.target_date) or anchor.key in on_plan or paused_on(self.db, anchor.title,
+                                                                                    plan.target_date):
+                continue
+            start = _at(anchor.at, plan.day_start)
+            passed = start + timedelta(minutes=anchor.minutes) <= now
+            anchors.append(f"{anchor.title} (usually {_clock_of(anchor.at)}, {format_duration(anchor.minutes)}"
+                           + (", fixed" if anchor.fixed else "") + (", that time has passed" if passed else "") + ")")
+        out = []
+        if routines:
+            out.append("Routines: " + "; ".join(routines) + ".")
+        if anchors:
+            out.append("Daily anchors: " + "; ".join(anchors) + ".")
+        return " ".join(out)
+
     def _spot(self, plan: "DayPlan", at: str, now: datetime, minutes: int = 30) -> Tuple[Optional[datetime], str]:
         """Where a part (or anchor) goes today: its usual time only (or after morning sleep ends).
         If its usual time has already passed, returns (None, '') without relocating it."""
@@ -964,7 +1013,7 @@ class RoutineTools:
             start, _ = self._spot(plan, part["at"], now)
             if start is None:
                 state["unplaced"].append(
-                    f"{note['title']} ({', '.join(str(i) for i in part['items'])}): usual time has passed, not placed"
+                    f"{note['title']} ({', '.join(str(i) for i in part['items'])}): usual time has passed — needs a time"
                 )
                 continue
             planned_titles = {s.title.strip().lower() for s in plan.spans if s.status != SpanStatus.SKIPPED}
