@@ -59,6 +59,7 @@ _ALL = [
     Setting("calendar.modes", "shared"),  # per calendar: mine / show only / ignore (by name: uids differ per device)
     Setting("telegram.mirror_desktop", "shared"),
     Setting("timeline.free_units", "shared"),  # free time in "blocks" or "hours" (timeline_layout.py)
+    Setting("schedule.format", "shared"),      # how the schedule text is laid out (schedule_format.py)
     Setting("assistant.morning_message_at", "shared"),
     Setting("assistant.morning_message_items", "shared"),
     Setting("assistant.after_change", "shared"),

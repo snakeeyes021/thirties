@@ -14,7 +14,7 @@ from thirties_core.astronomy import set_debug_time
 from thirties_core.memory import ConversationStore
 from thirties_core.models import EventSpan, SpanCategory, SpanStatus
 from thirties_core.plan_tools import PlanTools
-from thirties_core.verbs import VerbContext
+from thirties_core.verbs import VerbContext, run as run_verb
 from thirties_core.verbs import ops
 from thirties_core.verbs.read import v_history, v_look
 
@@ -94,6 +94,15 @@ class HistoryTests(ReadVerbCase):
         out = self.history(kind="conversation", id=conv.id)
         self.assertEqual([m["text"] for m in out["messages"]], ["hello there", "hi"])
         self.assertEqual(out["total"], 2)
+
+    def test_conversation_paging_works_through_verb_dispatch(self):
+        cid = self._conversation(15)
+        res = run_verb("history", {"kind": "conversation", "id": cid, "offset": 2, "limit": 5}, self.ctx)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(len(res["data"]["messages"]), 5)
+        self.assertEqual(res["data"]["offset"], 2)
+        self.assertEqual(res["data"]["total"], 30)
+        self.assertTrue(res["data"]["truncated"])
 
 
 class LeftoverTests(ReadVerbCase):

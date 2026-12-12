@@ -22,7 +22,7 @@ from thirties_core.schedule_format import (
     schedule_data,
     validate_format,
 )
-from thirties_core.verbs import VerbContext
+from thirties_core.verbs import VerbContext, run as run_verb
 from thirties_core.verbs.read import v_look
 
 
@@ -46,8 +46,10 @@ class FormatCase(unittest.TestCase):
 
 class SettingTests(FormatCase):
     def test_defaults(self):
+        from thirties_core.settings import SETTINGS
         self.assertEqual(load_schedule_format(self.db), DEFAULT_SCHEDULE_FORMAT)
         self.assertEqual(SETTING_KEY, "schedule.format")
+        self.assertEqual(SETTINGS[SETTING_KEY].scope, "shared")
         self.assertEqual([t for t, _ in SECTION_TOKENS], ["now", "next", "not_marked", "if_time", "done"])
 
     def test_save_and_load_round_trip(self):
@@ -238,6 +240,16 @@ class LookScopeTests(FormatCase):
         plan = self.plan()
         d = schedule_data(plan, at("10:10"))
         self.assertEqual(d["text"], render_schedule(plan, at("10:10")))
+
+    def test_look_schedule_works_through_verb_dispatch(self):
+        set_debug_time(at("10:10"))
+        self.add("a", "Review the notes", "10:00", "10:30")
+        plan, pending = self.sched.build_day_plan(DAY)
+        pt = PlanTools(plan, pending, self.sched)
+        ctx = VerbContext(scheduler=self.sched, brain="gemini", plan_tools=pt, assistant_tools=pt.assistant)
+        res = run_verb("look", {"scope": "schedule"}, ctx)
+        self.assertTrue(res["ok"], res)
+        self.assertIn("Review the notes", res["data"]["text"])
 
 
 if __name__ == "__main__":

@@ -40,12 +40,12 @@ VERB_SPECS: List[Dict[str, Any]] = [
     {
         "name": "look",
         "read_only": True,
-        "description": "Read-only view of a day: plan items with flexibility marks, after-now slice, unmarked items, open time stretches, leftovers, calendar invites, or if-there's-time items.",
+        "description": "Read-only view of a day: plan items with flexibility marks, after-now slice, unmarked items, open time stretches, leftovers, calendar invites, if-there's-time items, or formatted schedule.",
         "schema": _read_schema({
             "day": {**_DAY, "default": "today"},
             "scope": {
                 "type": "string",
-                "enum": ["plan", "after_now", "unmarked", "open_time", "leftovers", "calendar", "if_time", "not_yours"],
+                "enum": ["plan", "after_now", "unmarked", "open_time", "leftovers", "calendar", "if_time", "not_yours", "schedule"],
                 "default": "plan",
             },
             "min_minutes": _MIN,
@@ -87,6 +87,8 @@ VERB_SPECS: List[Dict[str, Any]] = [
             "from": _DAY,
             "to": _DAY,
             "days": {"type": "integer", "minimum": 1, "maximum": 365},
+            "offset": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200},
         }, required=["kind"]),
     },
     {
