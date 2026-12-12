@@ -156,6 +156,16 @@ class ActionsTest(Base):
         self.assertIn("- [ ] Call the bank", self.body("n_errands"))  # a drop never touches its own list
         self.assertEqual(if_time.items(self.api.notes["n_today"]), [])
 
+    def test_skip_removes_from_today_without_deferring_or_dropping(self):
+        from thirties_core.carry import OpenPool
+        from thirties_core.day_lists import AheadLists
+        out = self.t.execute("if_there_is_time", {"item": "Call the bank", "action": "skip"})
+        self.assertIn("off today's", out)
+        self.assertNotIn("Call the bank", self.body("n_today"))
+        self.assertIn("- [ ] Call the bank", self.body("n_errands"))  # home list untouched
+        self.assertEqual(AheadLists(self.sched.state_db).for_day(DAY + timedelta(days=1)), [])
+        self.assertNotIn("call the bank", OpenPool(self.sched.state_db).all())
+
     def test_only_items_in_the_section(self):
         self.assertTrue(self.t.execute("if_there_is_time", {"item": "Buy stamps", "action": "done"}).startswith(
             "NOT_DONE"))

@@ -202,7 +202,7 @@ def place(assistant, title: str, task=None) -> Tuple[Optional[datetime], bool]:
 
 # --- the actions on an untimed item ---
 
-ACTIONS = ("done", "schedule", "tomorrow", "week", "drop")
+ACTIONS = ("done", "schedule", "tomorrow", "week", "skip", "drop")
 
 
 def act(assistant, item: str, action: str, time: Optional[str] = None) -> str:
@@ -224,7 +224,7 @@ def act(assistant, item: str, action: str, time: Optional[str] = None) -> str:
     task = assistant._exact_task(title)
     # --- also on today's plan: the line here is a leftover; the planned one stays (relations.py) ---
     planned = on_plan_today(assistant.pt, title, task)
-    if planned is not None and action in ("tomorrow", "week", "drop") and not drop_said(assistant.pt):
+    if planned is not None and action in ("tomorrow", "week", "skip", "drop") and not drop_said(assistant.pt):
         _remove(writer, note, title)
         return (f"{title} stays on today's plan at {format_clock(planned.start_dt)}, so it's off "
                 f"{HEADING}.")
@@ -261,6 +261,14 @@ def act(assistant, item: str, action: str, time: Optional[str] = None) -> str:
         AheadLists(assistant._db).add(assistant._today() + timedelta(days=1), title, task)
         _remove(writer, note, title)
         return f"{title} is on tomorrow's list; it goes on Today in the morning." + due
+    if action == "skip":
+        # Take it off today's "If there's time" section without deferring to a date or archiving as dropped.
+        if task is None and assistant._db is not None:
+            from thirties_core.today import TodayLinks
+            if not TodayLinks(assistant._db).home_of(title) and hasattr(assistant, "_ensure_dropbox_home"):
+                assistant._ensure_dropbox_home(title)
+        _remove(writer, note, title)
+        return f"Took {title} off today's {HEADING} list." + due
     if action == "week" or not drop_said(assistant.pt):  # not today, not dropped: it waits for a later day
         when = _set_aside(assistant, title, task)
         _remove(writer, note, title)
@@ -291,12 +299,12 @@ def _due_today_note(assistant, title: str, task, action: str) -> str:
     from thirties_core.assistant_tools import ToolError
     pt = assistant.pt
     held = due_today.held_due(pt, title, task.id if task is not None else None) \
-        if action in ("tomorrow", "week", "drop") else None  # overdue too
+        if action in ("tomorrow", "week", "skip", "drop") else None  # overdue too
     if held is None:
         return ""
     others = due_today.others_on(pt, title)
     by_hand = bool(getattr(pt, "by_hand", False))
-    if (action == "week" and not by_hand) or (action == "tomorrow" and not due_today.clear_move(pt, title, others)):
+    if (action in ("week", "skip") and not by_hand) or (action == "tomorrow" and not due_today.clear_move(pt, title, others)):
         raise ToolError(due_today.stays_line(title, held, pt.today()))
     # a drop: the model's call stands, and the answer says it was due (off_today.leave_list says it on today's list)
     if action == "tomorrow":

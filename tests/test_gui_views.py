@@ -410,12 +410,14 @@ class AgendaLaneTests(unittest.TestCase):
         self.assertTrue(page.untimed_group.get_visible())
         self.assertEqual(page.untimed_title.get_text(), "If there's time")
         chip = page.untimed_chips["Repot the fern"]
-        self.assertEqual(sorted(chip.actions), ["done", "drop", "schedule", "tomorrow", "week"])
+        self.assertEqual(sorted(chip.actions), ["done", "schedule", "skip", "tomorrow", "week"])
         chip.actions["schedule"].emit("clicked")
         self.assertEqual(scheduled, ["Repot the fern"])
         self.assertNotIn(("if_there_is_time", {"item": "Repot the fern", "action": "schedule"}), self.calls)
         chip.actions["week"].emit("clicked")
         self.assertEqual(self.calls[-1], ("if_there_is_time", {"item": "Repot the fern", "action": "week"}))
+        chip.actions["skip"].emit("clicked")
+        self.assertEqual(self.calls[-1], ("if_there_is_time", {"item": "Repot the fern", "action": "skip"}))
 
     def test_a_later_day_shows_no_list_without_times(self) -> None:
         later, _ = self.sched.build_day_plan(DAY + timedelta(days=1))

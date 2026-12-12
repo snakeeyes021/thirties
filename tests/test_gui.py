@@ -227,10 +227,12 @@ class DayViewTests(unittest.TestCase):
         self.assertLess(keys.index("next"), keys.index("if_time"))  # after the day's timed items
         self.assertEqual([r.get_title() for r in _rows(page.groups["if_time"])], ["Water the ferns", "Oil the hinges"])
         done, schedule, later, menu = page.if_time_rows["Water the ferns"]
+        menu_labels = [w.get_label() for w in _children(menu) if isinstance(w, Gtk.Button)]
+        self.assertEqual(menu_labels, ["Tomorrow", "Later this week", "Skip"])
         schedule.emit("clicked")
-        menu.get_last_child().emit("clicked")  # Not today → Drop
+        menu.get_last_child().emit("clicked")  # Not today → Skip
         self.assertEqual(scheduled, ["Water the ferns"])
-        self.assertEqual(calls, [("if_there_is_time", {"item": "Water the ferns", "action": "drop"})])
+        self.assertEqual(calls, [("if_there_is_time", {"item": "Water the ferns", "action": "skip"})])
 
     def test_if_theres_time_surfaces_on_refresh_without_plan_span_changes(self) -> None:
         # Placing an item under "If there's time" changes Today's note without changing plan spans;
@@ -455,6 +457,8 @@ class DayViewTests(unittest.TestCase):
         # Clicking "Schedule it" on Timeline's chip uses the same silent background directive
         dispatched.clear()
         chip = view.timeline.untimed_chips["Oil the hinges"]
+        self.assertIn("skip", chip.actions)
+        self.assertNotIn("drop", chip.actions)
         with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False):
             chip.actions["schedule"].emit("clicked")
         self.assertEqual(tool_calls, [])

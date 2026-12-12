@@ -33,7 +33,7 @@ IF_TIME_SCHEDULE = "Schedule it"
 IF_TIME_NOT_TODAY = "Not today"
 IF_TIME_TOMORROW = "Tomorrow"
 IF_TIME_WEEK = "Later this week"
-IF_TIME_DROP = "Drop"
+IF_TIME_SKIP = "Skip"
 # The days ahead, pencilled in (week_draft.py): a draft, not the plan
 DRAFT_TITLE = "Pencilled in"
 DRAFT_TEXT = "A draft for this day. It firms up that morning, and takes no time until then."
@@ -208,7 +208,7 @@ def _block_end(span: EventSpan) -> datetime:
 
 
 # What each untimed list offers: (Done, Schedule it, the "not now" menu's label and its choices)
-IF_TIME_CHOICES = (IF_TIME_NOT_TODAY, (("tomorrow", IF_TIME_TOMORROW), ("week", IF_TIME_WEEK), ("drop", IF_TIME_DROP)))
+IF_TIME_CHOICES = (IF_TIME_NOT_TODAY, (("tomorrow", IF_TIME_TOMORROW), ("week", IF_TIME_WEEK), ("skip", IF_TIME_SKIP)))
 
 
 def untimed_actions(title: str, choices: tuple, act: Callable[[str, str], None]) -> tuple:
@@ -509,7 +509,7 @@ class AgendaPage(Gtk.ScrolledWindow):
 
     def _fill_if_time(self) -> None:
         """Today's things with no time, because the user asked or the day was full (if_time.py): each can be done,
-        scheduled in the next gap, or put off (tomorrow, later this week, or dropped)."""
+        scheduled through the assistant, or put off (tomorrow, later this week, or skipped for today)."""
         if self.read_tool is None:
             return
         try:
