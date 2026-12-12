@@ -700,7 +700,7 @@ def v_record_day(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_ru
 # facts
 # ----------------------------------------------------------------------------
 
-SPAN_LEVEL = ("after", "before", "not_before", "done_by", "daylight")
+SPAN_LEVEL = ("after", "before", "not_before", "done_by", "daylight", "exact_time")
 ALWAYS_LASTING = ("minutes", "goes_with", "exclusive", "travel", "time_set_by", "relies_on")
 LINE_LEVEL = ("urgency", "due", "horizon", "estimate")
 CLEARABLE = SPAN_LEVEL + ALWAYS_LASTING + ("fixed_at", "shares_with") + LINE_LEVEL + ("note",)
@@ -827,6 +827,13 @@ def v_facts(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
         else:
             sf.daylight = bool(to_set["daylight"])
             sf_changed = True
+    if "exact_time" in to_set:
+        if span is None:
+            raise bad("exact_time applies to a planned item: give its p:... id or place it first.")
+        sf.exact_time = bool(to_set["exact_time"])
+        sf_changed = True
+        if lasting_flag:
+            notes.append("exact_time holds for this planned item only; no lasting form exists.")
     for key in ("after", "before"):
         if key in to_set:
             refs_k = list(to_set[key] or [])
@@ -911,12 +918,12 @@ def v_facts(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
 
     # --- clear ---
     for key in to_clear:
-        if key in ("after", "before", "not_before", "done_by", "daylight"):
+        if key in ("after", "before", "not_before", "done_by", "daylight", "exact_time"):
             if span is not None:
                 if key in ("after", "before"):
                     setattr(sf, key, [])
-                elif key == "daylight":
-                    sf.daylight = False
+                elif key in ("daylight", "exact_time"):
+                    setattr(sf, key, False)
                 else:
                     setattr(sf, key, None)
                 sf_changed = True

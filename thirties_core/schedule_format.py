@@ -158,9 +158,14 @@ def _shown(span: EventSpan) -> bool:
     return not span.shown_only and not span.tentative and span.end_dt > span.start_dt
 
 
-def _row(span: EventSpan, fmt: Mapping[str, Any], names: Mapping[str, str]) -> Row:
+def _keeps_exact_clock(span: EventSpan, exact_ids: Iterable[str]) -> bool:
+    return span.source == "calendar" or span.category == SpanCategory.CALENDAR or span.id in exact_ids
+
+
+def _row(span: EventSpan, fmt: Mapping[str, Any], names: Mapping[str, str],
+         exact_ids: Iterable[str] = ()) -> Row:
     a, b = span.start_dt, span.end_dt
-    if fmt["half_hour_blocks"]:
+    if fmt["half_hour_blocks"] and not _keeps_exact_clock(span, exact_ids):
         a, b = thirty_of(a), thirty_ceil(b)
         if b <= a:
             b = a + HALF
@@ -214,9 +219,11 @@ def _lines(rows: List[Row], fmt: Mapping[str, Any], following: Optional[Row] = N
 # ----------------------------------------------------------------------------
 
 def schedule_sections(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, Any]] = None, *,
-                      routine_groups: Optional[Mapping[str, Sequence[str]]] = None) -> Dict[str, List[Row]]:
+                      routine_groups: Optional[Mapping[str, Sequence[str]]] = None,
+                      exact_ids: Iterable[str] = ()) -> Dict[str, List[Row]]:
     """Each section's rows, by token (empty ones included), by where each span stands against ``now``."""
     f = validate_format(fmt)
+    exact_set = frozenset(exact_ids)
     names: Dict[str, str] = {}
     for name, titles in (routine_groups or {}).items():
         for t in titles:
@@ -242,7 +249,7 @@ def schedule_sections(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, A
     done = [s for s in spans if s.status == SpanStatus.DONE]
 
     def rows(items: Iterable[EventSpan]) -> List[Row]:
-        built = [_row(s, f, names) for s in items]
+        built = [_row(s, f, names, exact_set) for s in items]
         return _merge_routines(built) if f["group_routines"] else built
 
     return {"now": rows(here), "next": rows(upcoming), "not_marked": [Row(s.start_dt, s.end_dt, s.title, [s.id])
@@ -252,12 +259,13 @@ def schedule_sections(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, A
 
 def render_schedule(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, Any]] = None, *,
                     if_time_items: Sequence[str] = (),
-                    routine_groups: Optional[Mapping[str, Sequence[str]]] = None) -> str:
+                    routine_groups: Optional[Mapping[str, Sequence[str]]] = None,
+                    exact_ids: Iterable[str] = ()) -> str:
     """The schedule text, sections a blank line apart in the user's order. An empty Not Marked Yet, If there's
     time or Done today is left out; Now and Next always say something. ``routine_groups``: routine name ->
     its step titles, so back-to-back steps read "Name (step, step)"."""
     f = validate_format(fmt)
-    sec = schedule_sections(plan, now, f, routine_groups=routine_groups)
+    sec = schedule_sections(plan, now, f, routine_groups=routine_groups, exact_ids=exact_ids)
     blocks: List[str] = []
     for token in f["sections"]:
         heading = _HEADINGS[token]
@@ -287,13 +295,15 @@ def render_schedule(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, Any
 
 def schedule_data(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, Any]] = None, *,
                   if_time_items: Sequence[str] = (),
-                  routine_groups: Optional[Mapping[str, Sequence[str]]] = None) -> Dict[str, Any]:
+                  routine_groups: Optional[Mapping[str, Sequence[str]]] = None,
+                  exact_ids: Iterable[str] = ()) -> Dict[str, Any]:
     """The same sections as plain data (what ``look`` returns beside the text)."""
     f = validate_format(fmt)
-    sec = schedule_sections(plan, now, f, routine_groups=routine_groups)
+    sec = schedule_sections(plan, now, f, routine_groups=routine_groups, exact_ids=exact_ids)
     items = {token: [r.as_dict(f["clock_12h"]) for r in sec[token]] for token, _ in SECTION_TOKENS}
     items["if_time"] = [{"title": str(t).strip()} for t in if_time_items if str(t).strip()]
-    return {"text": render_schedule(plan, now, f, if_time_items=if_time_items, routine_groups=routine_groups),
+    return {"text": render_schedule(plan, now, f, if_time_items=if_time_items, routine_groups=routine_groups,
+                                    exact_ids=exact_ids),
             "format": f, "items": items}
 
 

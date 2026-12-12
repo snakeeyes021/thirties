@@ -23,10 +23,17 @@ CREATE TABLE IF NOT EXISTS span_facts (
     not_before TEXT NOT NULL DEFAULT '',
     daylight INTEGER NOT NULL DEFAULT 0,
     anchored INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    before TEXT NOT NULL DEFAULT '[]',
+    done_by TEXT NOT NULL DEFAULT '',
+    exact_time INTEGER NOT NULL DEFAULT 0
 );
 """
-_NEWER = (("before", "TEXT NOT NULL DEFAULT '[]'"), ("done_by", "TEXT NOT NULL DEFAULT ''"))  # added in 0.3
+_NEWER = (
+    ("before", "TEXT NOT NULL DEFAULT '[]'"),
+    ("done_by", "TEXT NOT NULL DEFAULT ''"),
+    ("exact_time", "INTEGER NOT NULL DEFAULT 0"),
+)  # added in 0.3 / post-0.3
 
 
 # Things set by someone else's clock: they keep the time they were given and never slide. The obvious ones are
@@ -70,6 +77,7 @@ class ItemFacts:
     goes_with: List[str] = field(default_factory=list)  # span ids it goes right after (item_facts; never stored)
     before: List[str] = field(default_factory=list)  # span ids it must be done before
     done_by: Optional[datetime] = None               # it must end by then
+    exact_time: bool = False                         # assistant-marked exception: show clock minute instead of block
 
     def describe(self, titles: Dict[str, str]) -> List[str]:
         out = []
@@ -87,6 +95,8 @@ class ItemFacts:
             out.append("in daylight")
         if self.anchored:
             out.append("stays put")
+        if self.exact_time:
+            out.append("exact time")
         return out
 
 
@@ -109,17 +119,28 @@ class SpanFacts:
                          not_before=datetime.fromisoformat(row["not_before"]) if row["not_before"] else None,
                          daylight=bool(row["daylight"]), anchored=bool(row["anchored"]),
                          before=json.loads(row["before"] or "[]"),
-                         done_by=datetime.fromisoformat(row["done_by"]) if row["done_by"] else None)
+                         done_by=datetime.fromisoformat(row["done_by"]) if row["done_by"] else None,
+                         exact_time=bool(row["exact_time"]))
+
+    def exact_time_ids(self) -> set:
+        """Span ids explicitly marked to show exact clock minutes instead of half-hour blocks."""
+        with self.db._get_connection() as conn:
+            rows = conn.execute("SELECT span_id FROM span_facts WHERE exact_time != 0").fetchall()
+        return {str(r["span_id"]) for r in rows}
 
     def set(self, span_id: str, facts: ItemFacts) -> None:
         with self.db._get_connection() as conn:
             conn.execute("""
-            INSERT OR REPLACE INTO span_facts (span_id, after, not_before, daylight, anchored, updated_at, before,
-                                               done_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO span_facts (span_id, after, not_before, daylight, anchored, updated_at, before,
+                                    done_by, exact_time)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(span_id) DO UPDATE SET
+                after = excluded.after, not_before = excluded.not_before, daylight = excluded.daylight,
+                anchored = excluded.anchored, updated_at = excluded.updated_at, before = excluded.before,
+                done_by = excluded.done_by, exact_time = excluded.exact_time
             """, (span_id, json.dumps(facts.after), facts.not_before.isoformat() if facts.not_before else "",
                   int(facts.daylight), int(facts.anchored), utc_now_iso(), json.dumps(facts.before),
-                  facts.done_by.isoformat() if facts.done_by else ""))
+                  facts.done_by.isoformat() if facts.done_by else "", int(facts.exact_time)))
 
     # sync: last write wins
     def all_records(self) -> List[Dict[str, Any]]:
@@ -132,10 +153,10 @@ class SpanFacts:
             if row and row["updated_at"] >= record["updated_at"]:
                 return False
             conn.execute("INSERT OR REPLACE INTO span_facts (span_id, after, not_before, daylight, anchored, updated_at,"
-                         " before, done_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                         " before, done_by, exact_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (record["span_id"], record.get("after", "[]"), record.get("not_before", ""),
                           record.get("daylight", 0), record.get("anchored", 0), record["updated_at"],
-                          record.get("before", "[]"), record.get("done_by", "")))
+                          record.get("before", "[]"), record.get("done_by", ""), record.get("exact_time", 0)))
         return True
 
 

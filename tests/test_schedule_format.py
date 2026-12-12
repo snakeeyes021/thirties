@@ -165,6 +165,15 @@ class SectionTests(FormatCase):
         text = self.render("09:10", {"sections": ["next"]})
         self.assertIn("1:00–2:00 PM – Quick errand", text)
 
+    def test_calendar_and_exact_time_exceptions_keep_exact_minutes(self):
+        self.add("h", "Quick errand", "13:10", "13:40")
+        self.add("cal", "Dentist", "14:45", "15:20", cat=SpanCategory.CALENDAR, source="calendar")
+        self.add("tr", "Evening train", "18:15", "18:45")
+        text = self.render("09:10", {"sections": ["next"]}, exact_ids={"tr"})
+        self.assertIn("1:00–2:00 PM – Quick errand", text)
+        self.assertIn("2:45–3:20 PM – Dentist", text)
+        self.assertIn("6:15–6:45 PM – Evening train", text)
+
     def test_exact_times_without_block_snapping(self):
         self.add("h", "Quick errand", "13:10", "13:40")
         text = self.render("09:10", {"sections": ["next"], "half_hour_blocks": False})

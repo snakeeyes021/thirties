@@ -284,6 +284,13 @@ def set_fixed(ctx: VerbContext, span: EventSpan, fixed: bool, fx: Facts) -> None
     fx._sf.pop(span.id, None)
 
 
+def set_exact_time(ctx: VerbContext, span: EventSpan, exact: bool, fx: Facts) -> None:
+    f = fx.span(span.id)
+    f.exact_time = bool(exact)
+    fx.spans.set(span.id, f)
+    fx._sf.pop(span.id, None)
+
+
 # ----------------------------------------------------------------------------
 # Finding plan items (ids first; an exact unique title as the fallback)
 # ----------------------------------------------------------------------------
@@ -1045,6 +1052,8 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
         SpanSources(db).set(span.id, stored_refs, relation, stamp_of(ctx))
     if args.get("fixed"):
         set_fixed(ctx, span, True, fx)
+    if args.get("exact_time"):
+        set_exact_time(ctx, span, True, fx)
     if placed_by == "user":
         mark_user_placed(ctx, span, day)
     moved: List[EventSpan] = []
@@ -1217,6 +1226,8 @@ def v_change(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
     _persist(ctx, span)
     if args.get("fixed") is not None:
         set_fixed(ctx, span, bool(args["fixed"]), fx)
+    if args.get("exact_time") is not None:
+        set_exact_time(ctx, span, bool(args["exact_time"]), fx)
     if placed_by == "user":
         mark_user_placed(ctx, span, plan.target_date)
     if followers == "shift":

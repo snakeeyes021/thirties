@@ -425,6 +425,28 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual(short_evening.end_dt, at("17:15"))
         self.assertEqual(second_evening.start_dt, at("17:15"))
 
+    def test_agenda_and_day_view_honor_exact_time_exceptions(self) -> None:
+        from thirties_core.facts import ItemFacts, SpanFacts
+        set_debug_time(at("09:10"))
+        plan, _ = self.sched.build_day_plan(DAY)
+        plan.spans = [s for s in plan.spans if s.category not in (SpanCategory.TASK, SpanCategory.ACTIVITY, SpanCategory.CALENDAR)]
+        errand = EventSpan("e1", "Water plants", at("10:45"), at("11:00"), SpanCategory.TASK)
+        train = EventSpan("e2", "Evening train", at("18:15"), at("18:45"), SpanCategory.ACTIVITY)
+        plan.spans.extend([errand, train])
+        facts = SpanFacts(self.sched.state_db)
+
+        view = DayView()
+        view.agenda.fixed = lambda s: (
+            s.source == "calendar" or s.category == SpanCategory.CALENDAR or facts.get(s.id).exact_time
+        )
+        view.refresh_plan(plan)
+        self.assertEqual(_blocks(view.agenda.groups["next"])[:2], [("10:30 AM", ["Water plants"]), ("6 PM", ["Evening train"])])
+
+        # Marking exact_time updates DayView on refresh even though span timestamps did not change
+        facts.set("e2", ItemFacts(exact_time=True))
+        view.refresh_plan(plan)
+        self.assertEqual(_blocks(view.agenda.groups["next"])[:2], [("10:30 AM", ["Water plants"]), ("6:15 PM", ["Evening train"])])
+
     def test_items_past_their_time_are_not_assumed_done(self) -> None:
         set_debug_time(at("21:40"))
         view = DayView(self.plan)

@@ -158,7 +158,8 @@ class DayView(Gtk.Box):
         self.solar_arc.set_day_plan(day_plan)
         self._update_title()
         self._update_tallies()
-        signature = (self._plan_signature(day_plan), self._paused_text(), self._theirs_shown(), self._if_time_items())
+        signature = (self._plan_signature(day_plan), self._paused_text(), self._theirs_shown(),
+                     self._if_time_items(), self._exact_ids(day_plan))
         if not force and signature == self._signature:
             self.timeline.sync_units()
             self.tick()
@@ -197,6 +198,12 @@ class DayView(Gtk.Box):
     def _if_time_items(self) -> tuple:
         try:
             return tuple(self._untimed()[1])
+        except Exception:
+            return ()
+
+    def _exact_ids(self, plan: DayPlan) -> tuple:
+        try:
+            return tuple(s.id for s in plan.spans if self.agenda.fixed(s))
         except Exception:
             return ()
 

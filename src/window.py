@@ -94,6 +94,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         self.day_view.agenda.on_work_times = self._after_work_times
         self.day_view.agenda.title_for = self._title_for  # short titles, the user's notes, never a raw id (11-06)
         self.day_view.agenda.describe = self._describe
+        self.day_view.agenda.fixed = self._exact_time_shown
         self.content_toolbar.set_content(self.day_view)
         self._wire_timeline(self.day_view.timeline)
         from thirties_core.timeline_layout import THEIRS_SETTING
@@ -270,6 +271,17 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         tools = self.conv_manager.tools if self.conv_manager else None
         return description_for(tools.scheduler.state_db if tools and tools.scheduler else None, span.title,
                                span.task_id or "")
+
+    def _exact_time_shown(self, span) -> bool:
+        """External calendar events and spans explicitly marked exact_time show clock minutes instead of a block."""
+        from thirties_core.models import SpanCategory
+        if span.source == "calendar" or span.category == SpanCategory.CALENDAR:
+            return True
+        db = self.scheduler.state_db if self.scheduler is not None else None
+        if db is None:
+            return False
+        from thirties_core.facts import SpanFacts
+        return SpanFacts(db).get(span.id).exact_time
 
     def _ask_first_steps(self, title: str) -> None:
         """After "Break it down": the chat shown, with the ask for first steps written in its box, to send."""

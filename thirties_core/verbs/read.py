@@ -76,6 +76,8 @@ def _facts_view(span: EventSpan, fx: Facts, day_start: datetime) -> Dict[str, An
         out["daylight"] = True
     if sf.anchored:
         out["stays_put"] = True
+    if sf.exact_time:
+        out["exact_time"] = True
     if not is_envelope(span):
         la = fx.lasting(span)
         if la.minutes:
@@ -238,12 +240,15 @@ def _routine_groups(ctx: VerbContext) -> Dict[str, List[str]]:
 def _schedule_view(ctx: VerbContext, plan: DayPlan, day: date, today: date, now: datetime, live: bool
                    ) -> Dict[str, Any]:
     """The standard schedule text in the user's own format (schedule_format.py): the plan's facts, laid out."""
+    from thirties_core.facts import SpanFacts
     from thirties_core.schedule_format import load_schedule_format, schedule_data
 
     fmt = load_schedule_format(ctx.scheduler.state_db)
     when = now if live else (plan.day_start if day > today else plan.day_end)
     if_time = [str(x["text"]) for x in _if_time(ctx, NoteIndex(ctx))] if day == today else []
-    view = schedule_data(plan, when, fmt, if_time_items=if_time, routine_groups=_routine_groups(ctx))
+    exact_ids = SpanFacts(ctx.scheduler.state_db).exact_time_ids()
+    view = schedule_data(plan, when, fmt, if_time_items=if_time, routine_groups=_routine_groups(ctx),
+                         exact_ids=exact_ids)
     return {"text": view["text"], "format": view["format"], "items": view["items"], "if_time": if_time}
 
 

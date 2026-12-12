@@ -556,5 +556,34 @@ class ReplanPast(HandsBase):
         self.assertEqual(self.db.get_span("memo").start_dt, _dt(10, 0))
 
 
+class ExactTimeExceptionTests(HandsBase):
+    """Non-calendar items stay on half-hour blocks unless explicitly marked exact_time."""
+
+    def test_place_change_and_facts_toggle_exact_time_with_undo(self):
+        from thirties_core.facts import SpanFacts
+
+        placed = self.call("place", {"title": "Catch the evening train", "start": "18:15", "minutes": 30,
+                                     "overlap": "leave", "exact_time": True})
+        sid = next(c["id"][2:] for c in placed["changed"] if c["kind"] == "plan")
+        self.assertTrue(SpanFacts(self.db).get(sid).exact_time)
+
+        sched_view = self.call("look", {"scope": "schedule"})
+        self.assertIn("6:15–6:45 PM – Catch the evening train", sched_view["data"]["text"])
+        plan_view = self.call("look", {"scope": "plan"})
+        row = next(i for i in plan_view["data"]["items"] if i["id"] == f"p:{sid}")
+        self.assertTrue(row.get("facts", {}).get("exact_time"))
+
+        cleared = self.call("change", {"item": f"p:{sid}", "exact_time": False})
+        self.assertFalse(SpanFacts(self.db).get(sid).exact_time)
+        sched_view = self.call("look", {"scope": "schedule"})
+        self.assertIn("6:00–7:00 PM – Catch the evening train", sched_view["data"]["text"])
+
+        self.call("undo", {"id": cleared["undo_id"]})
+        self.assertTrue(SpanFacts(self.db).get(sid).exact_time)
+
+        self.call("facts", {"item": f"p:{sid}", "clear": ["exact_time"]})
+        self.assertFalse(SpanFacts(self.db).get(sid).exact_time)
+
+
 if __name__ == "__main__":
     unittest.main()
