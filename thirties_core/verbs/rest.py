@@ -21,7 +21,7 @@ import copy
 import json
 import logging
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from thirties_core.models import EventSpan, SpanCategory, SpanStatus, new_span_id
@@ -323,6 +323,21 @@ class _RoutineRun:
         raise VerbError(ERR_UNKNOWN_ID, f"No routine called {name!r}.",
                         candidates=[{"id": f"n:{n['id']}", "title": n.get("title", "")} for n in notes[:5]])
 
+    def routine_notes(self) -> List[Dict[str, Any]]:
+        roles = self.lists.roles()
+        return [n for n in self.lists._all_notes() if (roles.get(str(n.get("id"))) or {}).get("role") == "routine"]
+
+    def place_note(self) -> Dict[str, Any]:
+        """The routine `place` names; with no name, the only routine there is (more than one needs a name)."""
+        name = str(self.a.get("name") or "").strip()
+        if name:
+            return self.routine_note(name)
+        notes = self.routine_notes()
+        if len(notes) == 1:
+            return notes[0]
+        raise VerbError(ERR_BAD_ARGS, "routine(op='place') needs 'name'.",
+                        candidates=[{"id": f"n:{n['id']}", "title": n.get("title", "")} for n in notes[:5]])
+
     @staticmethod
     def steps(note: Dict[str, Any]) -> List[str]:
         from thirties_core.routines import RoutineTools
@@ -464,7 +479,7 @@ class _RoutineRun:
         from thirties_core.item_ids import line_id, line_ids
         from thirties_core.routines import RoutineTools
         a = self.a
-        note = self.routine_note(a["name"])
+        note = self.place_note()
         day = _day(self.ctx, a.get("day"))
         plan = _stored_plan(self.ctx, day)
         parts_in = a.get("parts")
@@ -638,7 +653,6 @@ class _RoutineRun:
     # --- week ---
 
     def op_week(self) -> None:
-        from thirties_core.clock import parse_clock
         from thirties_core.settings import Settings
         from thirties_core.week import DAYS, thirty_index, work_days
         week_arg = self.a.get("week")
@@ -651,11 +665,15 @@ class _RoutineRun:
         work_said = sleep_said = False
 
         def span_of(text: str, what: str) -> Tuple[int, int]:
-            m = re.fullmatch(r"\s*(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s*", str(text))
+            # The schema says 24-hour HH:MM, so a bare "10:00" is ten in the morning, never ambiguous.
+            m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*", str(text))
             if not m:
                 raise _bad(f"{what} must read 'HH:MM-HH:MM', got {text!r}.")
-            a = thirty_index(_call(parse_clock, m.group(1)))
-            b = thirty_index(_call(parse_clock, m.group(2)), round_up=True)
+            h1, m1, h2, m2 = (int(g) for g in m.groups())
+            if not (0 <= h1 <= 23 and 0 <= h2 <= 23 and 0 <= m1 <= 59 and 0 <= m2 <= 59):
+                raise _bad(f"{what} must read 'HH:MM-HH:MM' in 24-hour time, got {text!r}.")
+            a = thirty_index(time(h1, m1))
+            b = thirty_index(time(h2, m2), round_up=True)
             return a, b
 
         for key, entry in week_arg.items():

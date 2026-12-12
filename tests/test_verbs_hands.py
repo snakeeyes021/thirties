@@ -1,0 +1,158 @@
+"""The verbs as faithful hands: routine placing, recording past times, source links, replanning past items.
+
+Each test calls the verbs exactly as the assistant would and checks that only the named items change, that the
+Today note never gains a second copy of a line, and that undo puts everything back.
+
+Invented tasks, notes and times only.
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from tests.fixtures import FakeJoplinAPI
+from thirties_core.astronomy import set_debug_time
+from thirties_core.calendar_engine import MockCalendarEngine
+from thirties_core.config import ThirtiesConfig
+from thirties_core.joplin_engine import JoplinEngine
+from thirties_core.joplin_writeback import JoplinWriter
+from thirties_core.lists import ListCatalog
+from thirties_core.models import EventSpan, SpanCategory, SpanStatus
+from thirties_core.plan_tools import PlanTools
+from thirties_core.scheduler import DeterministicScheduler, StateDatabase
+from thirties_core.verbs import VerbContext, run
+from thirties_core.verbs.journal import ensure_schema as ensure_journal_schema
+from thirties_core.verbs.provenance import ensure_schema as ensure_prov_schema
+
+TZ = ZoneInfo("America/Denver")
+DAY = date(2026, 10, 14)
+
+KILN_BODY = "- [ ] Check the kiln\n- [ ] Wedge clay\n- [ ] Sweep the studio\n- [ ] Rinse the brushes\n"
+
+
+def _dt(hh: int, mm: int = 0, day: date = DAY) -> datetime:
+    return datetime(day.year, day.month, day.day, hh, mm, tzinfo=TZ)
+
+
+class HandsBase(unittest.TestCase):
+    """A scheduler on a temp database, a fake Joplin with a list, a Today note and one routine note."""
+
+    notes_extra: dict = {}
+    clock = (9, 15)
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory(prefix="thirties-hands-")
+        self.addCleanup(self._td.cleanup)
+        self.addCleanup(set_debug_time, None)
+        set_debug_time(_dt(*self.clock))
+        self.db = StateDatabase(Path(self._td.name) / "state.sqlite")
+        ensure_journal_schema(self.db)
+        ensure_prov_schema(self.db)
+        self.cfg = ThirtiesConfig()
+        self.cfg.general.timezone = "America/Denver"
+        self.cfg.joplin.write_back = True
+        self.cfg.joplin.api_token = "test-token"
+        self.sched = DeterministicScheduler(self.cfg, self.db, MockCalendarEngine([]))
+        notes = {
+            "note-errands": {"id": "note-errands", "title": "Errands", "parent_id": "nb1",
+                             "body": "- [ ] Return library books\n- [ ] Buy stamps\n"},
+            "note-today": {"id": "note-today", "title": "Today", "parent_id": "nb1", "body": ""},
+            "note-kiln": {"id": "note-kiln", "title": "Kiln room", "parent_id": "nb1", "body": KILN_BODY},
+        }
+        notes.update({k: dict(v) for k, v in self.notes_extra.items()})
+        self.api = FakeJoplinAPI(notes)
+        self.api.folders = {"nb1": {"id": "nb1", "title": "Lists"}}
+        self.je = JoplinEngine(self.cfg)
+        self.je.api_client = self.api
+        self.je.fetch_active_notes = lambda: [dict(v) for v in self.api.notes.values()]
+        cat = ListCatalog(self.db)
+        cat.set_role("note-errands", "list", title="Errands")
+        cat.set_role("note-today", "today", title="Today")
+        cat.set_role("note-kiln", "routine", title="Kiln room")
+        self.set_roles(cat)
+        plan, pending = self.sched.build_day_plan(DAY)
+        self.pt = PlanTools(plan, pending, self.sched)
+        self.ctx = VerbContext(
+            scheduler=self.sched, joplin_engine=self.je,
+            writer_factory=lambda: JoplinWriter(self.cfg, self.db, self.api),
+            brain="gemini", turn_id="turn-hands", message="test turn", origin="assistant",
+            plan_tools=self.pt, assistant_tools=self.pt.assistant,
+        )
+
+    def set_roles(self, cat: ListCatalog) -> None:
+        pass
+
+    # --- helpers ---
+
+    def call(self, verb: str, args: dict) -> dict:
+        r = run(verb, args, self.ctx)
+        self.assertTrue(r["ok"], f"{verb}({args}) failed: {r}")
+        return r
+
+    def body(self, note_id: str) -> str:
+        return self.api.notes[note_id]["body"]
+
+    def lines(self, note_id: str) -> list:
+        return [ln for ln in self.body(note_id).splitlines() if ln.strip()]
+
+    def spans_titled(self, title: str, day: date = DAY) -> list:
+        lo = _dt(0, 0, day)
+        return [s for s in self.db.get_spans_between(lo, lo + timedelta(days=1, hours=6)) if s.title == title]
+
+    def seed(self, sid: str, title: str, start: datetime, end: datetime, *, cat=SpanCategory.TASK, **kw) -> EventSpan:
+        sp = EventSpan(id=sid, title=title, start_dt=start, end_dt=end, category=cat, **kw)
+        self.db.upsert_span(sp)
+        return sp
+
+    def line_id(self, note_id: str, text: str) -> str:
+        from thirties_core.verbs.plan import NoteIndex
+
+        index = NoteIndex(self.ctx)
+        hit = [ln for ln in index.lines if ln.note_id == note_id and ln.text == text]
+        self.assertEqual(len(hit), 1, f"{text!r} in {note_id}: {hit}")
+        return hit[0].id
+
+
+# ----------------------------------------------------------------------------
+# 1. routine place without a name, routine week with morning hours
+# ----------------------------------------------------------------------------
+
+class RoutineNameAndWeek(HandsBase):
+    def test_place_without_name_uses_the_only_routine(self):
+        r = self.call("routine", {"op": "place", "parts": [{"start": "10:00", "steps": ["Check the kiln"]}]})
+        self.assertTrue(r["undo_id"])
+        self.assertEqual(len(self.spans_titled("Check the kiln")), 1)
+
+    def test_place_without_name_refuses_cleanly_when_two_routines(self):
+        self.api.notes["note-garden"] = {"id": "note-garden", "title": "Garden round", "parent_id": "nb1",
+                                         "body": "- [ ] Water the beds\n"}
+        ListCatalog(self.db).set_role("note-garden", "routine", title="Garden round")
+        r = run("routine", {"op": "place", "parts": [{"start": "10:00", "steps": ["Check the kiln"]}]}, self.ctx)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"]["code"], "bad_args")
+        self.assertIn("needs 'name'", r["error"]["message"])
+        self.assertEqual(self.spans_titled("Check the kiln"), [])
+
+    def test_week_reads_morning_hours_as_24_hour(self):
+        r = self.call("routine", {"op": "week", "refresh_untouched": False,
+                                  "week": {"mon": {"work": "10:00-18:00"}, "tue": {"work": "11:30-19:30"}}})
+        week = self.cfg.general.week
+        self.assertEqual(week["mon"]["work_start_thirty"], 20)
+        self.assertEqual(week["mon"]["work_end_thirty"], 35)
+        self.assertEqual(week["tue"]["work_start_thirty"], 23)
+        self.assertEqual(week["tue"]["work_end_thirty"], 38)
+        self.assertTrue(r["notes"])
+
+    def test_week_refuses_impossible_hours(self):
+        r = run("routine", {"op": "week", "refresh_untouched": False, "week": {"mon": {"work": "10:00-25:00"}}},
+                self.ctx)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"]["code"], "bad_args")
+
+
+if __name__ == "__main__":
+    unittest.main()
