@@ -218,6 +218,7 @@ class DayViewTests(unittest.TestCase):
                                     actual_start=at("14:15"), actual_end=at("14:45"), time_source="reported"))
         page = AgendaPage()
         page.refresh(plan, at("19:20"))
+        self.assertEqual(page.groups["done"].get_description() or "", "")
         self.assertEqual(
             _blocks(page.groups["done"]),
             [

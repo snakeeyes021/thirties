@@ -623,7 +623,7 @@ class AgendaPage(Gtk.ScrolledWindow):
         done = [s for s in spans if s.status not in (SpanStatus.PLANNED, SpanStatus.UNKNOWN) and _markable(s)]
         if not done:
             return
-        group = self._group("done", "Done today", "What actually happened, and when.")
+        group = self._group("done", "Done today")
         entries = []
         for s in sorted(done, key=lambda s: (self._done_when(s), getattr(s, "actual_end", None) or s.end_dt)):
             note = ""
