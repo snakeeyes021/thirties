@@ -61,12 +61,12 @@ FALLBACK_LATE = {
     "sunrise": "☀️ The sun came up at {clock}. Tell me when you're up and I'll put your schedule together.",
     "wake": "Your {clock} wake-up time has passed. Tell me when you're up and I'll put your schedule together.",
 }
-# When the day's plan is already built and attached below the greeting (copy-madlibs T3-046, T3-047)
+# When the day's plan is already built and attached below the greeting
 FALLBACK_WITH_PLAN = {
-    "sunrise": "☀️ {clock} sunrise. Good morning — your plan for the day is below.",
-    "wake": "{clock}, your wake-up time. Good morning — your plan for the day is below.",
+    "sunrise": "☀️ {clock} sunrise. Your plan for the day is below.",
+    "wake": "{clock}, your wake-up time. Your plan for the day is below.",
 }
-# Sent late with the plan attached: the time is said as past (copy-madlibs T3-048, T3-049)
+# Sent late with the plan attached: the time is said as past
 FALLBACK_LATE_WITH_PLAN = {
     "sunrise": "☀️ The sun came up at {clock}. Your plan for the day is below.",
     "wake": "Your {clock} wake-up time has passed. Your plan for the day is below.",
@@ -147,23 +147,23 @@ def claims_awake(text: str) -> bool:
 
 
 def check_line(text: str, mode: str, at: datetime, late: bool = False, plan_attached: bool = False) -> Optional[str]:
-    """The model’s line, if it has what it must (the time; the ask to hear when they’re up unless plan_attached;
+    """The model's line, if it has what it must (the time; the ask to hear when they're up unless plan_attached;
     in sunrise mode the ☀️) and is short; else None. A line that says or suggests the user is up is refused
-    (claims_awake), and so, sent late, is one that says it’s that time now."""
+    (claims_awake), and so, sent late, is one that says it's that time now."""
     line = " ".join(str(text or "").strip().strip('"').split())
     if not line or len(line) > 320 or line.lower().startswith(("error", "the antigravity", "i cannot", "i can't")):
         return None
     hour = at.hour % 12 or 12
     minute = f"{at.minute:02d}"
-    pattern = rf"\b{hour}:{minute}\b" if at.minute else rf"\b{hour}(?::00)?\s*(?:a\.?m\.?|o’?clock)|\b{hour}:00\b"
+    pattern = rf"\b{hour}:{minute}\b" if at.minute else rf"\b{hour}(?::00)?\s*(?:a\.?m\.?|o['’]?clock)|\b{hour}:00\b"
     if not re.search(pattern, line, re.I):
         return None
     if claims_awake(line):
         return None
     if not plan_attached and not _INVITES.search(line.replace('’', "'")):
-        return None  # Thirties can’t know they’re up: it asks to hear when they are (not needed when plan attached)
+        return None  # Thirties can't know they're up: it asks to hear when they are (not needed when plan attached)
     if late and re.search(_NOW_CLAIM.format(clock=rf"{hour}(?::{minute})?"), line, re.I):
-        return None  # sent late: never "it’s 7:00" at 8:30
+        return None  # sent late: never "it's 7:00" at 8:30
     if mode == "sunrise" and "☀" not in line:
         line = "☀️ " + line
     return line

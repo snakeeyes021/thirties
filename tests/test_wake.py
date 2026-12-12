@@ -92,7 +92,21 @@ class TestHello(unittest.TestCase):
     def test_seven_oclock_can_be_said_as_7am(self):
         from thirties_core.wake import check_line
         self.assertTrue(check_line("7am, the wake-up time you set. Let me know when you're up.", "wake", at("07:00")))
+        self.assertTrue(check_line("7 o'clock, the wake-up time you set. Let me know when you're up.", "wake", at("07:00")))
+        self.assertTrue(check_line("7 o’clock, the wake-up time you set. Let me know when you're up.", "wake", at("07:00")))
         self.assertIsNone(check_line("Rise and shine! Want me to plan the day?", "wake", at("07:00")))
+
+    def test_fallback_with_plan_avoids_good_morning_and_passes_check(self):
+        from thirties_core.wake import FALLBACK_LATE_WITH_PLAN, FALLBACK_WITH_PLAN, check_line, write_hello
+        for late, lines in ((False, FALLBACK_WITH_PLAN), (True, FALLBACK_LATE_WITH_PLAN)):
+            for mode, text in lines.items():
+                formatted = text.format(clock="7:00 AM")
+                self.assertNotIn("good morning", formatted.lower())
+                self.assertTrue(check_line(formatted, mode, at("07:00"), late, plan_attached=True), (mode, late))
+        self.assertEqual(
+            write_hello(None, "wake", at("07:00"), [], plan_attached=True),
+            FALLBACK_WITH_PLAN["wake"].format(clock="7:00 AM"),
+        )
 
 
 class TestNotAnAlarmClock(unittest.TestCase):
