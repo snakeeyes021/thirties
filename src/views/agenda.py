@@ -625,8 +625,7 @@ class AgendaPage(Gtk.ScrolledWindow):
             return
         group = self._group("done", "Done today", "What actually happened, and when.")
         entries = []
-        from thirties_core.shown_times import done_when  # when it was done, by its block unless the user said
-        for s in sorted(done, key=done_when):
+        for s in sorted(done, key=lambda s: (self._done_when(s), getattr(s, "actual_end", None) or s.end_dt)):
             note = ""
             if s.status == SpanStatus.SKIPPED:
                 note = "skipped"
@@ -637,8 +636,23 @@ class AgendaPage(Gtk.ScrolledWindow):
             row = self._item_row(s)
             row.set_subtitle(note)
             row.add_css_class("dim-label")
-            entries.append((done_when(s), row))
+            entries.append((self._done_when(s), row))
         self._add_blocks(group, entries)
+
+    def _done_when(self, span: EventSpan) -> datetime:
+        """Where a done item shows: external calendar or explicit exact-time exceptions as recorded,
+        everything else on its half-hour block."""
+        try:
+            fixed = bool(self.fixed(span))
+        except Exception:
+            fixed = span.source == "calendar" or span.category == SpanCategory.CALENDAR
+        from thirties_core.shown_times import done_when
+        if fixed:
+            return done_when(span)
+        end = getattr(span, "actual_end", None)
+        if end is None or span.status == SpanStatus.SKIPPED or getattr(span, "time_source", "") == "planned":
+            return thirty_of(getattr(span, "actual_start", None) or span.start_dt)
+        return thirty_of(end - timedelta(minutes=1))
 
     def _when(self, span: EventSpan) -> datetime:
         """Where an item shows: an external calendar event at its own start, everything else on its half-hour block."""

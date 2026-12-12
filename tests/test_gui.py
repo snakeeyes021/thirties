@@ -193,8 +193,8 @@ class DayViewTests(unittest.TestCase):
         self.assertNotIn("calendar_unread", page.groups)
 
     def test_done_today_shows_each_item_when_it_was_done(self) -> None:
-        # Pancakes planned 11:00, ticked at 11:40 with no time said: done in the 11:30 block, not at its plan. A time
-        # the user gave shows as given; with nothing known beyond the plan, its planned block
+        # Done items show on their half-hour block even when ticked to the exact minute; only external calendar
+        # events (or explicit exact-time exceptions) keep minute times.
         from thirties.views.agenda import AgendaPage
         from thirties_core.models import SpanStatus
         plan, _ = self.sched.build_day_plan(DAY)
@@ -207,10 +207,27 @@ class DayViewTests(unittest.TestCase):
         plan.spans.append(EventSpan("socks", "Sort socks", at("09:00"), at("09:30"), SpanCategory.ACTIVITY,
                                     status=SpanStatus.DONE, actual_start=at("09:00"), actual_end=at("09:30"),
                                     time_source="planned"))
+        plan.spans.append(EventSpan("w1", "Oil the hinges", at("13:00"), at("13:04"), SpanCategory.TASK,
+                                    status=SpanStatus.DONE, actual_start=at("13:00"), actual_end=at("13:04"),
+                                    time_source="reported"))
+        plan.spans.append(EventSpan("w2", "Label jars", at("13:15"), at("13:26"), SpanCategory.TASK,
+                                    status=SpanStatus.DONE, actual_start=at("13:15"), actual_end=at("13:26"),
+                                    time_source="reported"))
+        plan.spans.append(EventSpan("cal_done", "Clinic visit", at("14:15"), at("14:45"), SpanCategory.CALENDAR,
+                                    source="calendar", status=SpanStatus.DONE,
+                                    actual_start=at("14:15"), actual_end=at("14:45"), time_source="reported"))
         page = AgendaPage()
         page.refresh(plan, at("19:20"))
-        self.assertEqual(_blocks(page.groups["done"]), [("9 AM", ["Sort socks"]), ("11:30 AM", ["Pancakes"]),
-                                                        ("3:40 PM", ["Mend the kite"])])
+        self.assertEqual(
+            _blocks(page.groups["done"]),
+            [
+                ("9 AM", ["Sort socks"]),
+                ("11:30 AM", ["Pancakes"]),
+                ("1 PM", ["Oil the hinges", "Label jars"]),
+                ("2:45 PM", ["Clinic visit"]),
+                ("3:30 PM", ["Mend the kite"]),
+            ],
+        )
 
     def test_if_theres_time_comes_after_the_timed_items_with_its_actions(self) -> None:
         from thirties.views.agenda import AgendaPage
