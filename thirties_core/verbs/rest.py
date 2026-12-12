@@ -587,7 +587,7 @@ class _RoutineRun:
                 ops.record_day_share(self.db, plan.target_date, sp.id, other.id)
         elif overlap == "make_room":
             from thirties_core.verbs import plan as v_plan
-            v_plan.make_room(self.ctx, plan, sp, v_plan.Facts(self.db, plan))
+            v_plan.make_room(self.ctx, plan, sp, v_plan.Facts(self.ctx))
 
     def _today_group(self, note: Dict[str, Any], placed: List[EventSpan]) -> None:
         today = self.lists.today_id()

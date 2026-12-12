@@ -127,6 +127,16 @@ class RoutineNameAndWeek(HandsBase):
         self.assertTrue(r["undo_id"])
         self.assertEqual(len(self.spans_titled("Check the kiln")), 1)
 
+    def test_place_with_make_room_moves_clashing_flexible_item(self):
+        self.seed("errand", "Buy stamps", _dt(10, 0), _dt(10, 30))
+        r = self.call("routine", {"op": "place", "name": "Kiln room", "overlap": "make_room",
+                                  "parts": [{"start": "10:00", "steps": ["Check the kiln", "Wedge clay"]}]})
+        self.assertTrue(r["undo_id"])
+        self.assertEqual(len(self.spans_titled("Check the kiln")), 1)
+        self.assertEqual(len(self.spans_titled("Wedge clay")), 1)
+        moved = self.db.get_span("errand")
+        self.assertGreaterEqual(moved.start_dt, _dt(10, 30))
+
     def test_place_without_name_refuses_cleanly_when_two_routines(self):
         self.api.notes["note-garden"] = {"id": "note-garden", "title": "Garden round", "parent_id": "nb1",
                                          "body": "- [ ] Water the beds\n"}
