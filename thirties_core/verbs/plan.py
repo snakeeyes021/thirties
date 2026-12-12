@@ -777,6 +777,67 @@ def describe_stretches(plan: DayPlan, lo: datetime, hi: datetime) -> List[Dict[s
             for a, b in ops.open_stretches(plan, lo, hi)]
 
 
+# ----------------------------------------------------------------------------
+# What a plan item stands for on the lists
+# ----------------------------------------------------------------------------
+
+RELATIONS = ("direct", "session")
+
+
+class SpanSources:
+    """Which list lines or notes a plan item stands for, as `place` was told (`l:...` / `n:...` refs), and how:
+    `direct` (doing it finishes them) or `session` (time on them; they stay open until finished explicitly).
+    Lists aren't one-to-one with plan items: a block can be one line, a group of lines, a whole note, or a slice of
+    a big item. Stored per span; the verb scope journals the rows, so undo takes them back."""
+
+    _SCHEMA = ("CREATE TABLE IF NOT EXISTS span_sources (span_id TEXT PRIMARY KEY, refs TEXT NOT NULL DEFAULT '[]', "
+               "relation TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');")
+
+    def __init__(self, db: Any) -> None:
+        self.db = db
+        with db._get_connection() as conn:
+            conn.executescript(self._SCHEMA)
+
+    def set(self, span_id: str, refs: List[str], relation: str, at: str = "") -> None:
+        with self.db._get_connection() as conn:
+            conn.execute("INSERT INTO span_sources (span_id, refs, relation, updated_at) VALUES (?, ?, ?, ?) "
+                         "ON CONFLICT(span_id) DO UPDATE SET refs = excluded.refs, relation = excluded.relation, "
+                         "updated_at = excluded.updated_at", (span_id, json.dumps(list(refs)), relation or "", at))
+
+    def get(self, span_id: str) -> Optional[Dict[str, Any]]:
+        with self.db._get_connection() as conn:
+            row = conn.execute("SELECT refs, relation FROM span_sources WHERE span_id = ?", (span_id,)).fetchone()
+        if row is None:
+            return None
+        try:
+            refs = [str(r) for r in json.loads(row["refs"] or "[]")]
+        except (TypeError, ValueError):
+            refs = []
+        return {"refs": refs, "relation": str(row["relation"] or "")}
+
+
+def source_refs(value: Any) -> List[str]:
+    """`source` as a list of refs: one `l:...` / `n:...` string or a list of them."""
+    raw = [value] if isinstance(value, str) else value
+    if not isinstance(raw, list) or not raw:
+        raise bad("source takes an l:... or n:... ref, or a list of them.")
+    out: List[str] = []
+    for r in raw:
+        ref = str(r).strip() if isinstance(r, str) else ""
+        if not (ref.startswith("l:") or ref.startswith("n:")) or len(ref) < 3:
+            raise bad(f"source refs are l:... (a list line) or n:... (a note), got {r!r}.")
+        if ref not in out:
+            out.append(ref)
+    return out
+
+
+def work_overlaps(plan: DayPlan, span: EventSpan) -> List[str]:
+    """A plain fact for each Work span this item overlaps (never a judgement on whether it belongs there)."""
+    return [f"overlaps Work ({fmt_hhmm(w.start_dt)}-{fmt_hhmm(w.end_dt)})" for w in plan.spans
+            if w.id != span.id and w.category == SpanCategory.WORK and not w.shown_only
+            and w.start_dt < span.end_dt and w.end_dt > span.start_dt]
+
+
 def _persist(ctx: VerbContext, span: EventSpan) -> None:
     if span.source == "calendar":
         return
@@ -884,7 +945,14 @@ def _routine_note_titles(index: NoteIndex) -> set:
 def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bool) -> Dict[str, Any]:
     db = ctx.scheduler.state_db
     title_arg, line_arg = (args.get("title") or "").strip(), args.get("line")
-    if bool(title_arg) == bool(line_arg):
+    refs = source_refs(args["source"]) if args.get("source") is not None else []
+    relation = args.get("relation") or ""
+    if refs and line_arg:
+        raise bad("Give line or source, not both.")
+    one_line = len(refs) == 1 and refs[0].startswith("l:")
+    if refs and not one_line and not title_arg:
+        raise bad("A source of several lines or a whole note needs title (what the block is called).")
+    if not refs and bool(title_arg) == bool(line_arg):
         raise bad("Specify either title or line (not both).")
     now = now_of(ctx)
     today = today_of(ctx, now)
@@ -899,15 +967,25 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
     placed_by = args.get("placed_by") or "assistant"
 
     home: Optional[LineInfo] = None
+    stored_refs: List[str] = []
+    for ref in refs:  # every ref must resolve (ignored notes never do)
+        if ref.startswith("l:"):
+            stored_refs.append(resolve_line(index, ref).ref)
+        else:
+            stored_refs.append(f"n:{index.note_ref(ref)['id']}")
+    if one_line:
+        line_arg = refs[0]
     if line_arg:
         home = resolve_line(index, line_arg)
-        title = home.text
+        title = title_arg if refs and title_arg else home.text
         task_id: Optional[str] = home.id
         existing = next((s for s in plan.spans if s.task_id == home.id and not s.shown_only
                          and s.status != SpanStatus.SKIPPED), None)
-        if existing is not None:
+        if existing is not None and relation != "session":
             raise VerbError(ERR_DUPLICATE, f"{home.ref} is already planned on {day.isoformat()}.",
                             details={"existing": f"p:{existing.id}", "start": fmt_hhmm(existing.start_dt)})
+        if relation and not stored_refs:
+            stored_refs = [home.ref]
     else:
         title, task_id = title_arg, None
     cat_arg = args.get("category") or ("task" if home else "activity")
@@ -963,6 +1041,8 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
         if args.get("end"):
             span.given_end = end_dt
     _persist(ctx, span)
+    if stored_refs or relation:
+        SpanSources(db).set(span.id, stored_refs, relation, stamp_of(ctx))
     if args.get("fixed"):
         set_fixed(ctx, span, True, fx)
     if placed_by == "user":
@@ -979,6 +1059,7 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
         today_add_copy(ctx, span, index, undo_id, notes, home=home)
     if sharing:
         notes.append("Shares time with: " + ", ".join(s.title for s in sharing) + ".")
+    notes.extend(work_overlaps(plan, span))
     return {"notes": notes, "extra_conflicts": [], "not_done": []}
 
 

@@ -27,6 +27,7 @@ from thirties_core.verbs.plan import (
     Facts,
     LineInfo,
     NoteIndex,
+    SpanSources,
     _persist,
     bad,
     days_for_refs,
@@ -36,6 +37,7 @@ from thirties_core.verbs.plan import (
     note_body,
     now_of,
     prime,
+    stage_op,
     stage_tick,
     today_line_for,
     today_of,
@@ -205,6 +207,195 @@ def _find_today_text(ctx: VerbContext, today_id: str, wanted: str, *, open_state
     return None
 
 
+SKIPPED_MARK = " - skipped"  # a skipped step under a parent on Today: ticked, with this after its words
+SUPERSEDE_DAYS = 7  # how far back earlier open copies of a finished item are closed
+
+
+def _box(line: str) -> Optional[Tuple[int, bool, str]]:
+    """(indent width, ticked, words) of a checklist line, else None."""
+    from thirties_core.joplin_engine import CHECKBOX_REGEX, DONE_CHECKBOX_REGEX
+
+    m = CHECKBOX_REGEX.match(line)
+    done = False
+    if not m:
+        m = DONE_CHECKBOX_REGEX.match(line)
+        done = bool(m)
+    if not m:
+        return None
+    return len(m.group(1).replace("\t", "    ")), done, m.group(2).strip()
+
+
+def _parent_index(lines: List[str], i: int) -> Optional[int]:
+    """The checklist line that line `i` is nested under, if any."""
+    me = _box(lines[i])
+    if me is None or me[0] == 0:
+        return None
+    for k in range(i - 1, -1, -1):
+        b = _box(lines[k])
+        if b is not None and b[0] < me[0]:
+            return k
+        if b is None and lines[k].strip():
+            return None
+    return None
+
+
+def _children(lines: List[str], p: int) -> List[Tuple[int, bool, str]]:
+    """The checklist lines nested under line `p` (today.group_items, with their line numbers and state)."""
+    top = _box(lines[p])
+    out: List[Tuple[int, bool, str]] = []
+    for k in range(p + 1, len(lines)):
+        b = _box(lines[k])
+        if b is not None and top is not None and b[0] > top[0]:
+            out.append((k, b[1], b[2]))
+        elif b is not None or lines[k].strip():
+            break
+    return out
+
+
+def _today_child(ctx: VerbContext, index: NoteIndex, span: EventSpan) -> Optional[Tuple[str, int, int, str]]:
+    """(Today note id, line number, parent line number, parent line) for this item's open Today line when it is
+    nested under a parent line; None when it isn't on Today or sits at the top level."""
+    note = index.role_note("today")
+    text = today_line_for(ctx, span, index) if note is not None else None
+    if text is None:
+        return None
+    nid = str(note["id"])
+    lines = note_body(ctx, nid)[1].split("\n")
+    for i, line in enumerate(lines):
+        b = _box(line)
+        if b is not None and not b[1] and b[2].lower() == text.strip().lower():
+            p = _parent_index(lines, i)
+            return (nid, i, p, lines[p]) if p is not None else None
+    return None
+
+
+def _agent_line_op(nid: str, lines: List[str], i: int, verb: str, **fields: Any) -> Dict[str, Any]:
+    op: Dict[str, Any] = {"op": "agent_edit", "verb": verb, "note_id": nid, "title": "", "line_index": i,
+                          "line": i + 1, "_expect": lines[i]}
+    op.update(fields)
+    return op
+
+
+def _mark_skipped_child(ctx: VerbContext, child: Tuple[str, int, int, str], notes: List[str]) -> None:
+    """A skipped step under a parent on Today is ticked with "- skipped" after it, so it never sits there open."""
+    nid, i, _p, _pl = child
+    lines = note_body(ctx, nid)[1].split("\n")
+    b = _box(lines[i]) if i < len(lines) else None
+    if b is None or b[1]:
+        return
+    indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+    if stage_op(ctx, _agent_line_op(nid, lines, i, "edit_line", text=f"{indent}- [x] {b[2]}{SKIPPED_MARK}"),
+                because="own_line"):
+        notes.append("Its Today line is marked skipped.")
+
+
+def _unmark_skipped_child(ctx: VerbContext, index: NoteIndex, span: EventSpan) -> bool:
+    """`open` on a skipped step: its "- skipped" Today line is opened again, and so is its parent if ticked."""
+    note = index.role_note("today")
+    if note is None:
+        return False
+    nid = str(note["id"])
+    lines = note_body(ctx, nid)[1].split("\n")
+    want = (span.title.strip() + SKIPPED_MARK).lower()
+    for i, line in enumerate(lines):
+        b = _box(line)
+        if b is not None and b[1] and b[2].lower() == want:
+            indent = line[:len(line) - len(line.lstrip())]
+            stage_op(ctx, _agent_line_op(nid, lines, i, "edit_line", text=f"{indent}- [ ] {span.title.strip()}"),
+                     because="own_line")
+            _reopen_parent(ctx, nid, i)
+            return True
+    return False
+
+
+def _reopen_parent(ctx: VerbContext, nid: str, i: int) -> None:
+    lines = note_body(ctx, nid)[1].split("\n")
+    p = _parent_index(lines, i) if i < len(lines) else None
+    if p is not None and (_box(lines[p]) or (0, False, ""))[1]:
+        stage_op(ctx, _agent_line_op(nid, lines, p, "untick_line"), because="own_line")
+
+
+def _close_parent(ctx: VerbContext, child: Optional[Tuple[str, int, int, str]], notes: List[str]) -> None:
+    """Every line under the Today parent now done or skipped, at least one done: tick the parent too."""
+    if child is None:
+        return
+    nid, _i, p, parent_line = child
+    lines = note_body(ctx, nid)[1].split("\n")
+    if p >= len(lines) or lines[p] != parent_line:
+        return
+    top = _box(lines[p])
+    kids = _children(lines, p)
+    if top is None or top[1] or not kids or not all(done for _, done, _ in kids):
+        return
+    if not any(not text.lower().endswith(SKIPPED_MARK.strip().lower()) for _, _, text in kids):
+        return
+    if stage_op(ctx, _agent_line_op(nid, lines, p, "tick_line"), because="own_line"):
+        notes.append(f"Everything under {top[2]} on Today is done or skipped; it is ticked too.")
+
+
+def _tick_today_copy(ctx: VerbContext, index: NoteIndex, span: EventSpan, home: Optional[LineInfo],
+                     notes: List[str]) -> None:
+    """Tick only the item's Today copy (a session), never a source line; a source that lives on Today stays open."""
+    note = index.role_note("today")
+    if note is None:
+        return
+    nid = str(note["id"])
+    if home is not None and home.note_id == nid:
+        return
+    text = today_line_for(ctx, span, index)
+    if text and not stage_tick(ctx, nid, text, because="own_line", ticked=True) and not _joplin_on():
+        notes.append("Joplin writeback disabled in Preferences; checkboxes unchanged.")
+
+
+def _tick_sources(ctx: VerbContext, index: NoteIndex, span: EventSpan, refs: List[str], notes: List[str]) -> None:
+    """Tick each list line the block stands for (only lines named in `source`; a whole note is never ticked)."""
+    db = ctx.scheduler.state_db
+    for ref in refs:
+        if ref.startswith("n:"):
+            notes.append("A whole note is never ticked; its lines stay as they are.")
+            continue
+        info = index.line(ref[2:])
+        if info is None:
+            notes.append(f"{ref} isn't on its list any more; nothing ticked for it.")
+            continue
+        if info.role == "routine" or info.done:
+            continue
+        try:
+            db.record_task_completed(info.id, span_day_of(ctx, span))
+        except Exception as e:
+            logger.debug("task history skipped: %s", e)
+        if not stage_tick(ctx, info.note_id, info.text, because="own_line", ticked=True) and not _joplin_on():
+            notes.append("Joplin writeback disabled in Preferences; checkboxes unchanged.")
+            return
+
+
+def span_day_of(ctx: VerbContext, span: EventSpan) -> date:
+    from thirties_core.verbs.plan import span_day
+
+    return span_day(ctx, span)
+
+
+def _supersede_earlier(ctx: VerbContext, span: EventSpan, notes: List[str]) -> None:
+    """A direct item done: its earlier copies still open or skipped in the days before are closed (status unknown,
+    with a note saying when it was done), so they never come back as leftovers."""
+    if not span.task_id:
+        return
+    db = ctx.scheduler.state_db
+    lo = span.start_dt - timedelta(days=SUPERSEDE_DAYS)
+    closed = []
+    for s in db.get_spans_between(lo, span.start_dt):
+        if (s.id == span.id or s.task_id != span.task_id or is_calendar(s) or s.start_dt >= span.start_dt
+                or s.status not in (SpanStatus.PLANNED, SpanStatus.SKIPPED)
+                or s.time_source in (RUNNING, AUTO_DONE)):
+            continue
+        s.status = SpanStatus.UNKNOWN
+        s.notes = (s.notes + "; " if s.notes else "") + f"done on {span_day_of(ctx, span).isoformat()}"
+        _persist(ctx, s)
+        closed.append(s)
+    if closed:
+        notes.append(f"Closed {len(closed)} earlier open cop{'y' if len(closed) == 1 else 'ies'} of {span.title}.")
+
+
 # ----------------------------------------------------------------------------
 # record
 # ----------------------------------------------------------------------------
@@ -242,6 +433,11 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
 
     kind = _kind_of(fx, span, home)
     planned_window = (span.start_dt, span.end_dt)
+    stored = SpanSources(db).get(span.id) or {"refs": [], "relation": ""}
+    relation = args.get("relation") or stored["relation"]
+    refs = stored["refs"]
+    spread = any(r.startswith("n:") for r in refs) or sum(r.startswith("l:") for r in refs) > 1
+    tick_source = args.get("tick_source")
 
     if status in ("done", "partial"):
         started, ended, said_both = _times(args, plan.day_start, now, planned_window if not is_calendar(span) else None,
@@ -271,20 +467,35 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
             span.time_source = "planned"
         _save(ctx, span)
         _capture_context(ctx, plan, span, now)
+        for_good = bool(args.get("for_good"))
+        child = _today_child(ctx, index, span) if status == "done" else None
         if status == "partial":
             notes.append("A session on it: its list line stays open.")
-        elif kind == "ongoing" and not args.get("for_good"):
+        elif tick_source is False or (tick_source is None and not for_good
+                                      and (relation == "session" or (spread and relation != "direct"))):
+            # a session: the block and its Today copy are done; the source stays open until finished for good
+            _tick_today_copy(ctx, index, span, home, notes)
+            notes.append("A session on it: its source stays open.")
+        elif tick_source is None and not for_good and not relation and kind == "ongoing":
             notes.append("A session on an ongoing item: its list line stays open.")
         else:
-            if span.task_id:
-                try:
-                    db.record_task_completed(span.task_id, day)
-                except Exception as e:
-                    logger.debug("task history skipped: %s", e)
-            _tick_lines(ctx, index, span, home, title, notes, ticked=True)
+            if spread:
+                _tick_sources(ctx, index, span, refs, notes)
+                _tick_today_copy(ctx, index, span, home, notes)
+            else:
+                if span.task_id:
+                    try:
+                        db.record_task_completed(span.task_id, day)
+                    except Exception as e:
+                        logger.debug("task history skipped: %s", e)
+                _tick_lines(ctx, index, span, home, title, notes, ticked=True)
+            if relation == "direct":
+                _supersede_earlier(ctx, span, notes)
+        _close_parent(ctx, child, notes)
         return {"notes": notes}
 
     if status == "skipped":
+        child = _today_child(ctx, index, span)
         span.status = SpanStatus.SKIPPED
         span.actual_start = span.actual_end = None
         if is_calendar(span):
@@ -292,7 +503,10 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
         if note_text:
             span.notes = note_text
         _save(ctx, span)
-        if today_line_for(ctx, span, index) is not None:
+        if child is not None:  # a step under a parent on Today
+            _mark_skipped_child(ctx, child, notes)
+            _close_parent(ctx, child, notes)
+        elif today_line_for(ctx, span, index) is not None:
             notes.append("Today checkbox kept.")
         return {"notes": notes}
 
@@ -333,6 +547,7 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
         if span.status == SpanStatus.PLANNED and span.actual_start is None:
             notes.append(f"{span.title}: still open.")
             return {"notes": notes}
+        was_skipped = span.status == SpanStatus.SKIPPED
         span.status = SpanStatus.PLANNED
         span.actual_start = span.actual_end = None
         span.last_going = span.expected_end = None
@@ -348,11 +563,30 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
                 clear_completed(db, span.task_id)
             except Exception as e:
                 logger.debug("done record not cleared: %s", e)
-        _tick_lines(ctx, index, span, home, title, notes, ticked=False)
+        if not (was_skipped and _unmark_skipped_child(ctx, index, span)):
+            _tick_lines(ctx, index, span, home, title, notes, ticked=False)
+            _reopen_today_parent(ctx, index, span)
         _unfile_if_filed(ctx, title, notes)
         return {"notes": notes}
 
     raise bad(f"Unknown status {status!r}.")
+
+
+def _reopen_today_parent(ctx: VerbContext, index: NoteIndex, span: EventSpan) -> None:
+    """A step opened again under a ticked parent on Today opens the parent too."""
+    note = index.role_note("today")
+    if note is None:
+        return
+    nid = str(note["id"])
+    text = today_line_for(ctx, span, index)
+    if text is None:
+        return
+    lines = note_body(ctx, nid)[1].split("\n")
+    for i, line in enumerate(lines):
+        b = _box(line)
+        if b is not None and not b[1] and b[2].lower() == text.strip().lower():
+            _reopen_parent(ctx, nid, i)
+            return
 
 
 def _unfile_if_filed(ctx: VerbContext, title: str, notes: List[str]) -> None:
@@ -411,7 +645,10 @@ def _record_line_only(args: Dict[str, Any], ctx: VerbContext, plan: DayPlan, hom
                            time_source="estimated" if someone_else or not said_both else "reported")
         plan.spans.append(logged)
         _persist(ctx, logged)
-    if status == "partial" or (kind == "ongoing" and not args.get("for_good")):
+    tick_source, relation = args.get("tick_source"), args.get("relation") or ""
+    if status == "partial" or tick_source is False or (
+            tick_source is None and not args.get("for_good")
+            and (relation == "session" or (not relation and kind == "ongoing"))):
         notes.append("A session on it: its list line stays open.")
         return {"notes": notes}
     try:

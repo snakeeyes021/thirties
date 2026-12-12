@@ -107,6 +107,8 @@ VERB_SPECS: List[Dict[str, Any]] = [
         "schema": _write_schema({
             "title": {"type": "string", "description": "Title of a new item (provide exactly one of title or line)."},
             "line": _LINE_ID,
+            "source": {"description": "What this block stands for on the lists: one list line (l:...), a list of lines ([l:..., l:...]), or a whole note (n:...). Instead of line; a list or note also needs title."},
+            "relation": {"type": "string", "enum": ["direct", "session"], "description": "direct: doing this block finishes its source; session: time spent on it, the source stays open until recorded for good."},
             "day": {**_DAY, "default": "today"},
             "when": {"type": "string", "enum": ["at", "anywhere", "if_time"], "default": "at"},
             "start": _TIME,
@@ -219,6 +221,8 @@ VERB_SPECS: List[Dict[str, Any]] = [
             "expected_end": _TIME,
             "by": {"type": "string", "enum": ["user", "someone_else"], "default": "user"},
             "for_good": {"type": "boolean", "default": False},
+            "relation": {"type": "string", "enum": ["direct", "session"], "description": "Overrides how the block was placed: direct finishes its source, session leaves it open."},
+            "tick_source": {"type": "boolean", "description": "true ticks the source list line(s) now; false leaves them open (only the block and its Today copy are marked)."},
             "note": {"type": "string"},
         }, required=["item", "status"]),
     },

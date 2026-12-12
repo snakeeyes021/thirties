@@ -292,5 +292,219 @@ class RecordPastTimes(HandsBase):
         self.assertLess(sp.actual_start, sp.actual_end)
 
 
+# ----------------------------------------------------------------------------
+# 4. source links, direct vs session, the Today parent, Work overlaps
+# ----------------------------------------------------------------------------
+
+class SourceLinks(HandsBase):
+    notes_extra = {
+        "note-menu": {"id": "note-menu", "title": "Weekend menu", "parent_id": "nb1",
+                      "body": "- [ ] Bake rye bread\n- [ ] Simmer lentil soup\n"},
+    }
+    clock = (20, 0)
+
+    def set_roles(self, cat):
+        cat.set_role("note-menu", "menu", title="Weekend menu")
+
+    def setUp(self):
+        super().setUp()
+        self.books = self.line_id("note-errands", "Return library books")
+        self.stamps = self.line_id("note-errands", "Buy stamps")
+
+    def placed(self, r: dict) -> EventSpan:
+        sid = next(c["id"][2:] for c in r["changed"] if c["kind"] == "plan" and c.get("change") == "added")
+        return self.db.get_span(sid)
+
+    def place(self, **args) -> EventSpan:
+        args.setdefault("overlap", "leave")
+        args.setdefault("start", "18:00")
+        args.setdefault("minutes", 30)
+        return self.placed(self.call("place", args))
+
+    # --- validation ---
+
+    def test_bad_sources_are_refused(self):
+        for args, why in (
+            ({"source": "x:123", "title": "Errand run"}, "source refs"),
+            ({"source": [f"l:{self.books}", f"l:{self.stamps}"]}, "needs title"),
+            ({"source": f"l:{self.books}", "line": f"l:{self.stamps}"}, "not both"),
+        ):
+            with self.subTest(args=args):
+                r = run("place", {"overlap": "leave", "start": "18:00", **args}, self.ctx)
+                self.assertFalse(r["ok"])
+                self.assertIn(why, r["error"]["message"])
+
+    # --- one line, a group of lines, a whole note ---
+
+    def test_single_line_source_acts_like_line(self):
+        sp = self.place(source=f"l:{self.books}")
+        self.assertEqual((sp.title, sp.task_id), ("Return library books", self.books))
+        self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertIn("- [x] Return library books", self.body("note-errands"))
+
+    def test_slice_of_a_big_item_as_session_keeps_the_line_open(self):
+        sp = self.place(source=f"l:{self.books}", title="Sort the library books", relation="session")
+        self.assertIn("- [ ] Sort the library books", self.body("note-today"))
+        r = self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertIn("- [ ] Return library books", self.body("note-errands"))
+        self.assertIn("- [x] Sort the library books", self.body("note-today"))
+        self.assertTrue(any("source stays open" in n for n in r["notes"]), r["notes"])
+        # a second session the same day is allowed
+        self.place(source=f"l:{self.books}", title="Sort the library books", relation="session", start="19:00")
+        # finished for good: the line is ticked
+        sp2 = self.spans_titled("Sort the library books")[-1]
+        self.call("record", {"item": f"p:{sp2.id}", "status": "done", "tick_source": True})
+        self.assertIn("- [x] Return library books", self.body("note-errands"))
+
+    def test_group_of_lines_defaults_to_session_and_never_ticks_them(self):
+        sp = self.place(source=[f"l:{self.books}", f"l:{self.stamps}"], title="Errand run")
+        self.assertIsNone(sp.task_id)
+        before = self.body("note-errands")
+        r = self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertEqual(self.body("note-errands"), before)
+        self.assertIn("- [x] Errand run", self.body("note-today"))
+        self.call("undo", {"id": r["undo_id"]})
+        self.assertIn("- [ ] Errand run", self.body("note-today"))
+        self.assertEqual(self.db.get_span(sp.id).status, SpanStatus.PLANNED)
+
+    def test_group_of_lines_direct_ticks_each_named_line(self):
+        sp = self.place(source=[f"l:{self.books}", f"l:{self.stamps}"], title="Errand run", relation="direct")
+        r = self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertIn("- [x] Return library books", self.body("note-errands"))
+        self.assertIn("- [x] Buy stamps", self.body("note-errands"))
+        self.call("undo", {"id": r["undo_id"]})
+        self.assertIn("- [ ] Return library books", self.body("note-errands"))
+        self.assertIn("- [ ] Buy stamps", self.body("note-errands"))
+
+    def test_whole_note_is_never_ticked(self):
+        sp = self.place(source="n:note-errands", title="Errands block")
+        before = self.body("note-errands")
+        r = self.call("record", {"item": f"p:{sp.id}", "status": "done", "tick_source": True})
+        self.assertEqual(self.body("note-errands"), before)
+        self.assertTrue(any("never ticked" in n for n in r["notes"]), r["notes"])
+
+    def test_sources_and_relation_go_with_undo(self):
+        from thirties_core.verbs.plan import SpanSources
+
+        r = self.call("place", {"overlap": "leave", "start": "18:00", "minutes": 30, "title": "Errand run",
+                                "source": [f"l:{self.books}", "n:note-errands"], "relation": "session"})
+        sp = self.placed(r)
+        self.assertEqual(SpanSources(self.db).get(sp.id),
+                         {"refs": [f"l:{self.books}", "n:note-errands"], "relation": "session"})
+        self.call("undo", {"id": r["undo_id"]})
+        self.assertIsNone(SpanSources(self.db).get(sp.id))
+
+    # --- session vs direct on a single line ---
+
+    def test_menu_line_as_session_stays_open(self):
+        bread = self.line_id("note-menu", "Bake rye bread")
+        sp = self.place(line=f"l:{bread}", relation="session")
+        self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertIn("- [ ] Bake rye bread", self.body("note-menu"))
+        self.assertIn("- [x] Bake rye bread", self.body("note-today"))
+
+    def test_tick_source_false_leaves_the_line_open(self):
+        sp = self.place(line=f"l:{self.stamps}")
+        self.call("record", {"item": f"p:{sp.id}", "status": "done", "tick_source": False})
+        self.assertIn("- [ ] Buy stamps", self.body("note-errands"))
+        self.assertIn("- [x] Buy stamps", self.body("note-today"))
+
+    def test_plain_line_still_ticks_as_before(self):
+        sp = self.place(line=f"l:{self.stamps}")
+        self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertIn("- [x] Buy stamps", self.body("note-errands"))
+
+    def test_record_relation_overrides_how_it_was_placed(self):
+        sp = self.place(line=f"l:{self.stamps}")
+        self.call("record", {"item": f"p:{sp.id}", "status": "done", "relation": "session"})
+        self.assertIn("- [ ] Buy stamps", self.body("note-errands"))
+
+    def test_direct_done_closes_earlier_open_copies(self):
+        yday = DAY - timedelta(days=1)
+        self.seed("old1", "Buy stamps", _dt(11, 0, yday), _dt(11, 30, yday), task_id=self.stamps)
+        self.seed("old2", "Buy stamps", _dt(9, 0, yday - timedelta(days=1)), _dt(9, 30, yday - timedelta(days=1)),
+                  task_id=self.stamps, status=SpanStatus.SKIPPED)
+        self.seed("other", "Return library books", _dt(12, 0, yday), _dt(12, 30, yday), task_id=self.books)
+        sp = self.place(line=f"l:{self.stamps}", relation="direct")
+        r = self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertEqual(self.db.get_span("old1").status, SpanStatus.UNKNOWN)
+        self.assertEqual(self.db.get_span("old2").status, SpanStatus.UNKNOWN)
+        self.assertEqual(self.db.get_span("other").status, SpanStatus.PLANNED, "another item is never touched")
+        left = self.call("look", {"scope": "leftovers"})["data"]["leftovers"]
+        self.assertNotIn("Buy stamps", [x["title"] for x in left])
+        self.call("undo", {"id": r["undo_id"]})
+        self.assertEqual(self.db.get_span("old1").status, SpanStatus.PLANNED)
+        self.assertEqual(self.db.get_span("old2").status, SpanStatus.SKIPPED)
+
+    def test_without_direct_earlier_copies_stay(self):
+        yday = DAY - timedelta(days=1)
+        self.seed("old1", "Buy stamps", _dt(11, 0, yday), _dt(11, 30, yday), task_id=self.stamps)
+        sp = self.place(line=f"l:{self.stamps}")
+        self.call("record", {"item": f"p:{sp.id}", "status": "done"})
+        self.assertEqual(self.db.get_span("old1").status, SpanStatus.PLANNED)
+
+    # --- Work overlaps: a fact, never a refusal ---
+
+    def test_work_overlap_is_reported_as_a_fact(self):
+        self.seed("wk", "Work", _dt(13, 0), _dt(17, 0), cat=SpanCategory.WORK)
+        r = self.call("place", {"title": "Call the bank", "start": "16:00", "minutes": 30, "overlap": "leave"})
+        self.assertIn("overlaps Work (13:00-17:00)", r["notes"])
+        r2 = self.call("place", {"title": "Tidy desk", "start": "17:00", "minutes": 30, "overlap": "leave"})
+        self.assertFalse([n for n in r2["notes"] if "13:00-17:00" in n], r2["notes"])
+
+
+class TodayParent(HandsBase):
+    clock = (12, 0)
+
+    def setUp(self):
+        super().setUp()
+        self.call("routine", {"op": "place", "name": "Kiln room",
+                              "parts": [{"start": "10:00", "steps": ["Check the kiln", "Wedge clay"]}]})
+        self.kiln = self.spans_titled("Check the kiln")[0]
+        self.clay = self.spans_titled("Wedge clay")[0]
+
+    def test_done_and_skipped_children_tick_the_parent(self):
+        self.call("record", {"item": f"p:{self.kiln.id}", "status": "done"})
+        self.assertIn("- [ ] Kiln room", self.body("note-today"))
+        r = self.call("record", {"item": f"p:{self.clay.id}", "status": "skipped"})
+        body = self.body("note-today")
+        self.assertIn("    - [x] Wedge clay - skipped", body)
+        self.assertIn("- [x] Kiln room", body)
+        self.assertEqual(self.body("note-kiln"), KILN_BODY)
+        self.call("undo", {"id": r["undo_id"]})
+        body = self.body("note-today")
+        self.assertIn("    - [ ] Wedge clay", body)
+        self.assertIn("- [ ] Kiln room", body)
+
+    def test_all_done_ticks_the_parent(self):
+        self.call("record", {"item": f"p:{self.clay.id}", "status": "done"})
+        self.call("record", {"item": f"p:{self.kiln.id}", "status": "done"})
+        self.assertIn("- [x] Kiln room", self.body("note-today"))
+
+    def test_all_skipped_leaves_the_parent_open(self):
+        self.call("record", {"item": f"p:{self.clay.id}", "status": "skipped"})
+        self.call("record", {"item": f"p:{self.kiln.id}", "status": "skipped"})
+        body = self.body("note-today")
+        self.assertIn("- [x] Check the kiln - skipped", body)
+        self.assertIn("- [ ] Kiln room", body)
+
+    def test_open_after_skip_restores_the_line_and_parent(self):
+        self.call("record", {"item": f"p:{self.kiln.id}", "status": "done"})
+        self.call("record", {"item": f"p:{self.clay.id}", "status": "skipped"})
+        self.call("record", {"item": f"p:{self.clay.id}", "status": "open"})
+        body = self.body("note-today")
+        self.assertIn("    - [ ] Wedge clay\n", body)
+        self.assertNotIn("skipped", body)
+        self.assertIn("- [ ] Kiln room", body)
+
+    def test_open_after_done_reopens_the_parent(self):
+        self.call("record", {"item": f"p:{self.kiln.id}", "status": "done"})
+        self.call("record", {"item": f"p:{self.clay.id}", "status": "done"})
+        self.call("record", {"item": f"p:{self.clay.id}", "status": "open"})
+        body = self.body("note-today")
+        self.assertIn("    - [ ] Wedge clay", body)
+        self.assertIn("- [ ] Kiln room", body)
+
+
 if __name__ == "__main__":
     unittest.main()
