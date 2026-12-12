@@ -242,4 +242,68 @@ class TestRoutineSummaryUnplaced(unittest.TestCase):
         self.addCleanup(set_debug_time, None)
         self.sched = make_scheduler()
 
+    def test_conversation_turn_hands_due_routines_and_anchors_as_facts_without_placing(self):
+        from thirties_core.conversation import ConversationManager
+        plan, pending = self.sched.build_day_plan(DAY)
+        m = ConversationManager(plan, [], pending, self.sched,
+                                inference_engine=MockInferenceEngine(), active_notes=[])
+        m.tools.execute("set_anchor", {"title": "Feed the fish", "time": "5:00 PM", "fixed": True})
+        seen = []
+
+        def capture(text):
+            seen.append([dict(msg) for msg in m.brain.messages])
+            # Adding an item during the turn (which calls list_today -> _day_begun) must NOT pre-place anchors
+            m.tools.execute("add_event", {"title": "Call the dentist", "start": "11:00 AM", "duration": "30 minutes"})
+            return "All set."
+
+        m.brain.respond = capture
+        reply = m.send_user_message("Plan my day")
+        self.assertEqual(reply, "All set.")
+        titles = [s.title for s in m.day_plan.spans]
+        self.assertIn("Call the dentist", titles)
+        self.assertNotIn("Feed the fish", titles)
+        state = m.tools.assistant.routines.set_up_state(DAY)
+        self.assertEqual(state.get("placed"), [])
+        self.assertEqual(state.get("by"), "Conversation")
+        hidden = [msg["content"] for msg in seen[0] if msg.get("hidden")]
+        self.assertTrue(any("Feed the fish" in h and "5:00 PM" in h for h in hidden), hidden)
+
+    def test_morning_build_hands_facts_online_and_only_places_when_offline(self):
+        import thirties_core.moments as moments_mod
+        joplin = MagicMock()
+        joplin.fetch_tasks.return_value, joplin.fetch_active_notes.return_value = [], []
+        sent = []
+        engine = MockInferenceEngine()
+        svc = BackgroundService(self.sched.config, lambda t, b, k: sent.append((k, b)),
+                                scheduler=self.sched, joplin_engine=joplin,
+                                inference_engine=engine, sync_engine=MagicMock())
+        svc.today = lambda: DAY
+        m = svc.manager()
+        m.tools.execute("set_anchor", {"title": "Feed the fish", "time": "5:00 PM", "fixed": True})
+        captured = []
+
+        def fake_online(mgr, key, facts, now):
+            captured.append(facts)
+            # Before model replies, anchor must not be pre-placed
+            self.assertNotIn("Feed the fish", [s.title for s in mgr.day_plan.spans])
+            return "Morning plan ready.", False
+
+        with patch.object(moments_mod, "run_moment_result", fake_online):
+            svc.morning_build(at("10:00"))
+        self.assertTrue(any("Feed the fish" in f for f in captured), captured)
+        self.assertNotIn("Feed the fish", [s.title for s in m.day_plan.spans])
+        self.assertEqual(m.tools.assistant.routines.set_up_state(DAY).get("by"), "Morning")
+
+        # Offline fallback on a fresh scheduler: transport_failed places the anchor as data alone
+        sched2 = make_scheduler()
+        svc2 = BackgroundService(sched2.config, lambda t, b, k: None,
+                                 scheduler=sched2, joplin_engine=joplin,
+                                 inference_engine=MockInferenceEngine(), sync_engine=MagicMock())
+        svc2.today = lambda: DAY
+        m2 = svc2.manager()
+        m2.tools.execute("set_anchor", {"title": "Feed the fish", "time": "5:00 PM", "fixed": True})
+        with patch.object(moments_mod, "run_moment_result", lambda mgr, key, facts, now: ("", True)):
+            svc2.morning_build(at("10:00"))
+        self.assertIn("Feed the fish", [s.title for s in m2.day_plan.spans])
+
 

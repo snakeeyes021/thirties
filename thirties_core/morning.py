@@ -1,8 +1,8 @@
 """The morning: read-only facts gathering and once-a-day completion markers.
 
-Before wake (or on the user's first message of the day if offline at wake), code resets the Today note and places
-due routines/anchors at their usual times. Everything else — leftovers, pinned items, free-time choices — is
-decided by the assistant during the ``morning`` moment (moments.py).
+On the user's first message of the day, code resets the Today note and hands due routines, anchors, and morning
+facts to the assistant so the model plans the day. Only when no model is reachable (offline morning) does code
+place routines and anchors as data alone.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ def _pinned_today_text(manager: Any, day) -> str:
 
 def gather(manager: Any, setup_summary: str = "") -> str:
     """Context snapshot for the morning moment. Strictly read-only: nothing is placed or modified.
-    ``setup_summary``: what set_up_day placed and couldn't place (reported to the assistant)."""
+    ``setup_summary``: due routines and anchors for the assistant to place (or offline setup summary)."""
     db = manager.scheduler.state_db if manager.scheduler is not None else None
     assistant = manager.tools.assistant
     day = manager.day_plan.target_date

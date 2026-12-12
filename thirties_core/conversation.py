@@ -501,8 +501,8 @@ class ConversationManager:
         return reply
 
     def _morning_in_turn(self) -> bool:
-        """The user's first message of the day (the morning not done yet): set up the day's routines/anchors and
-        hand the read-only morning facts to the model so it plans the day while answering."""
+        """The user's first message of the day (the morning not done yet): run the morning reset and hand due
+        routines, anchors, and read-only morning facts to the model so it plans the day while answering."""
         from thirties_core import morning
         db = self.scheduler.state_db if self.scheduler is not None else None
         if db is None or not self.tools.is_current(self.day_plan) or morning.is_done(db, self.day_plan.target_date):
@@ -511,7 +511,7 @@ class ConversationManager:
             setup_summary = ""
             if self.tools.assistant is not None:
                 self.tools.assistant.start_the_day()
-                setup_summary = self.tools.assistant.routines.set_up_day(self.day_plan) or ""
+                setup_summary = self.tools.assistant.routines.due_setup_facts(self.day_plan) or ""
             facts = morning.gather(self, setup_summary)
         except Exception as e:  # the background tries again later
             logger.warning("Gathering morning facts failed: %s", e)
@@ -556,11 +556,6 @@ class ConversationManager:
         for m in self.brain.messages:  # a message kept from a lost turn is answered by this one
             for key in ("unanswered", "retry_after", "attempts"):
                 m.pop(key, None)
-        if self.tools.assistant is not None:  # the day's routines and anchors are on before the model looks (R1)
-            try:
-                self.tools.assistant.routines.set_up_current()
-            except Exception as e:
-                logger.warning("Setting up the day failed: %s", e)
         before = len(self.brain.messages)  # first: a turn that fails takes the morning instruction back out too
         morning_now = self._morning_in_turn()  # the first message of the day: its reply is the morning (A1)
         changes_before = self.tools.successful_changes
@@ -581,8 +576,10 @@ class ConversationManager:
             return self._lost(batch, before, changes_before, e, via, attempts), False
         if morning_now:  # it went out with this reply: the background doesn't send a second one
             from thirties_core import morning
-            morning.mark_done(self.scheduler.state_db, self.day_plan.target_date,
-                              get_current_time(self.day_plan.day_start.tzinfo), "in_conversation")
+            now = get_current_time(self.day_plan.day_start.tzinfo)
+            morning.mark_done(self.scheduler.state_db, self.day_plan.target_date, now, "in_conversation")
+            if self.tools.assistant is not None:
+                self.tools.assistant.routines.set_up_elsewhere(self.day_plan.target_date, now, "Conversation")
         self._stamp_arrivals(batch, before)
 
         self.last_raw_reply = reply  # before the AM/PM pass (for tests of the brains themselves)

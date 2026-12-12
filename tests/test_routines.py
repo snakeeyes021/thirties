@@ -213,12 +213,12 @@ class TestTheMorningSetUp(RoutineCase):
         out = self.t.execute("put_routine", {"routine": "Studio opening", "start": "9:00 AM"})
         self.assertTrue(out.startswith("Put Studio opening on the plan"), out)
 
-    def test_set_up_happens_before_the_first_write_to_today(self):
+    def test_first_write_to_today_does_not_pre_place_anchors(self):
         self.t.execute("set_anchor", {"title": "Lunch", "time": "12:00 PM"})
         self.t.execute("add_event", {"title": "Call the bank", "start": "5:00 PM", "duration": "30 min",
-                                     "task_id": "t_bank"})  # the first write to Today: the day sets itself up
-        self.assertTrue(self.spans(self.t, "Lunch"))
-        self.assertIn("- [ ] Lunch", self.body("n_today"))
+                                     "task_id": "t_bank"})  # writing to Today skips auto-placement
+        self.assertFalse(self.spans(self.t, "Lunch"))
+        self.assertNotIn("- [ ] Lunch", self.body("n_today"))
 
 
 class TestNoOpaqueRoutine(RoutineCase):
@@ -627,11 +627,15 @@ class TestTheMorningMessage(RoutineCase):
         self.m.tools.execute("set_routine", {"routine": "Studio opening", "parts": [
             {"start": "9:00 AM", "items": FIRST}, {"start": "3:00 PM", "items": SECOND}]})
 
-    def test_the_first_message_of_the_day_sets_it_up_before_the_model_looks(self):
+    def test_the_first_message_of_the_day_hands_due_facts_without_preplacing(self):
         self.engine.responses = [{"role": "assistant", "content": "Morning!"}]
         self.m.send_user_message("good morning")
-        prompt = self.engine.call_history[0][0]["content"]
-        self.assertIn("Lunch", prompt)
+        sent = self.engine.call_history[0]
+        prompt = sent[0]["content"]
+        facts = "\n".join(m["content"] for m in sent[1:])
+        self.assertNotIn("Lunch", [s.title for s in self.m.day_plan.spans])
+        self.assertIn("Lunch", facts)
+        self.assertIn("Studio opening", facts)
         self.assertIn("## THE DAY", prompt)
         self.assertIn("## RELEVANT LISTS", prompt)
 

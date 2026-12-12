@@ -1044,7 +1044,8 @@ class AssistantTools(KindTools):
 
     def _day_begun(self, adding: Any = ()) -> None:
         """Before the first write to Today for the day being planned, that day's morning reset (start_the_day).
-        ``adding``: titles the caller is about to put on Today itself (the reset leaves them to it)."""
+        ``adding``: titles the caller is about to put on Today itself (the reset leaves them to it).
+        Never places routines or anchors behind the assistant's back."""
         plan = self.pt.day_plan
         if self._db is not None and self.pt.is_current(plan):
             from thirties_core.carry import settle
@@ -1056,7 +1057,6 @@ class AssistantTools(KindTools):
                 self.start_the_day(plan.target_date)
             finally:
                 self._adding = set()
-        self.routines.set_up_day(plan)  # then the day's routines and anchors, once (planned before sunrise too)
 
     def list_today(self, span: EventSpan) -> str:
         """Everything on today's plan is on today's list (10-29: the plan and the Today note had drifted apart): a list

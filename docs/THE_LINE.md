@@ -82,11 +82,9 @@ Wrong: a rule that, on seeing "office", moves everything the app placed out of w
 
 ### 6. Morning hello alone; day built on the user's first turn; offline morning
 
-Code sends the morning greeting alone at wake-up or sunrise (`morning_hello`) and waits for the user's reply before building the day.
+Code sends the morning greeting alone at wake-up or sunrise (`morning_hello`) and waits for the user's reply before building the day. On the user's first turn (`agent_demo/route.py:before_the_agent` and `conversation.py:_morning_in_turn`) and in online `background.py:morning_build`, code runs the morning reset and hands due routines, anchors, and morning facts to the assistant as read-only facts (`RoutineTools.due_setup_facts`), placing nothing behind the assistant's back so the assistant chooses times and places them through the verbs.
 
-- **Harness-free mode (`agent_demo/route.py:before_the_agent`):** code runs only the morning reset and hands due routines and anchors to the assistant as read-only facts (`RoutineTools.due_setup_facts`), placing nothing behind the assistant's back so the assistant picks times and places them through the verbs.
-- **Gemini and Gemma path (`conversation.py:_morning_in_turn`):** code currently still places due routines and anchors as data before handing the morning facts to the assistant (queued to move to the same fact-only handoff).
-- **Offline morning (no model reachable):** code places only routines and anchors as data. No morning text is written, and nothing is offered on the user's behalf.
+On an offline morning (no model reachable), code places only routines and anchors as data. No morning text is written, and nothing is offered on the user's behalf.
 
 When a background check has nothing to add, the assistant replies `[quiet]`, the moment produces no message, and the silent turn is dropped from saved conversation history.
 

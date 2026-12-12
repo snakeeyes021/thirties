@@ -1176,7 +1176,7 @@ class BackgroundService:
         self._last_morning_build = time.time()
         if self._turn_running():
             return
-        # bookkeeping reset + routine/anchor placement (data only)
+        # bookkeeping reset + read-only due routines/anchors facts (never pre-placed while a model can answer)
         assistant = manager.tools.assistant
         setup_summary = ""
         if assistant is not None:
@@ -1185,9 +1185,9 @@ class BackgroundService:
             except Exception as e:
                 logger.warning("start_the_day failed during morning_build: %s", e)
             try:
-                setup_summary = assistant.routines.set_up_day(plan) or ""
+                setup_summary = assistant.routines.due_setup_facts(plan, now) or ""
             except Exception as e:
-                logger.warning("set_up_day failed during morning_build: %s", e)
+                logger.warning("due_setup_facts failed during morning_build: %s", e)
         saved_day_plan = manager.tools.day_plan
         manager.tools.day_plan = plan
         try:
@@ -1204,6 +1204,8 @@ class BackgroundService:
         finally:
             manager.tools.day_plan = saved_day_plan
         if text:
+            if assistant is not None:
+                assistant.routines.set_up_elsewhere(day, now, "Morning")
             # Hide the assistant message added by run_moment (delivered via self.send instead)
             for m in manager.brain.messages[before_msg_count:]:
                 if m.get("role") == "assistant" and not m.get("hidden"):
@@ -1219,11 +1221,19 @@ class BackgroundService:
                 morning.mark_done(db, day, now, "precomputed")
             # else: morning_hello will combine hello_text + morning_ready into one message
         elif transport_failed:
+            # Offline morning (no model reachable): place routines and anchors as data alone
+            if assistant is not None:
+                try:
+                    assistant.routines.set_up_day(plan)
+                except Exception as e:
+                    logger.warning("set_up_day failed during offline morning_build: %s", e)
             from thirties_core.morning import MORNING_OFFLINE
             db.set_sync_meta(f"morning_ready:{day.isoformat()}", MORNING_OFFLINE)
             # do NOT mark done: retry path and in-turn path can still build it
         else:
             # Model succeeded and chose [quiet]: mark built so we do not loop
+            if assistant is not None:
+                assistant.routines.set_up_elsewhere(day, now, "Morning")
             db.set_sync_meta(f"morning_built:{day.isoformat()}", now.isoformat())
 
     def day_times(self, now: datetime) -> None:
