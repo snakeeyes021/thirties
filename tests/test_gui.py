@@ -307,11 +307,13 @@ class DayViewTests(unittest.TestCase):
         done.status, done.actual_start, done.actual_end = SpanStatus.DONE, at("13:15"), at("14:20")
         self.sched.state_db.upsert_span(done)
         plan, _ = self.sched.build_day_plan(DAY)
-        calls = []
+        calls, replans = [], []
         view = DayView(plan)
-        view.set_actions(lambda name, args: calls.append((name, args)) or "Redrew the rest of today:", None)
+        view.set_actions(lambda name, args: calls.append((name, args)) or "ok",
+                         on_replan=lambda: replans.append(True))
         groups = view.agenda.groups
-        self.assertEqual(list(groups), ["behind", "now", "next", "done"])  # what's not marked yet comes first
+        # Work end isn't recorded yet at 7:10 PM, so today_rows ("Finished work") stays visible
+        self.assertEqual(list(groups), ["behind", "now", "today_rows", "next", "done"])
 
         def titles(group):
             rows = []
@@ -347,9 +349,81 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual((calls[-1][0], calls[-1][1]["status"]), ("log_outcome", "done"))
         self.assertNotIn("finished", calls[-1][1])  # done early: Thirties picks the times, on blocks (soak 3)
         view.agenda.replan_btn.emit("clicked")
-        self.assertEqual(calls[-1], ("redraw", {}))
+        self.assertEqual(replans, [True])
+        self.assertNotIn("redraw", [name for name, _ in calls])
         self.assertTrue(view.move_to("movie", at("21:00")))
         self.assertEqual(calls[-1], ("update_event", {"event": "movie", "start": "9:00 PM", "alongside": True}))
+
+    def test_replan_routes_through_assistant_turn_and_handles_offline(self) -> None:
+        from types import SimpleNamespace
+        from thirties.views.agenda import REPLAN_REQUEST, request_replan
+
+        sent, toasts, shown = [], [], []
+        manager = SimpleNamespace(
+            brain=SimpleNamespace(inference_engine=MockInferenceEngine()),
+            brain_name="frontier",
+        )
+        chat_panel = SimpleNamespace(is_busy=False, send_user_text=sent.append)
+        view = DayView(self.plan)
+        view.set_actions(
+            lambda *_: "",
+            on_replan=lambda: request_replan(
+                manager, self.sched.config, chat_panel, lambda: shown.append(True), toasts.append
+            ),
+        )
+
+        with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False):
+            view.agenda.replan_btn.emit("clicked")
+        self.assertEqual(shown, [True])
+        self.assertEqual(sent, [REPLAN_REQUEST])
+        self.assertEqual(toasts, [])
+
+        # Busy chat: waits instead of queueing a duplicate replan
+        sent.clear()
+        chat_panel.is_busy = True
+        with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False):
+            view.agenda.replan_btn.emit("clicked")
+        self.assertEqual(sent, [])
+        self.assertEqual(toasts[-1], "Wait for the current reply first.")
+
+        # Offline fallback: shows a notice without crashing or sending
+        chat_panel.is_busy = False
+        toasts.clear()
+        manager.brain.inference_engine = SimpleNamespace(is_available=lambda: False)
+        with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False), \
+                unittest.mock.patch("thirties_core.brains.brain_unavailable_reason",
+                                    return_value="no connection right now"):
+            view.agenda.replan_btn.emit("clicked")
+        self.assertEqual(sent, [])
+        self.assertEqual(len(toasts), 1)
+        self.assertIn("offline", toasts[0].lower())
+
+    def test_agenda_displays_half_hour_blocks_while_keeping_calendar_starts(self) -> None:
+        from thirties.views.agenda import AgendaPage
+        plan, _ = self.sched.build_day_plan(DAY)
+        plan.spans = [s for s in plan.spans if s.category not in (SpanCategory.TASK, SpanCategory.ACTIVITY, SpanCategory.CALENDAR)]
+        # Non-round fixed/firm tasks keep exact internal times but display on half-hour blocks
+        firm_morning = EventSpan("f1", "Water plants", at("10:45"), at("11:00"), SpanCategory.TASK, is_firm=True)
+        short_evening = EventSpan("f2", "Check mail", at("17:00"), at("17:15"), SpanCategory.TASK, is_firm=True)
+        second_evening = EventSpan("f3", "Take out bins", at("17:15"), at("17:30"), SpanCategory.TASK, is_firm=True)
+        cal_appt = EventSpan("cal1", "Dentist", at("14:45"), at("15:20"), SpanCategory.CALENDAR,
+                             source="calendar", is_firm=True)
+        plan.spans.extend([firm_morning, cal_appt, short_evening, second_evening])
+
+        page = AgendaPage()
+        page.refresh(plan, at("09:10"))
+        self.assertEqual(
+            _blocks(page.groups["next"])[:3],
+            [
+                ("10:30 AM", ["Water plants"]),
+                ("2:45 PM", ["Dentist"]),
+                ("5 PM", ["Check mail", "Take out bins"]),
+            ],
+        )
+        # Internal EventSpan minutes stay untouched
+        self.assertEqual(firm_morning.start_dt, at("10:45"))
+        self.assertEqual(short_evening.end_dt, at("17:15"))
+        self.assertEqual(second_evening.start_dt, at("17:15"))
 
     def test_items_past_their_time_are_not_assumed_done(self) -> None:
         set_debug_time(at("21:40"))

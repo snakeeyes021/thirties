@@ -87,7 +87,7 @@ class DayView(Gtk.Box):
         from thirties.views.timeline import TimelinePage
         self.run_tool = None
         self.agenda = AgendaPage(run_tool=lambda name, args: self.run_tool(name, args) if self.run_tool else "",
-                                 on_replan=lambda result: self.on_replan(result) if self.on_replan else None)
+                                 on_replan=lambda: self.on_replan() if self.on_replan else None)
         self.on_replan = None
         self.agenda.ongoing = self._ongoing
         self.timeline = TimelinePage()
@@ -120,7 +120,7 @@ class DayView(Gtk.Box):
         self.append(self.stack)
 
     def set_actions(self, run_tool, on_replan=None, on_notice=None, routines=None, ongoing=None) -> None:
-        """``run_tool(name, args)`` runs a schedule tool (and refreshes); ``on_replan(result)`` after Replan;
+        """``run_tool(name, args)`` runs a schedule tool (and refreshes); ``on_replan()`` asks the assistant to replan;
         ``on_notice(text)`` shows a short result (a skip); ``routines(plan)`` lists the day's routines with their
         skip choices (RoutineTools.day_routines); ``ongoing()`` gives a span -> bool for ongoing items."""
         self.run_tool, self.on_replan = run_tool, on_replan

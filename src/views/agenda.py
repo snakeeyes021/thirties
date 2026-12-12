@@ -5,8 +5,8 @@ nothing said comes first (not assumed done; being behind is common), with button
 to say what happened; now and next can be marked too (things get done early).
 What's done shows when it was done (the block it ended in, or the time the user
 gave), greyed (a session on something ongoing reads "worked on"; what went moot
-unreported reads "not reported"). Replan
-lays the rest of today out again (Python's redraw), with Undo. Someone else's
+unreported reads "not reported"). Replan asks the assistant to lay the rest of
+today out again. Someone else's
 calendar events ("show only") and unanswered invites are shown, dimmed, but never
 make the user busy. A routine due today can be skipped the three ways a
 subscription can (RoutineTools.skip_choices), through the same skip_routine tool
@@ -72,6 +72,43 @@ def _day_text(d: Optional[date], today: Optional[date] = None) -> str:
 
 BEHIND_TITLE = "Not marked yet"
 BEHIND_TEXT = "Past their time with nothing said: not assumed done."
+REPLAN_REQUEST = "Please replan the rest of today from now, including any unmarked items still worth fitting in."
+
+
+def assistant_available(manager, config) -> tuple[bool, str]:
+    """Whether the active assistant can take a turn right now."""
+    if manager is None:
+        return False, "No day is loaded."
+    from thirties_core import agent_demo
+    if agent_demo.for_manager(manager):
+        return True, ""
+    engine = getattr(getattr(manager, "brain", None), "inference_engine", None)
+    if engine is not None and callable(getattr(engine, "is_available", None)):
+        try:
+            if engine.is_available():
+                return True, ""
+        except Exception:
+            pass
+    from thirties_core.brains import brain_unavailable_reason
+    why = brain_unavailable_reason(getattr(manager, "brain_name", "frontier"), config)
+    return (False, why) if why else (True, "")
+
+
+def request_replan(manager, config, chat_panel, show_chat: Callable[[], None],
+                   notify: Callable[[str], None]) -> bool:
+    """Route clicking Replan through an assistant turn, falling back gracefully with a notice if offline."""
+    if manager is None:
+        return False
+    if getattr(chat_panel, "is_busy", False):
+        notify("Wait for the current reply first.")
+        return False
+    ok, why = assistant_available(manager, config)
+    if not ok:
+        notify(f"Can't replan offline: {why}" if why else "Can't replan right now: the assistant isn't available.")
+        return False
+    show_chat()
+    chat_panel.send_user_text(REPLAN_REQUEST)
+    return True
 
 GUTTER = 60  # px: the block times' column, to the left of the cards
 
@@ -134,7 +171,7 @@ def _children(widget: Gtk.Widget) -> List[Gtk.Widget]:
 
 class AgendaPage(Gtk.ScrolledWindow):
 
-    def __init__(self, run_tool: Optional[Tool] = None, on_replan: Optional[Callable[[str], None]] = None) -> None:
+    def __init__(self, run_tool: Optional[Tool] = None, on_replan: Optional[Callable[[], None]] = None) -> None:
         super().__init__(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.run_tool, self.on_replan = run_tool, on_replan
         self._tz = None
@@ -145,8 +182,10 @@ class AgendaPage(Gtk.ScrolledWindow):
         # plan -> [{"title", "state", "choices": [{"how", "label", "back"}]}] (RoutineTools.day_routines)
         self.routines: Optional[Callable[[DayPlan], List[Dict[str, Any]]]] = None
         self.ongoing: Callable[[EventSpan], bool] = lambda span: False
-        # span -> bool: set by someone else's clock (shown at its own time; the rest by their block's start)
-        self.fixed: Callable[[EventSpan], bool] = lambda span: span.source == "calendar" or span.is_firm
+        # span -> bool: external calendar events keep their clock start; everything else shows on its half-hour block
+        self.fixed: Callable[[EventSpan], bool] = lambda span: (
+            span.source == "calendar" or span.category == SpanCategory.CALENDAR
+        )
         self.skip_menus: Dict[str, Gtk.MenuButton] = {}  # routine title -> its Skip menu (tests reach it here)
         self.read_tool: Optional[Tool] = None  # a read-only tool, run without refreshing (set by the window)
         self.paused: Callable[[], str] = lambda: ""  # "Check-ins paused until 6:30 AM" while they are (the window)
@@ -166,7 +205,7 @@ class AgendaPage(Gtk.ScrolledWindow):
         self.set_child(self.page)
         self.groups: dict[str, Adw.PreferencesGroup] = {}
         self.replan_btn = Gtk.Button(label="Replan", valign=Gtk.Align.CENTER,
-                                     tooltip_text="Lay the rest of today out again from now")
+                                     tooltip_text="Ask the assistant to replan the rest of today")
         self.replan_btn.add_css_class("flat")
         self.replan_btn.connect("clicked", self._on_replan)
 
@@ -250,7 +289,7 @@ class AgendaPage(Gtk.ScrolledWindow):
             if began is None:
                 began = next((s.end_dt for s in spans if s.category == SpanCategory.SLEEP and s.end_dt <= now),
                              plan.day_start)
-            self._add_blocks(group, [(began, Adw.ActionRow(title=f"Free{until}"))])
+            self._add_blocks(group, [(thirty_of(began), Adw.ActionRow(title=f"Free{until}"))])
             if current:  # someone else's event, or an invite, happening now: shown under "Free", dimmed
                 self._fill(group, current, now)
         upcoming = [s for s in spans if thirty_of(s.start_dt) > block and s.status == SpanStatus.PLANNED]
@@ -429,7 +468,7 @@ class AgendaPage(Gtk.ScrolledWindow):
             row = Adw.ActionRow(title=f"<i>{GLib.markup_escape_text(self.title_for(_draft_span(d, start)))}</i>",
                                 subtitle=format_duration(int(d.get("minutes") or 30)))
             row.add_css_class("pencilled")
-            entries.append((start, row))
+            entries.append((thirty_of(start), row))
         if entries:
             group = self._group("drafts", DRAFT_TITLE, DRAFT_TEXT)
             self._add_blocks(group, entries)
@@ -528,11 +567,11 @@ class AgendaPage(Gtk.ScrolledWindow):
         self._add_blocks(group, entries)
 
     def _when(self, span: EventSpan) -> datetime:
-        """Where an item shows: a fixed thing at its own time, everything else at its block's start."""
+        """Where an item shows: an external calendar event at its own start, everything else on its half-hour block."""
         try:
             fixed = bool(self.fixed(span))
         except Exception:
-            fixed = span.source == "calendar"
+            fixed = span.source == "calendar" or span.category == SpanCategory.CALENDAR
         return span.start_dt if fixed else thirty_of(span.start_dt)
 
     def _ongoing(self, span: EventSpan) -> bool:
@@ -563,7 +602,8 @@ class AgendaPage(Gtk.ScrolledWindow):
             menu = self._skip_menu(plan, r)
             row.add_suffix(menu)
             self.skip_menus[r["title"]] = menu
-            entries.append((r.get("at"), row))  # its time in the time column, like every other row (11-05)
+            at_dt = r.get("at")
+            entries.append((thirty_of(at_dt) if isinstance(at_dt, datetime) else at_dt, row))  # block time in gutter
         self._add_blocks(group, entries)
 
     def _skip_menu(self, plan: DayPlan, routine: Dict[str, Any]) -> Gtk.MenuButton:
@@ -650,8 +690,5 @@ class AgendaPage(Gtk.ScrolledWindow):
         return button
 
     def _on_replan(self, _btn) -> None:
-        if self.run_tool is None:
-            return
-        result = self.run_tool("redraw", {})
-        if self.on_replan:
-            self.on_replan(result)
+        if self.on_replan is not None:
+            self.on_replan()

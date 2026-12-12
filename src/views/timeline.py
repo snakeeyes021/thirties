@@ -37,7 +37,7 @@ from typing import Any, Callable, Dict, List, Optional
 from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango, PangoCairo
 
 from thirties_core.astronomy import get_current_time
-from thirties_core.clock import format_clock
+from thirties_core.clock import format_clock, thirty_of
 from thirties_core.shown_times import span_when
 from thirties_core.plan_tools import NOT_DONE
 from thirties_core.timeline_layout import (DEFAULT_UNITS, Card, DayLayout, FreeStretch, WeekLayout, amount_text,
@@ -1375,7 +1375,8 @@ class MonthPage(Adw.BreakpointBin):
             if on:
                 button.add_css_class(cls)
         when = day.day.strftime("%A, %B %-d")
-        tip = [when] + [f"{format_clock(e.start)}  {e.title}" + ("  (done)" if e.done else "")
+        tip = [when] + [f"{format_clock(e.start if e.look == 'calendar' else thirty_of(e.start))}  {e.title}"
+                        + ("  (done)" if e.done else "")
                         for e in day.items if e.state != "skipped"] + \
               [f"{e.title}  (planned for this day)" for e in day.pinned]
         button.set_tooltip_text("\n".join(tip))

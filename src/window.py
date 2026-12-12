@@ -72,10 +72,8 @@ class ThirtiesWindow(Adw.ApplicationWindow):
 
         # Schedule on the left, chat on the right (see window.ui)
         self.day_view = DayView()
-        self.day_view.set_actions(self._run_day_tool, self._on_replanned, on_notice=self._toast,
+        self.day_view.set_actions(self._run_day_tool, self._request_replan, on_notice=self._toast,
                                   routines=self._day_routines, ongoing=self._ongoing)
-        self.day_view.agenda.fixed = lambda span: (self.conv_manager.tools._is_fixed(span) if self.conv_manager
-                                                   else span.source == "calendar" or span.is_firm)
         self.day_view.agenda.read_tool = lambda name, args: (self.conv_manager.execute_tool(name, args)
                                                              if self.conv_manager is not None else "")
         self.day_view.before.rows_provider = self._before_today  # the same records as the chat (11-06)
@@ -552,16 +550,16 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         self._push_sync()
         return result
 
-    def _on_replanned(self, result: str) -> None:
-        from thirties_core.plan_tools import NOT_DONE
-        if result.startswith(NOT_DONE):
-            return
-        missed = next((line.split(": ", 1)[1] for line in result.splitlines()
-                       if line.startswith("Doesn't fit")), "")
-        toast = Adw.Toast(title="Replanned the rest of today" + (f". Didn't fit: {missed.split('.')[0]}" if missed else ""),
-                          timeout=8, button_label="Undo")
-        toast.connect("button-clicked", lambda *_: self._run_day_tool("undo_redraw", {}))
-        self.toast_overlay.add_toast(toast)
+    def _request_replan(self) -> None:
+        """Route Replan through an assistant turn so unmarked items and trade-offs are weighed in conversation."""
+        from thirties.views.agenda import request_replan
+        request_replan(
+            self.conv_manager,
+            self.config,
+            self.chat_panel,
+            lambda: self.chat_toggle_btn.set_active(True),
+            self._toast,
+        )
 
     def _push_sync(self) -> None:
         if self.config.sync.enabled and self.config.sync.auto_push_on_change:
