@@ -461,5 +461,45 @@ class TestPlainLists(unittest.TestCase):
                          "Keep:\nBirthday cards - today\n  nested\n*Bold* stays\n```\n- code\n```")
 
 
+class TestAgentUndoMenuAndCommand(BridgeCase):
+
+    def test_agent_undo_registered_with_underscore_when_enabled(self):
+        import re
+        from thirties_core import agent_demo
+        from thirties_core.settings import Settings
+        Settings(self.state_db).set(agent_demo.SETTING, True)
+        agent_demo.forget_choice()
+        self.addCleanup(agent_demo.forget_choice)
+        self.bridge.client.set_my_commands.return_value = True
+        self.bridge.register_commands()
+        self.bridge.client.set_my_commands.assert_called_once()
+        cmds = self.bridge.client.set_my_commands.call_args[0][0]
+        names = [c["command"] for c in cmds]
+        self.assertIn("agent_undo", names)
+        for name in names:
+            self.assertRegex(name, r"^[a-z0-9_]{1,32}$")
+
+    def test_both_slash_agent_undo_forms_dispatch_cleanly(self):
+        with patch.object(self.bridge.conv_manager, "send_user_message", return_value="Nothing could be taken back.") as spy:
+            for cmd in ("/agent-undo", "/agent_undo", "/agent_undo@thirties_bot"):
+                self.bridge.handle_message(chat_id=1001, text=cmd)
+            self.assertEqual(spy.call_count, 3)
+            for call in spy.call_args_list:
+                self.assertEqual(call.args[0], "/agent-undo")
+                self.assertEqual(call.kwargs.get("via"), "telegram")
+
+    def test_agent_undo_undoes_a_change_end_to_end(self):
+        from thirties_core.agent_demo import calls
+        placed = calls.make_calls(self.bridge.conv_manager).verb(
+            "place", {"title": "Repot ferns", "start": "5:00 PM", "minutes": 30, "overlap": "share"}
+        )
+        self.assertTrue(placed["ok"], placed)
+        self.bridge.conv_manager.refresh()
+        self.assertTrue(any(s.title == "Repot ferns" for s in self.bridge.conv_manager.day_plan.spans))
+        self.bridge.handle_message(chat_id=1001, text="/agent_undo")
+        self.bridge.client.send_message.assert_called_once()
+        self.assertFalse(any(s.title == "Repot ferns" for s in self.bridge.conv_manager.day_plan.spans))
+
+
 if __name__ == "__main__":
     unittest.main()

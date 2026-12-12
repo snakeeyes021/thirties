@@ -82,6 +82,7 @@ MENU_COMMANDS = [
     {"command": "status", "description": "How Thirties is set up"},
     {"command": "help", "description": "What I can do"},
 ]
+AGENT_UNDO_MENU = {"command": "agent_undo", "description": "Undo the last change"}
 # One plain line for each command in the menu, as /help says it.
 HELP_LINES = {
     "now": "What's on now and what comes next.",
@@ -90,12 +91,14 @@ HELP_LINES = {
     "sync": "Sync with your notes now.",
     "status": "How Thirties is set up.",
     "help": "Shows these commands.",
+    "agent_undo": "Undo the last change.",
 }
 
 
-def help_text() -> str:
+def help_text(include_undo: bool = False) -> str:
     """The /help text: each menu command on its own line with a plain description, then how to just write to me."""
-    lines = [f"/{c['command']}: {HELP_LINES.get(c['command'], c['description'])}" for c in MENU_COMMANDS]
+    commands = list(MENU_COMMANDS) + ([AGENT_UNDO_MENU] if include_undo else [])
+    lines = [f"/{c['command']}: {HELP_LINES.get(c['command'], c['description'])}" for c in commands]
     return ("Commands:\n" + "\n".join(lines)
             + "\n\nOr just write to me, as in \"Plan my evening after 7\" or \"Move the workout to 3:30\".")
 
@@ -454,6 +457,7 @@ class ThirtiesTelegramBridge:
 
         self.client = TelegramClient(self.bot_token)
         self._menu_set = False
+        self._menu_has_undo: Optional[bool] = None
         self.scheduler = scheduler or DeterministicScheduler(self.config)
         self.joplin_engine = joplin_engine or JoplinEngine(self.config)
         self.inference_engine = inference_engine or get_inference_engine(self.config)
@@ -576,8 +580,12 @@ class ThirtiesTelegramBridge:
             parts = text.split(maxsplit=1)
             cmd = parts[0].lower().split("@")[0]
             from thirties_core.agent_demo import UNDO_COMMAND
-            if cmd in ("/brain", UNDO_COMMAND):  # a turn of the conversation: stored by the turn itself
+            undo_alias = "/" + UNDO_COMMAND.lstrip("/").replace("-", "_")
+            if cmd == "/brain":  # a turn of the conversation: stored by the turn itself
                 self._reply(chat_id, self.conv_manager.send_user_message(text, via="telegram"))
+                return
+            if cmd in (UNDO_COMMAND, undo_alias):
+                self._reply(chat_id, self.conv_manager.send_user_message(UNDO_COMMAND, via="telegram"))
                 return
             if cmd in ("/new", "/clear"):  # kept at the end of the conversation it closes; the new one starts empty
                 reply = "🆕 Started a new conversation. What's next?"
@@ -662,7 +670,8 @@ class ThirtiesTelegramBridge:
 
     def _cmd_help(self, chat_id: int) -> tuple:
         """The commands in Telegram's menu, one plain line each; the same text goes to the phone and the chat."""
-        msg = help_text()
+        from thirties_core import agent_demo
+        msg = help_text(include_undo=agent_demo.for_manager(self.conv_manager))
         return msg, msg
 
     def _cmd_now(self, chat_id: int) -> tuple:
@@ -904,6 +913,7 @@ class ThirtiesTelegramBridge:
         offset: Optional[int] = self._saved_offset()
         while self.running:
             try:
+                self.register_commands()
                 updates = self.client.get_updates(offset=offset, timeout=25)
                 if self.client.undelivered:
                     self.client.flush_undelivered()  # Telegram is answering again
@@ -929,11 +939,21 @@ class ThirtiesTelegramBridge:
                     logger.error("Polling error: %s (sleeping 5s)", e)
                     time.sleep(5.0)
 
+    def _menu_commands(self) -> List[Dict[str, str]]:
+        from thirties_core import agent_demo
+        if agent_demo.for_manager(self.conv_manager):
+            return list(MENU_COMMANDS) + [AGENT_UNDO_MENU]
+        return list(MENU_COMMANDS)
+
     def register_commands(self) -> None:
-        """Once per run: the commands in Telegram's menu, so /now and /day are a tap away."""
-        if self._menu_set:
+        """Once per run (or when undo availability changes): the commands in Telegram's menu."""
+        commands = self._menu_commands()
+        has_undo = any(c["command"] == AGENT_UNDO_MENU["command"] for c in commands)
+        if self._menu_set and self._menu_has_undo == has_undo:
             return
-        self._menu_set = self.client.set_my_commands(MENU_COMMANDS)
+        if self.client.set_my_commands(commands):
+            self._menu_set = True
+            self._menu_has_undo = has_undo
 
     def start(self) -> None:
         """Run standalone (a developer tool; the app runs the bridge inside its background service)."""
