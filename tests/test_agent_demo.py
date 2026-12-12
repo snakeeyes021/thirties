@@ -445,11 +445,11 @@ class TestTheCarryOver(DemoCase):
     def test_the_first_turn_of_a_day_carries_recent_corrections_and_rules(self):
         from thirties_core.memory import ProfileStore
         self.undone(1)
-        ProfileStore(self.sched.state_db).append("Approved rules", "- R1: Keep the evening free (saved 2026-10-01)")
+        ProfileStore(self.sched.state_db).append("Approved rules", "- Evening rule: Keep the evening free (saved 2026-10-01)")
         text = self.wrapper()
         self.assertIn("## CARRY-OVER FROM RECENT DAYS", text)
         carried = text.split("## CARRY-OVER FROM RECENT DAYS\n")[1]
-        self.assertIn("R1: Keep the evening free", carried)
+        self.assertIn("Evening rule: Keep the evening free", carried)
         self.assertIn("move jar task 1", carried)
 
     def test_it_is_capped_at_a_few_lines(self):

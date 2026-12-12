@@ -161,23 +161,23 @@ class SectionTests(FormatCase):
                          "Next:\n16:00–16:30 – Evening walk")
 
     def test_times_snap_to_half_hour_blocks(self):
-        self.add("h", "Quick errand", "13:10", "13:40")
+        self.add("h", "Sort the pantry", "13:10", "13:40")
         text = self.render("09:10", {"sections": ["next"]})
-        self.assertIn("1:00–2:00 PM – Quick errand", text)
+        self.assertIn("1:00–2:00 PM – Sort the pantry", text)
 
     def test_calendar_and_exact_time_exceptions_keep_exact_minutes(self):
-        self.add("h", "Quick errand", "13:10", "13:40")
+        self.add("h", "Sort the pantry", "13:10", "13:40")
         self.add("cal", "Dentist", "14:45", "15:20", cat=SpanCategory.CALENDAR, source="calendar")
         self.add("tr", "Evening train", "18:15", "18:45")
         text = self.render("09:10", {"sections": ["next"]}, exact_ids={"tr"})
-        self.assertIn("1:00–2:00 PM – Quick errand", text)
+        self.assertIn("1:00–2:00 PM – Sort the pantry", text)
         self.assertIn("2:45–3:20 PM – Dentist", text)
         self.assertIn("6:15–6:45 PM – Evening train", text)
 
     def test_exact_times_without_block_snapping(self):
-        self.add("h", "Quick errand", "13:10", "13:40")
+        self.add("h", "Sort the pantry", "13:10", "13:40")
         text = self.render("09:10", {"sections": ["next"], "half_hour_blocks": False})
-        self.assertIn("1:10–1:40 PM – Quick errand", text)
+        self.assertIn("1:10–1:40 PM – Sort the pantry", text)
 
     def test_range_across_noon_keeps_both_meridiems(self):
         self.add("j", "Long call", "11:30", "12:00")
