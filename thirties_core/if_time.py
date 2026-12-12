@@ -470,6 +470,8 @@ def keep(assistant, names, because=None) -> str:
             op = {"op": "move", "note_id": note["id"], "to_note_id": note["id"], "title": on_today[title.lower()],
                   "section": HEADING, "open_only": True}
         else:
+            if task is None and hasattr(assistant, "_ensure_dropbox_home"):
+                task = assistant._ensure_dropbox_home(title)
             op = {"op": "add_task", "note_id": note["id"], "title": title, "section": HEADING}
         status, msg = writer.submit(op)
         if status in ("not_allowed", "failed"):
@@ -478,6 +480,9 @@ def keep(assistant, names, because=None) -> str:
         if task is not None and task.parent_note_id != note["id"] and assistant._db is not None:
             TodayLinks(assistant._db).link(title, task)
         kept.append(title)
+    if kept and assistant._db is not None:  # added today, never an earlier leftover (carry.py)
+        from thirties_core.carry import note_added_today
+        note_added_today(assistant._db, assistant._today(), kept)
     parts = []
     if kept:
         later = " (Joplin will get it when it's open)" if queued else ""

@@ -15,6 +15,8 @@ HOME = "- [ ] Call the bank\n- [ ] Buy stamps\n"
 class SkippedTaskTest(Base):
     def setUp(self):
         super().setUp()
+        from tests.fixtures import DAY
+        self.sched.state_db.set_sync_meta(f"day_started:{DAY.isoformat()}", "done")
         self.a = self.t.assistant
         self.api.notes["n_today"]["body"] = "- [ ] Buy stamps\n- [ ] Rake the kiln yard\n"
 

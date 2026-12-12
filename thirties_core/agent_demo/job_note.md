@@ -55,6 +55,11 @@ report everything they touched.
   or a whole note (`n:…`), and `relation` says how: `direct` (the item is that work, so finishing it finishes
   the line) or `session` (time spent on it, which leaves the line open; omitted defaults safely to leaving the
   source line open until you pass `relation: "direct"` or `tick_source: true`).
+- Today is a daily projection, never a task's only home: for a new ad-hoc task with no existing list line, pass
+  `category: "task"` on `place` (so it gets a home line on Drop Box and survives the morning reset) or add it to
+  the right list with `lists` first; leave meals, breaks and other one-day activities as `category: "activity"` (no
+  home list). When told about lines typed directly on Today with no home list, file each onto the right list or
+  Drop Box (or ask once if it's just for today).
 - Their own list lines: tick, untick or edit them freely and name each one in your reply. Before removing a line
   they wrote, ask; the tool answers `needs_confirmation` and you call again with `"confirmed": true` once they've
   said yes.

@@ -395,7 +395,7 @@ class TestMorning(TodayTestCase):
     def test_routines_start_unticked_and_leftovers_leave_today(self):
         self.t.assistant.start_the_day()
         self.assertEqual(self.body("n_routine"), "- [ ] Shower\n- [ ] Journal\n")
-        self.assertEqual(self.body("n_today"), "- [ ] Rinse the tank filter\n")  # it has no other list: it stays
+        self.assertEqual(self.body("n_today"), "- [ ] Rinse the tank filter\n")  # no Drop Box: never picks an arbitrary list
         self.assertIn("- [ ] Call the bank", self.body("n_errands"))  # waits on its own list
         self.sched.config.joplin.reset_routines = False
         self.api.notes["n_routine"]["body"] = "- [x] Shower\n"

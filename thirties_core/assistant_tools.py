@@ -953,7 +953,46 @@ class AssistantTools(KindTools):
         # --- end only if there's time ---
         return self._add_to_today(items, "auto", because)
 
-    def _add_to_today(self, items: Any, timing: str = "auto", because: Any = None) -> str:
+    def _ensure_dropbox_home(self, title: str) -> Optional[TaskItem]:
+        """Give a brand-new task a home line on Drop Box (never an arbitrary list) before linking it on Today."""
+        if self._db is None or not str(title or "").strip():
+            return None
+        clean = str(title).strip()
+        low = clean.lower()
+        if low in self.routines.daily_titles() or self._routine_of(clean) is not None:
+            return None
+        from thirties_core.lists import ListCatalog
+        from thirties_core.today import note_items, notes_with_role
+        roles = ListCatalog(self._db).roles()
+        notes = self._joplin_notes()
+        if low in {str(n.get("title") or "").strip().lower() for n in notes_with_role(roles, notes, "routine")}:
+            return None
+        drop = self._home_list_for_unhomed(roles, notes)
+        if drop is None:
+            return None
+        for t in self.s.tasks:
+            if t.parent_note_id == drop["id"] and t.title.strip().lower() == low:
+                return t
+        existing = {text.strip().lower(): text for text, ticked in note_items(drop) if not ticked}
+        if low not in existing:
+            writer = self._writer()
+            if writer is None:
+                return None
+            status, _msg = writer.submit({"op": "add_task", "note_id": drop["id"], "title": clean})
+            if status in ("not_allowed", "failed"):
+                return None
+        home = TaskItem(
+            id=new_line_id(self._db, drop["id"], clean),
+            source_notebook=drop.get("source_notebook", ""),
+            title=clean, is_checkbox_item=True,
+            parent_note_title=str(drop.get("title") or "Drop Box"),
+            parent_note_id=drop["id"], list_role="dropbox",
+        )
+        self.s.tasks.append(home)
+        return home
+
+    def _add_to_today(self, items: Any, timing: str = "auto", because: Any = None,
+                      *, home_on_dropbox: bool = True) -> str:
         """``timing``: "auto" (a time each; a full day moves its lowest item on, full_day.py) or "none" (plain lines:
         items already on the plan, or the morning reset's, whose plan build places them: full_day.settle_loose)."""
         from thirties_core.today import TodayLinks, note_items
@@ -997,6 +1036,10 @@ class AssistantTools(KindTools):
             if title.lower() in on_today:
                 already.append(title)
                 continue
+            if task is None and home_on_dropbox:
+                task = self._ensure_dropbox_home(title)
+                if task is not None:
+                    homes[title.lower()] = task
             op = {"op": "add_task", "note_id": note["id"], "title": title}
             status, msg = writer.submit(op)
             if status in ("not_allowed", "failed"):
@@ -1004,7 +1047,14 @@ class AssistantTools(KindTools):
             queued = queued or status == "queued"
             if task is not None and task.parent_note_id != note["id"]:
                 TodayLinks(self._db).link(title, task)
-            self.s.tasks.append(TaskItem(id=new_line_id(self._db, note["id"], title),
+            today_lid = new_line_id(self._db, note["id"], title)
+            if self._db is not None and task is None and not home_on_dropbox:
+                try:
+                    from thirties_core.verbs.provenance import mark_app_written
+                    mark_app_written(self._db, today_lid, note["id"], title)
+                except Exception:
+                    pass
+            self.s.tasks.append(TaskItem(id=today_lid,
                                          source_notebook=note.get("source_notebook", ""),
                                          title=title, is_checkbox_item=True, parent_note_title=note["title"],
                                          parent_note_id=note["id"], list_role="today", urgency="now"))
@@ -1042,7 +1092,7 @@ class AssistantTools(KindTools):
             parts.append("Already on it: " + ", ".join(already) + ".")
         return " ".join(parts) or "Nothing to add."
 
-    def _day_begun(self, adding: Any = ()) -> None:
+    def _day_begun(self, adding: Any = (), *, keep_unhomed: bool = False) -> None:
         """Before the first write to Today for the day being planned, that day's morning reset (start_the_day).
         ``adding``: titles the caller is about to put on Today itself (the reset leaves them to it).
         Never places routines or anchors behind the assistant's back."""
@@ -1054,7 +1104,7 @@ class AssistantTools(KindTools):
                 self._db.get_sync_meta(f"day_started:{plan.target_date.isoformat()}") != "done":
             self._adding = {str(t).strip().lower() for t in adding}
             try:
-                self.start_the_day(plan.target_date)
+                self.start_the_day(plan.target_date, keep_unhomed=keep_unhomed)
             finally:
                 self._adding = set()
 
@@ -1067,13 +1117,26 @@ class AssistantTools(KindTools):
         task = next((t for t in self.s.tasks if span.task_id and t.id == span.task_id), None)
         if task is not None and task.list_role == "today":
             return ""
-        self._day_begun({span.title})
+        self._day_begun({span.title}, keep_unhomed=True)
         try:
             routine = self._routine_of(task.title if task is not None else span.title)
             if routine is not None:
                 out = self._routine_on_today(routine[0], [routine[1]])
             else:
-                out = self._add_to_today([task.title if task is not None else span.title], "none")  # it has its time
+                # Only tasks (not ephemeral one-day activities like meals or breaks) get homed on Drop Box.
+                out = self._add_to_today(
+                    [task.title if task is not None else span.title], "none",
+                    home_on_dropbox=(span.category == SpanCategory.TASK),
+                )  # it has its time
+                if span.category == SpanCategory.ACTIVITY and not span.task_id and task is None and self._db is not None:
+                    from thirties_core.carry import note_ephemeral_today
+                    note_ephemeral_today(self._db, self._today(), [span.title])
+                if span.category == SpanCategory.TASK and not span.task_id and self._db is not None:
+                    from thirties_core.today import TodayLinks
+                    link = TodayLinks(self._db).home_of(span.title)
+                    if link and link.get("home_id"):
+                        span.task_id = link["home_id"]
+                        self.pt._persist(span)
         except ToolError:
             return ""
         return "(also added to today's list)" if out.startswith("Added") else ""
@@ -1263,7 +1326,7 @@ class AssistantTools(KindTools):
             self.routines.learn(note, learned or parts)
         listed = ""
         if self.pt.is_current(plan):
-            self._day_begun([step_times.clean_title(t) for t in placed])
+            self._day_begun([step_times.clean_title(t) for t in placed], keep_unhomed=True)
             try:
                 listed = " " + self._routine_on_today(note, placed)
             except ToolError:
@@ -1971,11 +2034,120 @@ class AssistantTools(KindTools):
         return [text for text, ticked in note_items(today) if not ticked and text.lower() in titles
                 and re.search(r"^-\s*\[ \]\s*" + re.escape(text) + r"\s*$", today.get("body") or "", re.M)]
 
-    def start_the_day(self, day: Optional[date] = None) -> str:
+    @staticmethod
+    def _home_list_for_unhomed(roles: Dict[str, Any], notes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Where Python's fallback homes an ad-hoc task or offline unhomed Today line: Drop Box only (never an arbitrary list)."""
+        from thirties_core.today import notes_with_role
+        found = notes_with_role(roles, notes, "dropbox")
+        if found:
+            return sorted(found, key=lambda n: (str(n.get("title") or "").lower(), str(n.get("id") or "")))[0]
+        return None
+
+    def unhomed_today_lines(self) -> List[str]:
+        """Open user-typed lines currently on Today that have no copy on any other list yet.
+        Skips routines, daily anchors, lines already homed/linked, and app-placed ephemeral activities today."""
+        if self._db is None:
+            return []
+        today = self._today_note()
+        if today is None:
+            return []
+        from thirties_core.lists import ListCatalog
+        from thirties_core.today import TodayLinks, note_items, notes_with_role
+        roles = ListCatalog(self._db).roles()
+        notes = self._joplin_notes()
+        daily = self.routines.daily_titles() | {
+            n["title"].strip().lower() for n in notes_with_role(roles, notes, "routine")
+        }
+        other_open = {
+            t.title.strip().lower() for t in self.s.tasks
+            if t.parent_note_id != today["id"] and getattr(t, "list_role", "") != "today"
+        }
+        for n in notes:
+            nid = n.get("id")
+            if not nid or nid == today["id"] or (roles.get(nid) or {}).get("role") in ("today", "routine", "ignore"):
+                continue
+            for t_text, ticked in note_items(n):
+                if not ticked:
+                    other_open.add(t_text.strip().lower())
+        tasks_by_id = {t.id: t for t in self.s.tasks if getattr(t, "list_role", "") != "today"}
+        links = TodayLinks(self._db)
+        added_today: set = set()
+        try:
+            import json
+            raw_added = self._db.get_sync_meta(f"today_added:{self._today().isoformat()}") or "[]"
+            added_today = {str(t).strip().lower() for t in json.loads(raw_added)}
+        except (ValueError, TypeError):
+            added_today = set()
+        ephemeral_today = {
+            s.title.strip().lower() for s in getattr(self.pt.day_plan, "spans", ())
+            if not s.task_id and s.category in (SpanCategory.ACTIVITY, SpanCategory.WORK, SpanCategory.SLEEP)
+        }
+        out: List[str] = []
+        for text, ticked in note_items(today):
+            if ticked:
+                continue
+            low = text.strip().lower()
+            if not low or low in daily or low in other_open or low in added_today or low in ephemeral_today:
+                continue
+            link = links.home_of(text)
+            if link and link.get("home_id") in tasks_by_id:
+                continue
+            out.append(text.strip())
+        return out
+
+    def file_unhomed_to_dropbox(self, day: Optional[date] = None) -> str:
+        """Offline fallback: move any remaining unhomed Today lines onto Drop Box only (never an arbitrary list)."""
+        writer = self._writer()
+        if writer is None or self._db is None or not writer.allowed or not self._joplin_up():
+            return ""
+        today = self._today_note()
+        if today is None:
+            return ""
+        from thirties_core.lists import ListCatalog
+        from thirties_core.today import TodayLinks, note_items
+        day = day or self._today()
+        roles, notes = ListCatalog(self._db).roles(), self._joplin_notes()
+        dest = self._home_list_for_unhomed(roles, notes)
+        if dest is None:
+            return ""
+        unhomed = self.unhomed_today_lines()
+        if not unhomed:
+            return ""
+        until = {"valid_until": self.valid_until(day)}
+        dest_existing = {t.strip().lower() for t, ticked in note_items(dest) if not ticked}
+        removes: List[Dict[str, Any]] = []
+        done: List[str] = []
+        links = TodayLinks(self._db)
+        from thirties_core.joplin_engine import item_id as _item_id
+        from thirties_core.models import TaskItem as _TaskItem
+        for text in unhomed:
+            if text.strip().lower() not in dest_existing:
+                state, _msg = writer.submit({**until, "op": "add_task", "note_id": dest["id"], "title": text})
+                if state != "done":
+                    continue
+                dest_existing.add(text.strip().lower())
+                self.s.tasks.append(_TaskItem(
+                    id=_item_id(dest["id"], text), source_notebook="", title=text, is_checkbox_item=True,
+                    parent_note_id=dest["id"], parent_note_title=str(dest.get("title") or "Drop Box"),
+                    list_role="dropbox",
+                ))
+            removes.append({"title": text, "state": "open"})
+            self.s.tasks = [t for t in self.s.tasks if not (t.parent_note_id == today["id"] and t.title == text)]
+            links.unlink(text)
+            done.append(f"moved {text} from {today['title']} to {dest['title']}")
+        if removes:
+            writer.submit({**until, "op": "today_reset", "note_id": today["id"], "title": today["title"],
+                           "removes": removes, "clear_only": []})
+        return "; ".join(done)
+
+    def start_the_day(self, day: Optional[date] = None, *, keep_unhomed: bool = False) -> str:
         """Each morning, before the proposal: routine notes start unticked (if the user allows it) and the Today
         note drops what was ticked off (the record keeps it). It runs once per day, at sunrise or before the first
         write to Today for that day, whichever is first (10-30: planned at 6:32 on a dark morning, the group
-        written then was taken off at sunrise as "yesterday's"). Returns what was done, for the log."""
+        written then was taken off at sunrise as "yesterday's").
+        When ``keep_unhomed`` is True (an online turn is about to run), unhomed lines typed directly on Today stay
+        untouched so the assistant sees them first and decides where to file them. When False (offline fallback),
+        unhomed lines are filed to Drop Box only (never an arbitrary list). Returns what was done, for the log."""
         from thirties_core.lists import ListCatalog
         from thirties_core.today import notes_with_role
         writer = self._writer()
@@ -2043,14 +2215,38 @@ class AssistantTools(KindTools):
                     writer.submit({**until, "op": "complete", "is_checkbox_item": True, "note_id": today["id"],
                                    "title": text})
                     to_file.append(text)
-        if today:  # yesterday's leftovers wait on their own lists, or simply end: Today is today's plan (carry.py)
+        if today:  # yesterday's leftovers wait on their own lists, or are filed onto Dropbox/a list before Today resets
             from thirties_core.today import TodayLinks, note_items
             handled = {t.lower() for t in self._done_on_plan(today, day)} | self.routines.daily_titles() | {
                 n["title"].strip().lower() for n in notes_with_role(roles, notes, "routine")}
             open_now = {t for t, ticked in note_items(today) if not ticked}
             links = TodayLinks(self._db)
+            unhomed = set(leftovers.get("unhomed_today", []))
+            dest = None if keep_unhomed else (self._home_list_for_unhomed(roles, notes) if unhomed else None)
+            dest_existing = ({t.strip().lower() for t, ticked in note_items(dest) if not ticked}
+                             if dest is not None else set())
             for text in leftovers.get("off_today", []):
                 if text.lower() in handled or text.lower() in getattr(self, "_adding", set()) or text not in open_now:
+                    continue
+                if text in unhomed:
+                    if keep_unhomed or dest is None:
+                        continue  # online turn: assistant sees it first; offline without Drop Box: never drop or guess a list
+                    if text.strip().lower() not in dest_existing:
+                        state, _msg = writer.submit({**until, "op": "add_task", "note_id": dest["id"], "title": text})
+                        if state != "done":
+                            continue  # keep on Today if filing didn't land
+                        dest_existing.add(text.strip().lower())
+                        from thirties_core.joplin_engine import item_id as _item_id
+                        from thirties_core.models import TaskItem as _TaskItem
+                        self.s.tasks.append(_TaskItem(
+                            id=_item_id(dest["id"], text), source_notebook="", title=text, is_checkbox_item=True,
+                            parent_note_id=dest["id"], parent_note_title=str(dest.get("title") or "Drop Box"),
+                            list_role="dropbox",
+                        ))
+                    removes.append({"title": text, "state": "open"})
+                    self.s.tasks = [t for t in self.s.tasks if not (t.parent_note_id == today["id"] and t.title == text)]
+                    links.unlink(text)
+                    done.append(f"moved {text} from {today['title']} to {dest['title']}")
                     continue
                 removes.append({"title": text, "state": "open"})
                 self.s.tasks = [t for t in self.s.tasks if not (t.parent_note_id == today["id"] and t.title == text)]

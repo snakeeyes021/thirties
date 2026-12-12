@@ -510,7 +510,7 @@ class ConversationManager:
         try:
             setup_summary = ""
             if self.tools.assistant is not None:
-                self.tools.assistant.start_the_day()
+                self.tools.assistant.start_the_day(keep_unhomed=True)
                 setup_summary = self.tools.assistant.routines.due_setup_facts(self.day_plan) or ""
             facts = morning.gather(self, setup_summary)
         except Exception as e:  # the background tries again later

@@ -75,8 +75,8 @@ def before_the_agent(manager: Any) -> str:
     plan = manager.day_plan
     if not manager.tools.is_current(plan) or morning.is_done(manager.scheduler.state_db, plan.target_date):
         return ""
-    try:  # the morning reset, as the usual first turn runs it (morning.prepare): once a day, by its own record
-        assistant.start_the_day(plan.target_date)
+    try:  # the morning reset, as the usual first turn runs it: keeps unhomed Today lines so the assistant sees them first
+        assistant.start_the_day(plan.target_date, keep_unhomed=True)
     except Exception as e:
         logger.warning("The morning reset failed: %s", e)
     try:  # what's due, as facts: nothing is put on the plan here

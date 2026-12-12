@@ -123,7 +123,7 @@ VERB_SPECS: List[Dict[str, Any]] = [
             "fixed": {"type": "boolean", "default": False},
             "exact_time": {"type": "boolean", "default": False, "description": "Show this item's exact clock time instead of its half-hour block (only for rare non-calendar items that truly warrant an exact minute)."},
             "placed_by": {"type": "string", "enum": ["user", "assistant"], "default": "assistant"},
-            "category": {"type": "string", "enum": ["activity", "task"]},
+            "category": {"type": "string", "enum": ["activity", "task"], "description": "Use 'task' for a new ad-hoc task with no existing list line (gets a home line on Drop Box so it survives morning reset); use 'activity' (default) for ephemeral one-day items like meals or breaks."},
             "today_line": {"type": "boolean", "default": True},
         }, required=["overlap"]),
     },

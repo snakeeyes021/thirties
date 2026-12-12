@@ -91,6 +91,13 @@ def gather(manager: Any, setup_summary: str = "") -> str:
                 parts.append(ahead)
         except Exception as e:
             logger.warning("Couldn't read planned-ahead facts: %s", e)
+        try:
+            unhomed = assistant.unhomed_today_lines()
+            if unhomed:
+                parts.append("Lines typed directly on Today with no home list yet (file each onto the right list or "
+                             "Drop Box, or ask once if it's just for today): " + "; ".join(unhomed) + ".")
+        except Exception as e:
+            logger.warning("Couldn't read unhomed Today lines: %s", e)
     from thirties_core.calendar_engine import unread_text
     unread = unread_text(manager.day_plan.calendar_unread)
     if unread:

@@ -65,6 +65,7 @@ class TodayOnlyTest(DroppedBase):
 
 class HomedTest(DroppedBase):
     def test_a_home_list_line_loses_only_its_today_copy(self):
+        self.sched.state_db.set_sync_meta(f"day_started:{DAY.isoformat()}", "done")
         self.t.execute("add_to_today", {"items": ["Call the bank"]})
         self.pool.add([{"title": "Call the bank", "task_id": "t_bank", "horizon": "week"}], DAY - timedelta(days=1))
         out = self.act("Call the bank", "drop", "skip the bank one")

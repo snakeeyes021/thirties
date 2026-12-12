@@ -22,11 +22,11 @@ ERR_NEEDS_CONFIRMATION = "needs_confirmation"
 ERR_UNSUPPORTED = "unsupported"
 
 ALLOWED_BECAUSE: Dict[str, frozenset] = {
-    "place": frozenset({"named", "make_room", "today_copy"}),
+    "place": frozenset({"named", "make_room", "today_copy", "home_list"}),
     "change": frozenset({"named", "shift", "make_room", "today_copy"}),
     "take_off": frozenset({"named", "today_copy"}),
     "replan": frozenset({"named", "replan_range", "today_copy"}),
-    "undo": frozenset({"named", "today_copy", "own_line", "rekey"}),
+    "undo": frozenset({"named", "today_copy", "home_list", "own_line", "rekey"}),
     "record": frozenset({"named", "own_line"}),
     "record_day": frozenset({"named"}),
     "facts": frozenset({"named"}),

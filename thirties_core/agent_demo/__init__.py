@@ -121,6 +121,15 @@ def _since_last_turn(manager: Any, set_up: str, waiting: int) -> str:
     lines: List[str] = []
     if set_up:
         lines.append(f"Day not yet set up — due today (for you to place when building the day): {set_up}")
+    assistant = getattr(manager.tools, "assistant", None)
+    if assistant is not None and hasattr(assistant, "unhomed_today_lines"):
+        try:
+            unhomed = assistant.unhomed_today_lines()
+            if unhomed:
+                lines.append("Lines typed directly on Today with no home list yet (file each onto the right list or "
+                             "Drop Box, or ask once if it's just for today): " + "; ".join(unhomed[:8]) + ".")
+        except Exception:
+            pass
     said: List[str] = []
     for m in reversed(manager.brain.messages):
         if m.get("kind") == KIND:

@@ -678,12 +678,14 @@ def today_add_copy(ctx: VerbContext, span: EventSpan, index: NoteIndex, undo_id:
     try:
         lid = reserve_id(db, nid, span.title)
         mark_app_written(db, lid, nid, span.title, undo_id=undo_id or None, at=stamp_of(ctx))
+        from thirties_core.carry import note_added_today
+        note_added_today(db, today_of(ctx, now_of(ctx)), [span.title])
         if home is not None:
             from thirties_core.today import TodayLinks
 
             TodayLinks(db).link(span.title, TaskItem(id=home.id, source_notebook="", title=home.text,
                                                     is_checkbox_item=True, parent_note_id=home.note_id,
-                                                    parent_note_title=home.note_title))
+                                                    parent_note_title=home.note_title), updated_at=stamp_of(ctx))
     except Exception as e:  # the copy itself landed; its bookkeeping must not undo it
         logger.debug("today copy bookkeeping skipped: %s", e)
 
@@ -949,6 +951,68 @@ def _routine_note_titles(index: NoteIndex) -> set:
             if (index.roles.get(nid) or {}).get("role") == "routine"}
 
 
+def _is_daily_or_routine(ctx: VerbContext, index: NoteIndex, title: str) -> bool:
+    """True for routine note titles, routine steps, or daily anchors (which belong to the day, not a backlog list)."""
+    low = norm(title)
+    if not low or low in _routine_note_titles(index):
+        return True
+    try:
+        from thirties_core.routines import RoutineBook
+
+        book = RoutineBook(ctx.scheduler.state_db)
+        if any(norm(a.title) == low for a in book.anchors()):
+            return True
+        for nid, note in index.notes.items():
+            if (index.roles.get(nid) or {}).get("role") != "routine":
+                continue
+            r = book.get(nid, str(note.get("title") or ""))
+            if any(norm(step) == low for p in r.parts for step in p.get("items", [])):
+                return True
+        for info in index.lines:
+            if info.role == "routine" and norm(info.text) == low:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _default_home_note(index: NoteIndex) -> Optional[Tuple[Dict[str, Any], str]]:
+    """Where a brand-new ad-hoc task lives so it never exists only on Today: Drop Box only (never an arbitrary list)."""
+    drop = index.role_note("dropbox")
+    if drop is not None:
+        return drop, "dropbox"
+    return None
+
+
+def ensure_home_line(ctx: VerbContext, title: str, index: NoteIndex, undo_id: str, notes: List[str]
+                     ) -> Optional[LineInfo]:
+    """Give a brand-new ad-hoc task a home on Drop Box before copying to Today (never picks an arbitrary list).
+    Reuses an existing open line on a non-Today list when one already matches by title."""
+    if _is_daily_or_routine(ctx, index, title):
+        return None
+    low = norm(title)
+    for info in index.lines:
+        if not info.done and info.role not in ("today", "routine", "ignore") and norm(info.text) == low:
+            return info
+    chosen = _default_home_note(index)
+    if chosen is None:
+        return None
+    dest, role = chosen
+    dest_nid = str(dest["id"])
+    dest_title = str(dest.get("title") or "Drop Box")
+    if not has_open_line(ctx, dest_nid, title):
+        if not stage_add(ctx, dest_nid, title, because="home_list"):
+            return None
+        notes.append(f"Added {title} to {dest_title} so it has a home list.")
+    db = ctx.scheduler.state_db
+    lid = reserve_id(db, dest_nid, title)
+    try:
+        mark_app_written(db, lid, dest_nid, title, undo_id=undo_id or None, at=stamp_of(ctx))
+    except Exception as e:
+        logger.debug("home line provenance skipped: %s", e)
+    return LineInfo(dest_nid, dest_title, -1, lid, title, False, 0, [], role)
+
+
 def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bool) -> Dict[str, Any]:
     db = ctx.scheduler.state_db
     title_arg, line_arg = (args.get("title") or "").strip(), args.get("line")
@@ -993,9 +1057,16 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
                             details={"existing": f"p:{existing.id}", "start": fmt_hhmm(existing.start_dt)})
         if relation and not stored_refs:
             stored_refs = [home.ref]
+        cat_arg = args.get("category") or "task"
     else:
         title, task_id = title_arg, None
-    cat_arg = args.get("category") or ("task" if home else "activity")
+        # Ephemeral one-day activities (meals, breaks) default to "activity" and need no home list.
+        # Only items marked category="task" (or placed under "If there's time") get a Drop Box home.
+        cat_arg = args.get("category") or ("task" if when == "if_time" else "activity")
+        if not refs and args.get("today_line", True) and cat_arg == "task":
+            home = ensure_home_line(ctx, title, index, undo_id, notes)
+            if home is not None:
+                task_id = home.id
     category = SpanCategory(cat_arg)
     if norm(title) in _routine_note_titles(index):
         notes.append(f"{title} is a routine; routine(op=place) places its steps.")
@@ -1066,6 +1137,13 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
                          + ", ".join(s.title for s in left) + ".")
     if args.get("today_line", True) and day == today:
         today_add_copy(ctx, span, index, undo_id, notes, home=home)
+        # Only brains that can pass category="task" vs "activity" mark unhomed activities as ephemeral;
+        # Gemma's emit hint has no category yet, so its uncategorized items keep the old safe carry behaviour.
+        if home is None and not refs and category == SpanCategory.ACTIVITY and (
+            ctx.brain != "gemma" or args.get("category") == "activity"
+        ):
+            from thirties_core.carry import note_ephemeral_today
+            note_ephemeral_today(db, day, [title])
     if sharing:
         notes.append("Shares time with: " + ", ".join(s.title for s in sharing) + ".")
     notes.extend(work_overlaps(plan, span))
@@ -1090,12 +1168,14 @@ def _place_if_time(ctx: VerbContext, plan: DayPlan, day: date, today: date, titl
         try:
             lid = reserve_id(db, nid, title)
             mark_app_written(db, lid, nid, title, undo_id=undo_id or None, at=stamp_of(ctx))
+            from thirties_core.carry import note_added_today
+            note_added_today(db, today, [title])
             if home is not None and home.note_id != nid:
                 from thirties_core.today import TodayLinks
 
                 TodayLinks(db).link(title, TaskItem(id=home.id, source_notebook="", title=home.text,
                                                     is_checkbox_item=True, parent_note_id=home.note_id,
-                                                    parent_note_title=home.note_title))
+                                                    parent_note_title=home.note_title), updated_at=stamp_of(ctx))
         except Exception as e:
             logger.debug("if-time bookkeeping skipped: %s", e)
     elif day > today:

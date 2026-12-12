@@ -97,13 +97,14 @@ class TodayLinks:
         with db._get_connection() as conn:
             conn.executescript(_SCHEMA)
 
-    def link(self, today_title: str, home: TaskItem) -> None:
+    def link(self, today_title: str, home: TaskItem, *, updated_at: Optional[str] = None) -> None:
         with self.db._get_connection() as conn:
             conn.execute("""
             INSERT INTO today_links (today_title, home_id, home_note_id, home_title, updated_at) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(today_title) DO UPDATE SET home_id = excluded.home_id, home_note_id = excluded.home_note_id,
                 home_title = excluded.home_title, updated_at = excluded.updated_at
-            """, (today_title.strip().lower(), home.id, home.parent_note_id or home.id, home.title, utc_now_iso()))
+            """, (today_title.strip().lower(), home.id, home.parent_note_id or home.id, home.title,
+                  updated_at or utc_now_iso()))
 
     def unlink(self, today_title: str) -> None:
         with self.db._get_connection() as conn:

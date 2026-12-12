@@ -610,5 +610,177 @@ class ExactTimeExceptionTests(HandsBase):
         self.assertFalse(SpanFacts(self.db).get(sid).exact_time)
 
 
+class AdHocHomingAndCleanResetTests(HandsBase):
+    """Ad-hoc tasks get a Drop Box home (never meals/breaks, never an arbitrary list); direct Today lines surface first."""
+
+    def test_place_title_task_homes_on_dropbox_while_meal_or_break_does_not(self):
+        from thirties_core.assistant_tools import Services
+        from thirties_core.lists import ListCatalog
+        from thirties_core.plan_tools import PlanTools
+        from thirties_core.today import TodayLinks
+
+        self.api.notes["note-dropbox"] = {
+            "id": "note-dropbox",
+            "title": "Drop Box",
+            "parent_id": "nb1",
+            "body": "- [ ] Check tire gauge\n",
+        }
+        ListCatalog(self.db).set_role("note-dropbox", "dropbox", "Drop Box")
+
+        # Ephemeral one-day activities (meals, breaks) must NOT be homed on Drop Box
+        self.call("place", {"title": "Lunch", "start": "12:30", "minutes": 30, "overlap": "leave"})
+        self.call("place", {"title": "Coffee break", "start": "15:00", "minutes": 30,
+                            "category": "activity", "overlap": "leave"})
+        self.assertNotIn("Lunch", self.body("note-dropbox"))
+        self.assertNotIn("Coffee break", self.body("note-dropbox"))
+        plan, pending = self.sched.build_day_plan(DAY)
+        pt = PlanTools(plan, pending, self.sched, services=Services.for_db(self.db, [], self.je))
+        self.assertNotIn("Lunch", pt.assistant.unhomed_today_lines())
+        self.assertNotIn("Coffee break", pt.assistant.unhomed_today_lines())
+
+        # Ad-hoc task marked category="task" DOES get homed on Drop Box
+        placed = self.call("place", {"title": "Order spare gaskets", "start": "16:00", "minutes": 30,
+                                     "category": "task", "overlap": "leave"})
+        self.assertIn("- [ ] Order spare gaskets", self.body("note-dropbox"))
+        self.assertIn("- [ ] Order spare gaskets", self.body("note-today"))
+        link = TodayLinks(self.db).home_of("Order spare gaskets")
+        self.assertIsNotNone(link)
+        self.assertEqual(link["home_note_id"], "note-dropbox")
+
+        # Undo takes back both the Today copy and the Drop Box home line
+        self.call("undo", {"id": placed["undo_id"]})
+        self.assertNotIn("Order spare gaskets", self.body("note-dropbox"))
+        self.assertNotIn("Order spare gaskets", self.body("note-today"))
+
+        # "If there's time" is always a task and gets homed on Drop Box too
+        self.call("place", {"title": "Look into bike racks", "when": "if_time", "overlap": "leave"})
+        self.assertIn("- [ ] Look into bike racks", self.body("note-dropbox"))
+
+        # Next morning reset: ephemeral activities clear off Today without landing on Drop Box,
+        # while the homed task survives safely on Drop Box
+        next_day = DAY + timedelta(days=1)
+        set_debug_time(_dt(8, 30, next_day))
+        next_plan, next_pending = self.sched.build_day_plan(next_day)
+        next_pt = PlanTools(next_plan, next_pending, self.sched, services=Services.for_db(self.db, [], self.je))
+        next_pt.assistant.start_the_day(next_day)
+        self.assertNotIn("Lunch", self.body("note-today"))
+        self.assertNotIn("Coffee break", self.body("note-today"))
+        self.assertNotIn("Lunch", self.body("note-dropbox"))
+        self.assertNotIn("Coffee break", self.body("note-dropbox"))
+        self.assertIn("- [ ] Look into bike racks", self.body("note-dropbox"))
+
+    def test_place_task_never_falls_back_to_arbitrary_list_without_dropbox(self):
+        before = self.body("note-errands")
+        self.call("place", {"title": "Order spare gaskets", "start": "16:00", "minutes": 30,
+                            "category": "task", "overlap": "leave"})
+        self.assertEqual(self.body("note-errands"), before, "must never pick an arbitrary list when no Drop Box exists")
+
+    def test_gemini_path_homes_new_tasks_on_dropbox_and_skips_ephemeral_activities(self):
+        from thirties_core.assistant_tools import Services
+        from thirties_core.lists import ListCatalog
+        from thirties_core.plan_tools import PlanTools
+        from thirties_core.today import TodayLinks
+
+        self.api.notes["note-dropbox"] = {
+            "id": "note-dropbox",
+            "title": "Drop Box",
+            "parent_id": "nb1",
+            "body": "",
+        }
+        ListCatalog(self.db).set_role("note-dropbox", "dropbox", "Drop Box")
+        self.db.set_sync_meta(f"day_started:{DAY.isoformat()}", "done")
+        plan, pending = self.sched.build_day_plan(DAY)
+        pt = PlanTools(plan, pending, self.sched, services=Services.for_db(self.db, [], self.je))
+        pt.user_message = "Put Lunch at 12:30, Order spare gaskets at 4:00, and Oil the chain if there's time"
+
+        pt.execute("add_event", {"title": "Lunch", "start": "12:30 PM", "duration": "30 minutes", "category": "activity"})
+        self.assertNotIn("Lunch", self.body("note-dropbox"))
+
+        pt.execute("add_event", {"title": "Order spare gaskets", "start": "4:00 PM", "duration": "30 minutes", "category": "task"})
+        self.assertIn("- [ ] Order spare gaskets", self.body("note-dropbox"))
+        self.assertIn("- [ ] Order spare gaskets", self.body("note-today"))
+        link = TodayLinks(self.db).home_of("Order spare gaskets")
+        self.assertIsNotNone(link)
+        self.assertEqual(link["home_note_id"], "note-dropbox")
+
+        pt.execute("add_to_today", {"items": ["Oil the chain"], "only_if_time": True, "because": "Oil the chain"})
+        self.assertIn("- [ ] Oil the chain", self.body("note-dropbox"))
+
+    def test_online_reset_surfaces_direct_today_line_before_filing_and_offline_uses_dropbox_only(self):
+        from thirties_core.assistant_tools import Services
+        from thirties_core.lists import ListCatalog
+        from thirties_core.plan_tools import PlanTools
+
+        self.api.notes["note-dropbox"] = {
+            "id": "note-dropbox",
+            "title": "Drop Box",
+            "parent_id": "nb1",
+            "body": "",
+        }
+        ListCatalog(self.db).set_role("note-dropbox", "dropbox", "Drop Box")
+        from thirties_core.models import TaskItem
+        self.api.notes["note-today"]["body"] = "- [ ] Buy stamps\n- [ ] Tighten saddle bolt\n"
+        plan, pending = self.sched.build_day_plan(DAY)
+        tasks = [TaskItem(id="t_stamps", source_notebook="Lists", title="Buy stamps", is_checkbox_item=True,
+                          parent_note_id="note-errands", parent_note_title="Errands", list_role="list")]
+        pt = PlanTools(plan, pending, self.sched, services=Services.for_db(self.db, tasks, self.je))
+
+        # Online reset drops homed lines while leaving unhomed ones visible to the model first
+        pt.assistant.start_the_day(DAY, keep_unhomed=True)
+        self.assertNotIn("Buy stamps", self.body("note-today"))
+        self.assertIn("- [ ] Tighten saddle bolt", self.body("note-today"))
+        self.assertNotIn("Tighten saddle bolt", self.body("note-dropbox"))
+        self.assertIn("Tighten saddle bolt", pt.assistant.unhomed_today_lines())
+
+        # Offline fallback moves remaining unhomed lines to Drop Box only (never Errands)
+        pt.assistant.file_unhomed_to_dropbox(DAY)
+        self.assertNotIn("Tighten saddle bolt", self.body("note-today"))
+        self.assertIn("- [ ] Tighten saddle bolt", self.body("note-dropbox"))
+        self.assertNotIn("Tighten saddle bolt", self.body("note-errands"))
+
+    def test_gemma_uncategorized_place_is_never_dropped_at_morning_reset(self):
+        from thirties_core.assistant_tools import Services
+        from thirties_core.lists import ListCatalog
+        from thirties_core.plan_tools import PlanTools
+
+        self.api.notes["note-dropbox"] = {
+            "id": "note-dropbox",
+            "title": "Drop Box",
+            "parent_id": "nb1",
+            "body": "",
+        }
+        ListCatalog(self.db).set_role("note-dropbox", "dropbox", "Drop Box")
+        self.ctx.brain = "gemma"
+        self.call("place", {"title": "Buy batteries", "start": "16:00", "minutes": 30, "overlap": "leave"})
+        self.assertIn("- [ ] Buy batteries", self.body("note-today"))
+
+        # Next morning online reset keeps Gemma's uncategorized item visible (never dropped as ephemeral)
+        next_day = DAY + timedelta(days=1)
+        set_debug_time(_dt(8, 30, next_day))
+        next_plan, next_pending = self.sched.build_day_plan(next_day)
+        next_pt = PlanTools(next_plan, next_pending, self.sched, services=Services.for_db(self.db, [], self.je))
+        next_pt.assistant.start_the_day(next_day, keep_unhomed=True)
+        self.assertIn("- [ ] Buy batteries", self.body("note-today"))
+        self.assertIn("Buy batteries", next_pt.assistant.unhomed_today_lines())
+
+        # Offline fallback files it safely to Drop Box rather than losing it
+        next_pt.assistant.file_unhomed_to_dropbox(next_day)
+        self.assertNotIn("Buy batteries", self.body("note-today"))
+        self.assertIn("- [ ] Buy batteries", self.body("note-dropbox"))
+
+    def test_offline_reset_without_dropbox_never_picks_arbitrary_list(self):
+        from thirties_core.assistant_tools import Services
+        from thirties_core.plan_tools import PlanTools
+
+        self.api.notes["note-today"]["body"] = "- [ ] Tighten saddle bolt\n"
+        before_errands = self.body("note-errands")
+        plan, pending = self.sched.build_day_plan(DAY)
+        pt = PlanTools(plan, pending, self.sched, services=Services.for_db(self.db, [], self.je))
+
+        pt.assistant.start_the_day(DAY)
+        self.assertEqual(self.body("note-errands"), before_errands)
+        self.assertIn("- [ ] Tighten saddle bolt", self.body("note-today"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -46,12 +46,13 @@ The rules, applied once a day when the day is built (after the user's first repl
    (or whose window ends today), then what's within its window where free time fits; never before its window,
    never someday or dropped ones; on a holiday, only what the user placed there or what's due. An item leaves the pool once it's done, or after two weeks (it's still on its
    list).
-6. The Today note holds today's plan: the morning reset takes leftovers off it when their home item is still
-   open on its list. An item with no other list stays, and anything put on Today today is never touched. When
-   the user drops a leftover whose only place is Today (Before today's drop), its line is filed in the month's
-   Dropped note instead, so it leaves Today and undrop puts it back; one with a home list loses only its Today
-   copy. A dropped item is never offered again, even while a line of it is still on Today, unless it was put on
-   Today again after the drop.
+6. Today holds only the current day: morning reset clears prior-day lines off it (anything put on Today today
+   stays untouched). Items with a home list wait on their own list; any unhomed line typed directly onto Today
+   is surfaced to the assistant first to file onto the right list or Drop Box (or filed to Drop Box only when
+   offline) before leaving Today, so nothing is lost. When the user drops a leftover whose only place was Today
+   (Before today's drop), its line is filed in the month's Dropped note instead, so undrop puts it back; one
+   with a home list loses only its Today copy. A dropped item is never offered again, even while a line of it is
+   still on Today, unless it was put on Today again after the drop.
 """
 
 from __future__ import annotations
@@ -183,6 +184,15 @@ def note_added_today(db, day: date, titles: Iterable[str]) -> None:
     key = f"today_added:{day.isoformat()}"
     have = set(json.loads(db.get_sync_meta(key) or "[]"))
     db.set_sync_meta(key, json.dumps(sorted(have | {t.strip().lower() for t in titles})))
+
+
+def note_ephemeral_today(db, day: date, titles: Iterable[str]) -> None:
+    """Ephemeral one-day activities (meals, breaks) explicitly placed without a home list: clear cleanly next morning."""
+    if db is None:
+        return
+    key = f"ephemeral_today:{day.isoformat()}"
+    have = set(json.loads(db.get_sync_meta(key) or "[]"))
+    db.set_sync_meta(key, json.dumps(sorted(have | {t.strip().lower() for t in titles if str(t).strip()})))
 
 
 def _asked(db) -> Dict[str, str]:
@@ -405,24 +415,32 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
     # --- end dropped stays dropped ---
 
     # the Today note: what's still open on it from an earlier day
+    # Ephemeral one-day activities explicitly recorded as ephemeral yesterday (never Gemma's uncategorized items)
+    # clear cleanly off Today the next morning without being filed onto Drop Box.
+    ephemeral_yesterday = set(
+        json.loads(db.get_sync_meta(f"ephemeral_today:{yesterday.target_date.isoformat()}") or "[]")
+    ) if db is not None else set()
+
+    unhomed_today: List[str] = []
     for title in today_lines:
         low = title.lower()
         if put_on_today_today(title):
             continue
-        link = home_of(title)  # leaves Today only if its home item is really still open on its list
+        link = home_of(title)  # linked to an open home item on another list?
         has_home = bool(link and link.get("home_id") in tasks and tasks[link["home_id"]].list_role != "today") \
             or low in listed or home_by_label(assistant, title) is not None  # "Parent: item" on Today is that item
         if low in done_titles:
             off_today.append(title)  # done on the plan: the morning reset takes it off
             continue
-        if never_rolls(title, title):
+        if never_rolls(title, title) or (not has_home and low in ephemeral_yesterday):
             off_today.append(title)
             if low not in seen:
                 ended.append(title)
             seen.add(low)
             continue
-        if has_home:
-            off_today.append(title)  # it waits on its own list
+        off_today.append(title)  # Today resets cleanly: every earlier leftover leaves Today
+        if not has_home and not dropped_still(low):
+            unhomed_today.append(title)  # surfaced to the assistant (or filed to Drop Box when offline) so nothing vanishes
         if low in seen:
             continue
         seen.add(low)
@@ -454,9 +472,9 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
             item.pop("line", None)
     offered = [i["title"] for i in pool_items if offered_before(db, i["title"], day)]
     # --- end what it carries ---
-    return {"ask": ask, "off_today": off_today, "ended": ended, "offered_before": offered,
-            "pooled": [i["title"] for i in pool_items], "pool_items": pool_items, "ongoing_missed": ongoing_missed,
-            "missed": missed, "done": done_items}
+    return {"ask": ask, "off_today": off_today, "unhomed_today": unhomed_today, "ended": ended,
+            "offered_before": offered, "pooled": [i["title"] for i in pool_items], "pool_items": pool_items,
+            "ongoing_missed": ongoing_missed, "missed": missed, "done": done_items}
 
 
 def names_item(line: str, title: str) -> bool:
