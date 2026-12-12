@@ -80,9 +80,9 @@ The assistant thinks: the memo can be done at the office; the call fits a break;
 
 Wrong: a rule that, on seeing "office", moves everything the app placed out of work before the assistant has even read the message.
 
-### 6. Morning precomputed before the user wakes; offline morning
+### 6. Morning hello alone; day built on the user's first turn; offline morning
 
-The assistant builds the morning before the user's first message: it starts the day, places routines and anchors, and writes a morning brief — all while the user is still asleep. Code hands that work to the assistant as a background moment and delivers the result when the user opens the app.
+Code sends the morning greeting alone at wake-up or sunrise (`morning_hello`) and waits for the user's reply before building the day. On the user's first turn (`_morning_in_turn`), code places routines and anchors as data, gathers the morning facts, and hands them to the assistant so the model plans the day and writes the reply.
 
 On an offline morning (no model reachable), code places only routines and anchors as data. No morning text is written, and nothing is offered on the user's behalf.
 
