@@ -215,6 +215,38 @@ def _if_time(ctx: VerbContext, index: NoteIndex) -> List[Dict[str, Any]]:
     return out
 
 
+def _routine_groups(ctx: VerbContext) -> Dict[str, List[str]]:
+    """Routine name -> its step titles, so back-to-back steps read as one line (best effort; none without routines)."""
+    a = getattr(ctx, "assistant_tools", None)
+    if a is None or not hasattr(a, "_routines"):
+        return {}
+    try:
+        from thirties_core.routines import RoutineBook
+
+        book = RoutineBook(ctx.scheduler.state_db)
+        out: Dict[str, List[str]] = {}
+        for note in a._routines():
+            titles = [str(i) for p in book.get(note["id"], note["title"]).parts for i in p.get("items", [])]
+            if titles:
+                out[str(note["title"])] = titles
+        return out
+    except Exception as e:
+        logger.debug("routine groups unavailable: %s", e)
+        return {}
+
+
+def _schedule_view(ctx: VerbContext, plan: DayPlan, day: date, today: date, now: datetime, live: bool
+                   ) -> Dict[str, Any]:
+    """The standard schedule text in the user's own format (schedule_format.py): the plan's facts, laid out."""
+    from thirties_core.schedule_format import load_schedule_format, schedule_data
+
+    fmt = load_schedule_format(ctx.scheduler.state_db)
+    when = now if live else (plan.day_start if day > today else plan.day_end)
+    if_time = [str(x["text"]) for x in _if_time(ctx, NoteIndex(ctx))] if day == today else []
+    view = schedule_data(plan, when, fmt, if_time_items=if_time, routine_groups=_routine_groups(ctx))
+    return {"text": view["text"], "format": view["format"], "items": view["items"], "if_time": if_time}
+
+
 def v_look(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bool) -> Dict[str, Any]:
     now = now_of(ctx)
     today = today_of(ctx, now)
@@ -254,6 +286,8 @@ def v_look(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: boo
         data["free"] = _free_view(plan, lo, hi, min_minutes=int(args.get("min_minutes") or 0),
                                   daylight=bool(args.get("daylight"))) if hi > lo else []
 
+    if scope == "schedule":
+        data.update(_schedule_view(ctx, plan, day, today, now, live))
     if scope == "leftovers":
         data["leftovers"] = _leftovers(ctx, plan, now, live)
     if scope == "calendar":
