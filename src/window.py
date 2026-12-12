@@ -73,8 +73,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         # Schedule on the left, chat on the right (see window.ui)
         self.day_view = DayView()
         self.day_view.set_actions(self._run_day_tool, self._request_replan, on_notice=self._toast,
-                                  routines=self._day_routines, ongoing=self._ongoing,
-                                  on_schedule_item=self._request_schedule_item)
+                                  ongoing=self._ongoing, on_schedule_item=self._request_schedule_item)
         self.day_view.agenda.read_tool = lambda name, args: (self.conv_manager.execute_tool(name, args)
                                                              if self.conv_manager is not None else "")
         self.day_view.before.rows_provider = self._before_today  # the same records as the chat (11-06)
@@ -315,10 +314,6 @@ class ThirtiesWindow(Adw.ApplicationWindow):
     def _before_today(self):
         assistant = self.conv_manager.tools.assistant if self.conv_manager else None
         return assistant.before.rows() if assistant is not None else {}
-
-    def _day_routines(self, plan):
-        assistant = self.conv_manager.tools.assistant if self.conv_manager else None
-        return assistant.routines.day_routines(plan) if assistant is not None else []
 
     def _ongoing(self):
         """span -> bool, from the assistant's reading of kinds (list roles, the user's word), read once."""

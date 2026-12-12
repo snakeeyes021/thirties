@@ -123,14 +123,13 @@ class DayView(Gtk.Box):
         self.append(switcher)
         self.append(self.stack)
 
-    def set_actions(self, run_tool, on_replan=None, on_notice=None, routines=None, ongoing=None,
+    def set_actions(self, run_tool, on_replan=None, on_notice=None, ongoing=None,
                     on_schedule_item=None) -> None:
         """``run_tool(name, args)`` runs a schedule tool (and refreshes); ``on_replan()`` asks the assistant to replan;
         ``on_schedule_item(title)`` asks the assistant in the background to schedule an 'If there's time' item today;
-        ``on_notice(text)`` shows a short result (a skip); ``routines(plan)`` lists the day's routines with their
-        skip choices (RoutineTools.day_routines); ``ongoing()`` gives a span -> bool for ongoing items."""
+        ``on_notice(text)`` shows a short result; ``ongoing()`` gives a span -> bool for ongoing items."""
         self.run_tool, self.on_replan, self.on_schedule_item = run_tool, on_replan, on_schedule_item
-        self.agenda.on_notice, self.agenda.routines = on_notice, routines
+        self.agenda.on_notice = on_notice
         self.before.on_notice = on_notice
         self.ongoing_provider = ongoing
 

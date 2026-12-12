@@ -710,37 +710,16 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual({a for t, a in view.before.buttons if t == "Birthday cards"}, {"accept", "done", "drop"})
         self.assertEqual({a for t, a in view.before.buttons if t == "Watch the comet"}, {"accept", "keep", "done"})
 
-    def test_a_routine_can_be_skipped_three_ways_from_the_day_page(self) -> None:
-        from datetime import date
-        calls, notices = [], []
+    def test_agenda_does_not_show_routines_section(self) -> None:
+        calls = []
         view = DayView()
-        choices = [{"how": "today", "label": "Skip today", "back": date(2026, 10, 16)},
-                   {"how": "this_time", "label": "Skip this time", "back": date(2026, 10, 27)},
-                   {"how": "until", "label": "Skip until…", "back": None}]
-        view.set_actions(lambda name, args: calls.append((name, args)) or "Skipped Deep Clean. Next: Tue Oct 27.",
-                         on_notice=notices.append,
-                         routines=lambda plan: [{"title": "Deep Clean", "state": "On the plan",
-                                                 "at": self.plan.day_start.replace(hour=18, minute=0),
-                                                 "choices": choices}])
+        view.set_actions(lambda name, args: calls.append((name, args)) or "")
         view.refresh_plan(self.plan)
-        self.assertIn(("Deep Clean", "On the plan"), self.action_rows(view.agenda.groups["routines"]))
-        # 11-05: the time in the time column, like every other row, not inside the row
-        self.assertEqual(_blocks(view.agenda.groups["routines"]), [("6 PM", ["Deep Clean"])])
-        menu = view.agenda.skip_menus["Deep Clean"]
-        self.assertEqual(menu.choices["today"].get_tooltip_text(), "Skip today: Back tomorrow")
-        self.assertEqual(menu.choices["this_time"].get_tooltip_text(), "Skip this time: Back Tue Oct 27")
-        menu.choices["this_time"].emit("clicked")
-        self.assertEqual(calls[-1], ("skip_routine", {"routine": "Deep Clean", "how": "this_time"}))
-        self.assertEqual(notices, ["Skipped Deep Clean. Next: Tue Oct 27."])
-        menu.choices["until"].emit("clicked")  # shows the calendar, two days on
-        self.assertTrue(menu.confirm.get_parent().get_visible())
-        menu.calendar.set_date(GLib.DateTime.new_local(2026, 10, 19, 0, 0, 0))
-        menu.confirm.emit("clicked")
-        self.assertEqual(calls[-1], ("skip_routine", {"routine": "Deep Clean", "how": "until", "until": "2026-10-19"}))
-        menu.calendar.set_date(GLib.DateTime.new_local(2026, 10, 15, 0, 0, 0))  # not after the day: refused
-        menu.confirm.emit("clicked")
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(notices[-1], "Pick a day after this one.")
+        self.assertNotIn("routines", view.agenda.groups)
+        # Future day also has no separate Routines section on Agenda
+        future_plan, _ = self.sched.build_day_plan(DAY + timedelta(days=1))
+        view.refresh_plan(future_plan)
+        self.assertNotIn("routines", view.agenda.groups)
 
 
 @unittest.skipUnless(GTK, "GTK 4 / libadwaita or a display is not available")
