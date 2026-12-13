@@ -180,6 +180,28 @@ class OpenPool:
             return None
 
 
+def clear_from_open_pool(db, *, titles: Iterable[str] = (), task_id: str = "") -> List[str]:
+    """Remove any non-archived OpenPool entry matching ``task_id`` or any of ``titles``.
+    Returns the removed titles."""
+    if db is None:
+        return []
+    pool = OpenPool(db)
+    want_titles = {str(t).strip().lower() for t in titles if str(t or "").strip()}
+    want_id = str(task_id or "").strip()
+    if not want_titles and not want_id:
+        return []
+    to_drop = []
+    for rec in pool.all().values():
+        if rec.get("horizon") in (DROPPED, "gone"):
+            continue
+        rec_title = str(rec.get("title") or "").strip()
+        if (want_id and rec.get("task_id") == want_id) or (rec_title.lower() in want_titles):
+            to_drop.append(rec_title)
+    if to_drop:
+        pool.drop(to_drop)
+    return to_drop
+
+
 def note_added_today(db, day: date, titles: Iterable[str]) -> None:
     key = f"today_added:{day.isoformat()}"
     have = set(json.loads(db.get_sync_meta(key) or "[]"))

@@ -694,4 +694,62 @@ class TestTodayParentOutcomes(TodayTestCase):
         self.assertIn("    - [x] Oil chisels - skipped", body)
 
 
+class TestBeforeTodayRowsAndDecide(TodayTestCase):
+    """Before today rows never show 'not marked yet' as a time, hide items already placed onto today's
+    schedule without place_today, and support picking an exact calendar date via leftover_action."""
+
+    def test_unknown_item_never_shows_not_marked_yet_and_accept_stores_real_window(self):
+        from datetime import timedelta
+        from thirties_core.carry import OpenPool
+        from thirties_core.past_one_offs import UNKNOWN_WHEN
+
+        self.api.notes["n_errands"]["body"] += "- [ ] Repair hinge\n"
+        pool = OpenPool(self.sched.state_db)
+        pool.add([{"title": "Repair hinge", "horizon": "week", "unknown": True,
+                   "when": UNKNOWN_WHEN, "why": "no outcome yet"}],
+                 DAY - timedelta(days=1))
+        rows = self.t.assistant.before.rows()["keep"]
+        hit = next(r for r in rows if r["title"] == "Repair hinge")
+        self.assertNotEqual(hit["when"].lower(), "not marked yet")
+        self.assertEqual(hit["why"], "")
+
+        out = self.t.execute("leftover_action", {"item": "Repair hinge", "action": "accept"})
+        self.assertNotIn("not marked yet", out.lower())
+        rec = OpenPool(self.sched.state_db).all()["repair hinge"]
+        self.assertTrue(rec.get("settled"))
+        self.assertFalse(rec.get("unknown"))
+        self.assertNotEqual(rec.get("when"), "not marked yet")
+
+    def test_item_already_on_today_schedule_leaves_before_today(self):
+        from datetime import timedelta
+        from thirties_core.carry import OpenPool
+        from thirties_core.models import EventSpan, SpanCategory
+
+        self.api.notes["n_errands"]["body"] += "- [ ] Patch awning\n"
+        OpenPool(self.sched.state_db).add([{"title": "Patch awning", "horizon": "week",
+                                            "unknown": True, "when": "not marked yet"}],
+                                          DAY - timedelta(days=1))
+        sp = EventSpan("awn-today", "Patch awning", at("14:00"), at("14:30"), SpanCategory.TASK)
+        self.t.day_plan.spans.append(sp)
+        self.sched.state_db.upsert_span(sp)
+        rows = self.t.assistant.before.rows()
+        self.assertNotIn("Patch awning", [r["title"] for r in rows["keep"]])
+
+    def test_keep_with_calendar_iso_date_files_ahead_and_clears_before_today(self):
+        from datetime import timedelta
+        from thirties_core.carry import OpenPool
+        from thirties_core.day_lists import AheadLists
+
+        self.api.notes["n_errands"]["body"] += "- [ ] Wax skis\n"
+        OpenPool(self.sched.state_db).add([{"title": "Wax skis", "horizon": "week", "when": "this week"}],
+                                          DAY - timedelta(days=1))
+        target = DAY + timedelta(days=4)
+        out = self.t.execute("leftover_action", {"item": "Wax skis", "action": "keep",
+                                                 "when": target.isoformat()})
+        self.assertIn(target.strftime("%a %b %-d"), out)
+        self.assertNotIn("Wax skis", [r["title"] for r in self.t.assistant.before.rows()["keep"]])
+        self.assertEqual([r["title"] for r in AheadLists(self.sched.state_db).for_day(target)], ["Wax skis"])
+
+
+
 

@@ -1178,6 +1178,9 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
         ):
             from thirties_core.carry import note_ephemeral_today
             note_ephemeral_today(db, day, [title])
+    if day >= today:
+        from thirties_core.carry import clear_from_open_pool
+        clear_from_open_pool(db, titles=[title] + ([home.text] if home is not None else []), task_id=task_id or "")
     if sharing:
         notes.append("Shares time with: " + ", ".join(s.title for s in sharing) + ".")
     notes.extend(work_overlaps(plan, span))
@@ -1186,6 +1189,10 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
 
 def _place_if_time(ctx: VerbContext, plan: DayPlan, day: date, today: date, title: str, home: Optional[LineInfo],
                    index: NoteIndex, undo_id: str, notes: List[str]) -> Dict[str, Any]:
+    if day >= today:
+        from thirties_core.carry import clear_from_open_pool
+        clear_from_open_pool(ctx.scheduler.state_db, titles=[title] + ([home.text] if home is not None else []),
+                             task_id=home.id if home is not None else "")
     if day == today:
         note = index.role_note("today")
         if note is None:
@@ -1360,6 +1367,9 @@ def v_change(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
         elif dest_day == today and src_day != today:
             home = index.line(span.task_id) if span.task_id else None
             today_add_copy(ctx, span, index, undo_id, notes, home=home)
+        if dest_day is not None and dest_day >= today:
+            from thirties_core.carry import clear_from_open_pool
+            clear_from_open_pool(ctx.scheduler.state_db, titles=[span.title], task_id=span.task_id or "")
     return {"notes": notes}
 
 
@@ -1383,7 +1393,7 @@ def _swap(ctx: VerbContext, a: EventSpan, b: EventSpan, plan: DayPlan, fx: Facts
 # ----------------------------------------------------------------------------
 
 def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bool) -> Dict[str, Any]:
-    from thirties_core.carry import DROPPED, WEEK, OpenPool
+    from thirties_core.carry import DROPPED, SOMEDAY, WEEK, OpenPool, default_when, resolve_when
     from thirties_core.day_lists import AheadLists
 
     to = args["to"]
@@ -1407,7 +1417,9 @@ def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
     # --- what is taken ---
     taken: List[Tuple[EventSpan, DayPlan]] = []
     line_only: List[LineInfo] = []
+    pool_only: List[Dict[str, Any]] = []
     trims: List[Tuple[EventSpan, DayPlan, datetime, datetime]] = []
+    pool = OpenPool(db)
     if items:
         for ref in items:
             prefix, raw = strip_prefix(str(ref))
@@ -1417,6 +1429,11 @@ def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
                 if prefix == "l" and index.line(raw) is not None and e.code == ERR_UNKNOWN_ID:
                     line_only.append(index.line(raw))
                     continue
+                if prefix == "" and to in ("set_aside", "dropped", "day", "if_time") and e.code == ERR_UNKNOWN_ID:
+                    rec = pool.all().get(raw.strip().lower())
+                    if rec is not None:
+                        pool_only.append(rec)
+                        continue
                 raise
             if is_calendar(sp):
                 raise VerbError(ERR_UNSUPPORTED, f"{sp.title} is a calendar event; use calendar(op=decline|hide_today).")
@@ -1463,10 +1480,20 @@ def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
                             "User-authored line requires confirmation before removal; ask and retry with confirmed=true.",
                             needs_confirmation={"why": "removing a line the user wrote", "lines": guard})
 
-    pool = OpenPool(db)
     ahead = AheadLists(db)
+    set_aside_window: Optional[Dict[str, str]] = None
+    set_aside_why = str(args.get("why") or "").strip()
+    if to == "set_aside":
+        week_start = getattr(gen_of(ctx), "week_start", "mon")
+        if args.get("when"):
+            try:
+                set_aside_window = resolve_when(str(args["when"]), today, week_start)
+            except ValueError as e:
+                raise bad(str(e))
+        else:
+            set_aside_window = default_when(WEEK, "", today, week_start)
 
-    def file_line(title: str, home: Optional[LineInfo], span: Optional[EventSpan]) -> None:
+    def file_line(title: str, home: Optional[LineInfo], span: Optional[EventSpan], *, on_today: bool = False) -> None:
         """Where the line goes per `to`."""
         home_task = _home_task(home)
         if to == "if_time":
@@ -1474,7 +1501,7 @@ def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
             if note is None:
                 notes.append("No Today note: nothing was put under If there's time.")
                 return
-            if span is not None:
+            if span is not None and on_today:
                 today_remove_copy(ctx, span, index, notes)
             nid = str(note["id"])
             _, body = note_body(ctx, nid)
@@ -1483,11 +1510,29 @@ def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
         elif to == "day":
             ahead.add(target_day, title, home_task)
         elif to == "set_aside":
-            pool.add([{"title": title, "task_id": home.id if home else (span.task_id if span else "") or "",
-                       "horizon": WEEK}], since=today)
+            win = set_aside_window or default_when(WEEK, "", today)
+            hor = SOMEDAY if win.get("when") == "someday" else WEEK
+            entry: Dict[str, Any] = {
+                "title": title,
+                "task_id": home.id if home else (span.task_id if span else "") or "",
+                "horizon": hor,
+                "when": win["when"],
+                "start": win["start"],
+                "end": win["end"],
+                "unknown": False,
+                "pending_drop": False,
+            }
+            if set_aside_why:
+                entry["why"] = set_aside_why
+            pool.add([entry], since=today)
+            pool.set(title, settled=False, unknown=False, pending_drop=False, horizon=hor,
+                     when=win["when"], start=win["start"], end=win["end"],
+                     **({"why": set_aside_why} if set_aside_why else {}))
         elif to == "dropped":
             pool.add([{"title": title, "task_id": home.id if home else (span.task_id if span else "") or "",
                        "horizon": DROPPED}], since=today)
+            pool.set(title, horizon=DROPPED, settled=True, unknown=False, pending_drop=False,
+                     dropped_on=today.isoformat(), dropped_by="assistant")
         elif to == "archived":
             _archive_line(ctx, index, title, home, today, notes)
 
@@ -1495,13 +1540,14 @@ def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
         home = index.line(sp.task_id) if sp.task_id else None
         title = sp.title
         on_today = (pl.target_date == today)
-        _delete(ctx, sp, pl)
-        tag(f"p:{sp.id}", "named")
+        if pl.target_date >= today or to == "remove":
+            _delete(ctx, sp, pl)
+            tag(f"p:{sp.id}", "named")
         if to != "if_time":  # the Today copy goes with the plan item (if_time moves it under the heading)
             if on_today:
                 today_remove_copy(ctx, sp, index, notes)
         if to != "remove":
-            file_line(title, home, sp if on_today else None)
+            file_line(title, home, sp, on_today=on_today)
         if sp.status == SpanStatus.PLANNED and sp.end_dt <= now and pl.target_date <= today:
             notes.append(f"{title} was still unmarked.")
     for info in line_only:
@@ -1509,6 +1555,12 @@ def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
             notes.append(f"{info.text} is not on a plan; nothing to remove.")
             continue
         file_line(info.text, info, None)
+    for rec in pool_only:
+        home = index.line(rec.get("task_id") or "") if rec.get("task_id") else None
+        file_line(rec["title"], home, None)
+        if to in ("day", "if_time"):
+            from thirties_core.carry import clear_from_open_pool
+            clear_from_open_pool(db, titles=[rec["title"]], task_id=rec.get("task_id") or "")
     for sp, pl, lo, hi in trims:
         _carve(ctx, sp, pl, lo, hi)
         notes.append(f"Trimmed {sp.title} to the edges of the range.")

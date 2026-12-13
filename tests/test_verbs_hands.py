@@ -840,5 +840,73 @@ class IfTimePromotionAndExclusion(HandsBase):
         self.assertEqual([x["text"] for x in scope_it], ["Polish brass"])
 
 
+class BeforeTodayPoolSync(HandsBase):
+    """Placing, moving, or finishing an item clears it from Before today's OpenPool (undo restores it),
+    and take_off(to='set_aside') accepts a proposed timeframe."""
+    clock = (11, 0)
+
+    def test_place_clears_open_pool_and_undo_restores_it(self):
+        from thirties_core.carry import OpenPool
+
+        pool = OpenPool(self.db)
+        pool.add([{"title": "Varnish desk", "horizon": "week", "when": "this week"}], DAY - timedelta(days=1))
+        self.assertIn("varnish desk", pool.all(DAY))
+
+        r = self.call("place", {"title": "Varnish desk", "category": "task", "start": "14:00", "minutes": 30,
+                                "overlap": "leave"})
+        self.assertNotIn("varnish desk", pool.all(DAY))
+
+        self.call("undo", {"id": r["undo_id"]})
+        self.assertIn("varnish desk", pool.all(DAY))
+
+    def test_change_to_today_and_record_done_clear_open_pool(self):
+        from thirties_core.carry import OpenPool
+
+        pool = OpenPool(self.db)
+        pool.add([
+            {"title": "Patch awning", "horizon": "week", "when": "tomorrow"},
+            {"title": "Mend lantern", "horizon": "week", "when": "this week"},
+        ], DAY - timedelta(days=1))
+        old_span = self.seed("awn-1", "Patch awning", _dt(15, 0, DAY - timedelta(days=1)),
+                             _dt(15, 30, DAY - timedelta(days=1)))
+        self.call("change", {"item": f"p:{old_span.id}", "day": DAY.isoformat(), "start": "15:00"})
+        self.assertNotIn("patch awning", pool.all(DAY))
+
+        done_span = self.seed("lan-1", "Mend lantern", _dt(10, 0), _dt(10, 30))
+        self.api.notes["note-today"]["body"] = "- [ ] Mend lantern\n"
+        self.call("record", {"item": f"p:{done_span.id}", "status": "done", "relation": "direct"})
+        self.assertNotIn("mend lantern", pool.all(DAY))
+
+    def test_take_off_set_aside_records_proposed_when_and_why(self):
+        from thirties_core.carry import OpenPool
+
+        sp = self.seed("vio-1", "Tune violin", _dt(16, 0), _dt(16, 30))
+        self.call("take_off", {"items": [f"p:{sp.id}"], "to": "set_aside", "when": "next week",
+                               "why": "rainy weekend"})
+        rec = OpenPool(self.db).all(DAY)["tune violin"]
+        self.assertEqual(rec["when"], "next week")
+        self.assertEqual(rec["why"], "rainy weekend")
+        self.assertFalse(rec.get("unknown", False))
+        self.assertFalse(rec.get("settled", False))
+
+    def test_take_off_updates_open_pool_item_by_title(self):
+        from thirties_core.carry import DROPPED, OpenPool
+
+        pool = OpenPool(self.db)
+        pool.add([{"title": "Wax skis", "task_id": "", "horizon": "week", "when": "not marked yet",
+                   "unknown": True}], since=DAY - timedelta(days=1))
+        self.call("take_off", {"items": ["Wax skis"], "to": "set_aside", "when": "tomorrow",
+                               "why": "after errands"})
+        rec = pool.all(DAY)["wax skis"]
+        self.assertEqual(rec["when"], "tomorrow")
+        self.assertEqual(rec["why"], "after errands")
+        self.assertFalse(rec.get("unknown", False))
+        self.call("take_off", {"items": ["Wax skis"], "to": "dropped"})
+        self.assertNotIn("wax skis", pool.all(DAY))
+        rec = pool.all()["wax skis"]
+        self.assertEqual(rec["horizon"], DROPPED)
+        self.assertTrue(rec.get("settled", False))
+
+
 if __name__ == "__main__":
     unittest.main()

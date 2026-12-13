@@ -435,6 +435,11 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
                 _tick_lines(ctx, index, span, home, title, notes, ticked=True)
             if relation == "direct":
                 _supersede_earlier(ctx, span, notes)
+        if status == "done" and (finish_source or (home is not None and home.note_id == today_nid and not spread
+                                                   and relation != "session" and tick_source is not False)):
+            from thirties_core.carry import clear_from_open_pool
+            clear_from_open_pool(db, titles=[span.title, title] + ([home.text] if home is not None else []),
+                                 task_id=span.task_id or (home.id if home is not None else ""))
         _close_parent(ctx, child, notes)
         return {"notes": notes}
 
@@ -615,6 +620,8 @@ def _record_line_only(args: Dict[str, Any], ctx: VerbContext, plan: DayPlan, hom
         logger.debug("task history skipped: %s", e)
     child = _today_child_by_text(ctx, index, home.text)
     _tick_lines(ctx, index, None, home, home.text, notes, ticked=True)
+    from thirties_core.carry import clear_from_open_pool
+    clear_from_open_pool(db, titles=[home.text], task_id=home.id)
     _close_parent(ctx, child, notes)
     return {"notes": notes}
 

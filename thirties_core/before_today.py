@@ -32,6 +32,21 @@ from thirties_core.intents import EXPLICIT_REMOVAL  # noqa: E402  (one source: i
 logger = logging.getLogger(__name__)
 
 
+def _format_when_display(when: str) -> str:
+    """Format an ISO YYYY-MM-DD date as a short readable label ('Fri Dec 18'); other horizons stand as written."""
+    text = str(when or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            return date.fromisoformat(text).strftime("%a %b %-d")
+        except ValueError:
+            pass
+    return text
+
+
+def _is_unknown_when(rec: Dict[str, Any]) -> bool:
+    return bool(rec.get("unknown")) or str(rec.get("when") or "").strip().lower() == "not marked yet"
+
+
 class BeforeToday:
 
     def __init__(self, assistant) -> None:
@@ -153,13 +168,22 @@ class BeforeToday:
         except Exception:
             pass
         keep, drop, archive = [], [], {}
+        from thirties_core.carry import default_when
         from thirties_core.item_path import named  # how a row reads: a nested list item with its parents
         tasks = list(self.a.s.tasks)
         for rec in pool.all().values():
             if rec.get("horizon") == "gone":
                 continue
+            unknown_rec = _is_unknown_when(rec)
+            when_text = str(rec.get("when") or "").strip()
+            why_text = str(rec.get("why") or "").strip()
+            if unknown_rec or not when_text:
+                fallback = default_when(rec.get("horizon") or "week", rec.get("due", ""), day, self._week_start())
+                when_text = fallback["when"]
+                if unknown_rec and why_text.lower().startswith("no outcome yet"):
+                    why_text = ""
             row = {"title": rec["title"], "label": named(tasks, rec["title"], rec.get("task_id")),
-                   "why": rec.get("why") or "", "when": rec.get("when") or "this week", "at": None}
+                   "why": why_text, "when": _format_when_display(when_text), "at": None}
             if rec.get("end") and rec["end"] < day.isoformat():  # its day went by: say which, not "today"
                 row["when"] = "from " + date.fromisoformat(rec["end"]).strftime("%a")  # copy-madlibs T3-040
             if rec.get("horizon") == DROPPED:  # every applied drop, the app's or the user's (11-06)
@@ -174,6 +198,9 @@ class BeforeToday:
                 continue
             span = self._on_plan(rec)
             if span is not None:
+                if not rec.get("slot"):
+                    # Already placed onto today's schedule outside place_today: no longer a Before today leftover.
+                    continue
                 row["at"] = span.start_dt
             keep.append(row)
         keep.sort(key=lambda r: (r["at"] is None, r["at"].timestamp() if r["at"] else 0, r["title"].lower()))
@@ -241,8 +268,15 @@ class BeforeToday:
         if action == "accept":
             if rec.get("pending_drop"):
                 return self._drop(rec, by="user")
-            pool.set(title, placed_by="user", settled=True)  # leaves Keep (11-06: Accept left rows standing)
-            return f"{title}: stays {rec.get('when') or 'as proposed'}."  # copy-madlibs T3-020
+            from thirties_core.carry import default_when
+            updates: Dict[str, Any] = {"placed_by": "user", "settled": True, "unknown": False}
+            shown_when = rec.get("when") or ""
+            if _is_unknown_when(rec) or not shown_when:
+                win = default_when(rec.get("horizon") or "week", rec.get("due", ""), self._today(), self._week_start())
+                updates.update(when=win["when"], start=win["start"], end=win["end"])
+                shown_when = win["when"]
+            pool.set(title, **updates)  # leaves Keep (11-06: Accept left rows standing)
+            return f"{title}: stays {_format_when_display(shown_when) or 'as proposed'}."  # copy-madlibs T3-020
         if action == "archive":
             said = getattr(self.a.pt, "user_message", None)
             if said is not None and not EXPLICIT_REMOVAL.search(str(said)):
@@ -291,12 +325,21 @@ class BeforeToday:
         note = (note + deadline).strip()
         pool.set(title, horizon=SOMEDAY if window["when"] == "someday" else (
                      "week" if window["end"] != self._today().isoformat() else "today"),
-                 pending_drop=False, dropped_on="", dropped_by="", placed_by="user", settled=True, **window)
+                 pending_drop=False, unknown=False, dropped_on="", dropped_by="", placed_by="user", settled=True,
+                 **window)
         rec = pool.all()[title.strip().lower()]
+        if window.get("start") and window.get("start") == window.get("end") and window["start"] > self._today().isoformat():
+            try:
+                from thirties_core.day_lists import AheadLists
+                task = next((t for t in self.a.s.tasks if (rec.get("task_id") and t.id == rec["task_id"])
+                             or t.title.strip().lower() == title.strip().lower()), None)
+                AheadLists(self.db).add(date.fromisoformat(window["start"]), title, task)
+            except Exception as e:
+                logger.debug("AheadLists update skipped for %s: %s", title, e)
         placed, overflow = self.place_today([rec])
         if placed:
             return f"{title}: back, on today's plan." + (" " + note if note else "")  # T3-021
-        return f"{title}: back, {window['when']}." + (" " + note if note else "")  # T3-022
+        return f"{title}: back, {_format_when_display(window['when'])}." + (" " + note if note else "")  # T3-022
 
     def reconcile(self) -> None:
         """Joplin is the truth (11-06), read from the notes themselves: an item ticked there is done (out of the

@@ -309,10 +309,12 @@ class ConversationManager:
             self._stamp(via=via)
             self._save()
 
-    def run_directive(self, instruction: str, via: str = "app_action", *, promote_if_time: str = "") -> tuple[bool, str]:
+    def run_directive(self, instruction: str, via: str = "app_action", *, promote_if_time: str = "",
+                      settle_leftover: str = "") -> tuple[bool, str]:
         """Run a silent UI-button directive through the active assistant in the background, leaving history untouched.
         When ``promote_if_time`` is set and lands on today's plan, moves its line out of Today's 'If there's time'
-        heading via ``if_time.planned_out``. Returns ``(ok, reply_or_error)``."""
+        heading via ``if_time.planned_out``. When ``settle_leftover`` is set and lands on today's plan, clears its
+        matching OpenPool entry so it leaves Before today. Returns ``(ok, reply_or_error)``."""
         from thirties_core import agent_demo
         from thirties_core.inference import TRANSPORT_FAILURE_PREFIXES
         with self.turn_lock:
@@ -355,6 +357,14 @@ class ConversationManager:
                             self.reload_backlog()
                     except Exception as e:
                         logger.warning("Moving %r out of If there's time failed: %s", promote_if_time, e)
+            if ok and settle_leftover:
+                from thirties_core import if_time
+                from thirties_core.carry import clear_from_open_pool
+                if if_time.on_plan_today(self.tools, settle_leftover, include_past=True) is not None:
+                    try:
+                        clear_from_open_pool(self.scheduler.state_db, titles=[settle_leftover])
+                    except Exception as e:
+                        logger.warning("Clearing %r from OpenPool failed: %s", settle_leftover, e)
             return ok, text
 
     def assistant_turn(self, instruction: str) -> str:

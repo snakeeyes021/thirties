@@ -165,6 +165,8 @@ VERB_SPECS: List[Dict[str, Any]] = [
             },
             "to": {"type": "string", "enum": ["remove", "day", "if_time", "set_aside", "dropped", "archived"]},
             "day": _DAY,
+            "when": {"type": "string"},
+            "why": {"type": "string"},
             "confirmed": {"type": "boolean", "default": False},
         }, required=["to"]),
     },
