@@ -175,6 +175,7 @@ def _leftovers(ctx: VerbContext, plan: DayPlan, now: datetime, live: bool) -> Li
             done_ids[d.task_id] = max(stamp, done_ids.get(d.task_id, stamp))
         title_key = d.title.strip().lower()
         done_titles[title_key] = max(stamp, done_titles.get(title_key, stamp))
+    index = NoteIndex(ctx)
     out: List[Dict[str, Any]] = []
     seen: set = set()
     for s in sorted(db.get_spans_between(plan.day_start - timedelta(days=3), plan.day_start), key=lambda x: x.start_dt):
@@ -196,8 +197,21 @@ def _leftovers(ctx: VerbContext, plan: DayPlan, now: datetime, live: bool) -> Li
         if key in seen or s.task_id in planned_now or s.title.strip().lower() in planned_titles:
             continue
         seen.add(key)
-        out.append({"id": f"p:{s.id}", "title": s.title, "from_day": span_day(ctx, s).isoformat(),
-                    "was": f"{fmt_hhmm(s.start_dt)}–{fmt_hhmm(s.end_dt)}", "status": state})
+        info = index.line(s.task_id) if s.task_id else None
+        entry: Dict[str, Any] = {
+            "id": f"p:{s.id}",
+            "title": s.title,
+            "from_day": span_day(ctx, s).isoformat(),
+            "was": f"{fmt_hhmm(s.start_dt)}–{fmt_hhmm(s.end_dt)}",
+            "status": state,
+        }
+        if s.task_id:
+            entry["source"] = f"l:{s.task_id}"
+        if info is not None:
+            entry["note"] = info.note_title
+            if info.path:
+                entry["path"] = list(info.path)
+        out.append(entry)
     return out
 
 

@@ -43,10 +43,6 @@ def _format_when_display(when: str) -> str:
     return text
 
 
-def _is_unknown_when(rec: Dict[str, Any]) -> bool:
-    return bool(rec.get("unknown")) or str(rec.get("when") or "").strip().lower() == "not marked yet"
-
-
 class BeforeToday:
 
     def __init__(self, assistant) -> None:
@@ -168,22 +164,14 @@ class BeforeToday:
         except Exception:
             pass
         keep, drop, archive = [], [], {}
-        from thirties_core.carry import default_when
         from thirties_core.item_path import named  # how a row reads: a nested list item with its parents
         tasks = list(self.a.s.tasks)
         for rec in pool.all().values():
             if rec.get("horizon") == "gone":
                 continue
-            unknown_rec = _is_unknown_when(rec)
-            when_text = str(rec.get("when") or "").strip()
-            why_text = str(rec.get("why") or "").strip()
-            if unknown_rec or not when_text:
-                fallback = default_when(rec.get("horizon") or "week", rec.get("due", ""), day, self._week_start())
-                when_text = fallback["when"]
-                if unknown_rec and why_text.lower().startswith("no outcome yet"):
-                    why_text = ""
+            when_text = str(rec.get("when") or "this week").strip()
             row = {"title": rec["title"], "label": named(tasks, rec["title"], rec.get("task_id")),
-                   "why": why_text, "when": _format_when_display(when_text), "at": None}
+                   "why": rec.get("why") or "", "when": _format_when_display(when_text), "at": None}
             if rec.get("end") and rec["end"] < day.isoformat():  # its day went by: say which, not "today"
                 row["when"] = "from " + date.fromisoformat(rec["end"]).strftime("%a")  # copy-madlibs T3-040
             if rec.get("horizon") == DROPPED:  # every applied drop, the app's or the user's (11-06)
@@ -266,16 +254,18 @@ class BeforeToday:
             raise ToolError(f"'{item}' isn't in what's left from before.")
         title = rec["title"]
         if action == "accept":
-            if rec.get("pending_drop"):
-                return self._drop(rec, by="user")
-            from thirties_core.carry import default_when
-            updates: Dict[str, Any] = {"placed_by": "user", "settled": True, "unknown": False}
-            shown_when = rec.get("when") or ""
-            if _is_unknown_when(rec) or not shown_when:
-                win = default_when(rec.get("horizon") or "week", rec.get("due", ""), self._today(), self._week_start())
-                updates.update(when=win["when"], start=win["start"], end=win["end"])
-                shown_when = win["when"]
-            pool.set(title, **updates)  # leaves Keep (11-06: Accept left rows standing)
+            # Accept always keeps the item in its proposed timeframe — never drops it, even on legacy pending_drop rows.
+            shown_when = str(rec.get("when") or "").strip()
+            hor = SOMEDAY if shown_when == "someday" else ("today" if shown_when == "today" else "week")
+            pool.set(title, horizon=hor, pending_drop=False, dropped_on="", dropped_by="",
+                     placed_by="user", settled=True, unknown=False)
+            start_s, end_s = str(rec.get("start") or ""), str(rec.get("end") or "")
+            if start_s and start_s == end_s and start_s > self._today().isoformat():
+                try:
+                    from thirties_core.day_lists import AheadLists
+                    AheadLists(self.db).add(date.fromisoformat(start_s), rec["title"], self._task(rec))
+                except ValueError:
+                    pass
             return f"{title}: stays {_format_when_display(shown_when) or 'as proposed'}."  # copy-madlibs T3-020
         if action == "archive":
             said = getattr(self.a.pt, "user_message", None)

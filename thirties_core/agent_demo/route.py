@@ -79,11 +79,17 @@ def before_the_agent(manager: Any) -> str:
         assistant.start_the_day(plan.target_date, keep_unhomed=True)
     except Exception as e:
         logger.warning("The morning reset failed: %s", e)
+    parts = []
     try:  # what's due, as facts: nothing is put on the plan here
-        return assistant.routines.due_setup_facts(plan, _now(manager)) or ""
+        due = assistant.routines.due_setup_facts(plan, _now(manager)) or ""
+        if due:
+            parts.append(due)
     except Exception as e:
         logger.warning("Reading what's due today failed: %s", e)
-        return ""
+    left = morning.leftovers_facts(manager)
+    if left:
+        parts.append(left)
+    return "\n\n".join(parts)
 
 
 def morning_built(manager: Any, day: Any) -> None:

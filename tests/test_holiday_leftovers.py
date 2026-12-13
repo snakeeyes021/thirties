@@ -126,7 +126,8 @@ class HolidayTomorrow(HolidayBase):
     def test_the_morning_carry_never_keeps_a_leftover_for_a_holiday(self):
         out = self.missed_yesterday("Replace the brake cables", "t_cables")
         self.assertIn("Replace the brake cables", out["pooled"])
-        rec = self.pool("Replace the brake cables")
+        self.assertNotIn("replace the brake cables", OpenPool(self.sched.state_db).all())
+        rec = next(i for i in out["pool_items"] if i["title"] == "Replace the brake cables")
         self.assertEqual(rec["start"], SATURDAY.isoformat())  # Friday is Lantern Day: the first day after it
         self.assertEqual(rec["when"], "saturday")
 
@@ -153,7 +154,8 @@ class HolidayToday(HolidayBase):
         self.assertEqual(self.pool("Patch the inner tube asap")["start"], TOMORROW.isoformat())
 
     def test_the_user_can_still_put_a_leftover_on_the_holiday(self):
-        self.missed_yesterday("Replace the brake cables", "t_cables")
+        out = self.missed_yesterday("Replace the brake cables", "t_cables")
+        OpenPool(self.sched.state_db).add(out["pool_items"], YESTERDAY)
         self.say("the cables today please", "place_leftover", {"item": "Replace the brake cables", "horizon": "today"})
         self.assertEqual(self.pool("Replace the brake cables")["start"], DAY.isoformat())
 
@@ -174,20 +176,23 @@ class PlacedAtToday(HolidayBase):
     where it is."""
 
     def test_today_lands_on_todays_plan_even_while_it_rests_after_a_miss(self):
-        self.missed_yesterday("Replace the brake cables", "t_cables")
+        out = self.missed_yesterday("Replace the brake cables", "t_cables")
+        OpenPool(self.sched.state_db).add(out["pool_items"], YESTERDAY)
         out = self.say("cables: today", "place_leftover", {"item": "Replace the brake cables", "horizon": "today"})
         span = self.planned("Replace the brake cables")
         self.assertEqual(len(span), 1)
         self.assertIn("on today's plan at", out)
 
     def test_the_models_today_lands_too(self):
-        self.missed_yesterday("Replace the brake cables", "t_cables")
+        out = self.missed_yesterday("Replace the brake cables", "t_cables")
+        OpenPool(self.sched.state_db).add(out["pool_items"], YESTERDAY)
         out = self.t.execute("place_leftover", {"item": "Replace the brake cables", "horizon": "today"})
         self.assertEqual(len(self.planned("Replace the brake cables")), 1)
         self.assertIn("on today's plan at", out)
 
     def test_no_room_today_even_doubled_up_it_goes_on_to_the_next_day_with_room_and_says_so(self):
-        self.missed_yesterday("Replace the brake cables", "t_cables")
+        out = self.missed_yesterday("Replace the brake cables", "t_cables")
+        OpenPool(self.sched.state_db).add(out["pool_items"], YESTERDAY)
         with patch.object(self.t, "open_windows", return_value=[]), \
                 patch("thirties_core.if_time.first_slot", return_value=None), \
                 patch("thirties_core.if_time.doubled_slot", return_value=None):

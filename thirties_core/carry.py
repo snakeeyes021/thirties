@@ -267,7 +267,8 @@ def settle(assistant, day: date) -> Dict[str, Any]:
             out["deadlines_moved"] = roll_missed(assistant, day)  # a repeating deadline missed: on to the next
         except Exception as e:
             logger.warning("Moving missed repeating deadlines failed: %s", e)
-        OpenPool(db).add(out["pool_items"], day - timedelta(days=1))
+        # Never auto-stuff leftovers into OpenPool/Before today here: the assistant reviews
+        # yesterday's leftovers and files each kept task onto Before today with a real timeframe and reason.
         db.set_sync_meta(key, json.dumps(out))
     return out
 

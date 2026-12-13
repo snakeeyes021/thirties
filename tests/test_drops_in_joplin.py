@@ -39,7 +39,7 @@ class TestDropsInJoplin(TodayTestCase):
             self.t.user_message = None
 
     def test_a_drop_never_touches_the_home_list(self):
-        out = self.t.execute("leftover_action", {"item": "Call the bank", "action": "accept"})
+        out = self.t.execute("leftover_action", {"item": "Call the bank", "action": "drop"})
         self.assertIn("Dropped Call the bank", out)
         self.assertEqual(self.body("n_errands"), ERRANDS)  # untouched: unticked, in its place
         self.assertIsNone(self.dropped_note())
@@ -228,12 +228,15 @@ class TestEveryActionSettlesTheRow(TestDropsInJoplin):
         self.assertNotIn("Buy stamps", keep)
         self.assertIn("Buy stamps", archive)
 
-    def test_accept_on_a_drop_row_goes_to_the_archive(self):
+    def test_accept_never_drops_even_on_pending_drop_row(self):
         self.assertIn("Call the bank", self.groups()[1])
         self.act("Call the bank", "accept")
         keep, drop, archive = self.groups()
         self.assertNotIn("Call the bank", drop)
-        self.assertIn("Call the bank", archive)
+        self.assertNotIn("Call the bank", archive)
+        rec = OpenPool(self.sched.state_db).all(DAY)["call the bank"]
+        self.assertFalse(rec.get("pending_drop", False))
+        self.assertTrue(rec.get("settled", False))
 
     def test_keep_on_a_drop_row_places_it(self):
         self.act("Call the bank", "keep")
@@ -242,7 +245,7 @@ class TestEveryActionSettlesTheRow(TestDropsInJoplin):
         self.assertEqual(OpenPool(self.sched.state_db).all(DAY)["call the bank"]["when"], "this week")
 
     def test_undrop_leaves_the_archive(self):
-        self.act("Call the bank", "accept")
+        self.act("Call the bank", "drop")
         self.act("Call the bank", "undrop")
         self.assertNotIn("Call the bank", self.groups()[2])
 

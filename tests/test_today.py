@@ -432,15 +432,12 @@ class TestMorning(TodayTestCase):
         self.assertTrue(self.t.execute("rollover_proposal", {}).startswith("Nothing from yesterday"))
 
     def test_not_done_waits_in_the_pool_and_is_offered_only_as_an_option(self):
-        from datetime import timedelta
         from thirties_core.carry import OpenPool
         from tests.fixtures import DAY
         self.t.assistant.start_the_day()
-        self.assertIn("call the bank", OpenPool(self.sched.state_db).all(DAY))
-        self.assertEqual(OpenPool(self.sched.state_db).all(DAY)["call the bank"]["start"],
-                         (DAY + timedelta(days=1)).isoformat())  # replanned for tomorrow: never today by itself
+        # Morning housekeeping never auto-stuffs leftovers into OpenPool/Before today; the assistant decides.
+        self.assertNotIn("call the bank", OpenPool(self.sched.state_db).all(DAY))
         cands = {c["title"]: c["why"] for c in self.t.assistant.proposals.candidates(self.t.day_plan)}
-        self.assertNotIn("Call the bank", cands)  # never before its day
         self.assertFalse(cands["Buy stamps"].startswith("left open"))  # urgent things still come first
         self.assertNotIn("Call the bank", [s.title for s in self.t.day_plan.spans])
 
@@ -695,30 +692,35 @@ class TestTodayParentOutcomes(TodayTestCase):
 
 
 class TestBeforeTodayRowsAndDecide(TodayTestCase):
-    """Before today rows never show 'not marked yet' as a time, hide items already placed onto today's
-    schedule without place_today, and support picking an exact calendar date via leftover_action."""
+    """Morning settle stops auto-stuffing Before today, Accept never drops, items placed onto today's
+    schedule leave Before today, and picking an exact calendar date files onto AheadLists."""
 
-    def test_unknown_item_never_shows_not_marked_yet_and_accept_stores_real_window(self):
+    def test_morning_settle_does_not_auto_stuff_before_today_and_accept_never_drops(self):
         from datetime import timedelta
-        from thirties_core.carry import OpenPool
-        from thirties_core.past_one_offs import UNKNOWN_WHEN
+        from thirties_core.carry import OpenPool, settle
+        from thirties_core.models import EventSpan, SpanCategory, SpanStatus
 
         self.api.notes["n_errands"]["body"] += "- [ ] Repair hinge\n"
+        self.sched.state_db.upsert_span(
+            EventSpan("y-hinge", "Repair hinge", at("15:00") - timedelta(days=1),
+                      at("15:30") - timedelta(days=1), SpanCategory.TASK, status=SpanStatus.PLANNED)
+        )
+        settle(self.t.assistant, DAY)
         pool = OpenPool(self.sched.state_db)
-        pool.add([{"title": "Repair hinge", "horizon": "week", "unknown": True,
-                   "when": UNKNOWN_WHEN, "why": "no outcome yet"}],
-                 DAY - timedelta(days=1))
-        rows = self.t.assistant.before.rows()["keep"]
-        hit = next(r for r in rows if r["title"] == "Repair hinge")
-        self.assertNotEqual(hit["when"].lower(), "not marked yet")
-        self.assertEqual(hit["why"], "")
+        # Python's morning sort must NOT auto-stuff leftovers into OpenPool/Before today.
+        self.assertNotIn("repair hinge", pool.all(DAY))
+        self.assertEqual(self.t.assistant.before.rows()["keep"], [])
 
+        # Accept on a row (even a legacy pending_drop row) keeps it and never drops it into Archive.
+        pool.add([{"title": "Repair hinge", "horizon": "week", "when": "next week",
+                   "why": "waiting on screws", "pending_drop": True, "proposed_on": DAY.isoformat()}],
+                 DAY - timedelta(days=1))
         out = self.t.execute("leftover_action", {"item": "Repair hinge", "action": "accept"})
-        self.assertNotIn("not marked yet", out.lower())
-        rec = OpenPool(self.sched.state_db).all()["repair hinge"]
+        self.assertIn("stays next week", out)
+        rec = pool.all(DAY)["repair hinge"]
         self.assertTrue(rec.get("settled"))
-        self.assertFalse(rec.get("unknown"))
-        self.assertNotEqual(rec.get("when"), "not marked yet")
+        self.assertFalse(rec.get("pending_drop"))
+        self.assertEqual(self.t.assistant.before.rows()["archive"], [])
 
     def test_item_already_on_today_schedule_leaves_before_today(self):
         from datetime import timedelta

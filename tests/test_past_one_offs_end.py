@@ -73,8 +73,10 @@ class AtATimeTheUserGave(CoopCase):
     def test_neither_gets_a_day_by_itself(self):
         out = settle(self.a, DAY)
         self.assertIn(FRAMES, out["pooled"])
+        by_title = {i["title"]: i for i in out["pool_items"]}
         for title in (FRAMES, STALL):
-            rec = self.pool(title)
+            self.assertNotIn(title.lower(), OpenPool(self.db).all())  # settle does not auto-stuff OpenPool
+            rec = by_title[title]
             self.assertFalse(rec.get("start"), rec)
             self.assertTrue(rec.get("unknown"))
             self.assertNotEqual(rec.get("when"), "tomorrow")
@@ -150,8 +152,9 @@ class AtATimeTheUserGave(CoopCase):
 class TimeThirtiesPicked(CoopCase):
     def test_a_time_thirties_chose_gets_no_day_by_itself_either(self):
         self.booked_yesterday(WHEEL, "2:40 PM", task_id="t_wheel")
-        settle(self.a, DAY)
-        rec = self.pool(WHEEL)
+        out = settle(self.a, DAY)
+        self.assertNotIn(WHEEL.lower(), OpenPool(self.db).all())  # settle does not auto-stuff OpenPool
+        rec = next(i for i in out["pool_items"] if i["title"] == WHEEL)
         self.assertFalse(rec.get("start"))  # planned for a day now over: asked about, whoever chose the time
         self.assertTrue(rec.get("unknown"))
         f = gather(self.a, WHEEL, "t_wheel", DAY)
@@ -179,8 +182,10 @@ class TodayOnlyLines(CoopCase):
         item = next(i for i in out["pool_items"] if i["title"] == f"3:10 {STALL}")
         self.assertTrue(item["facts"]["time_by_user"])
         self.assertTrue(past_time(item["facts"], DAY))
-        settle(self.a, DAY)
-        self.assertFalse(self.pool(f"3:10 {STALL}").get("start"))
+        out = settle(self.a, DAY)
+        self.assertNotIn(f"3:10 {STALL}".lower(), OpenPool(self.db).all())
+        rec = next(i for i in out["pool_items"] if i["title"] == f"3:10 {STALL}")
+        self.assertFalse(rec.get("start"))
 
     def test_an_end_files_nothing_and_leaves_every_list_as_it_was(self):
         self.t.execute("rollover_proposal", {})

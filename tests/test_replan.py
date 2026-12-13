@@ -94,7 +94,8 @@ class SettleTest(TodayTestCase):
         from thirties_core.carry import OpenPool, settle
         self.miss("Mail the warranty card")
         out = settle(self.t.assistant, DAY)
-        rec = OpenPool(self.sched.state_db).all()["mail the warranty card"]
+        self.assertNotIn("mail the warranty card", OpenPool(self.sched.state_db).all())
+        rec = next(i for i in out["pool_items"] if i["title"] == "Mail the warranty card")
         tomorrow = (DAY + timedelta(days=1)).isoformat()  # not urgent: never today (rule 3), the first day with room
         self.assertEqual((rec["start"], rec["end"]), (tomorrow, tomorrow), out)
 
@@ -120,8 +121,9 @@ class SettleTest(TodayTestCase):
                 self.t.execute("remove_event", {"event": s.id, "day": day})
             self.t.execute("add_event", {"title": f"Busy {offset}", "start": "7:00 AM", "end": "11:30 PM",
                                          "day": day, "fixed": True})
-        settle(self.t.assistant, DAY)
-        rec = OpenPool(self.sched.state_db).all()["return the library books"]
+        out = settle(self.t.assistant, DAY)
+        self.assertNotIn("return the library books", OpenPool(self.sched.state_db).all())
+        rec = next(i for i in out["pool_items"] if i["title"] == "Return the library books")
         self.assertFalse(rec.get("start"), rec)  # not pushed into next week: it waits at this week's horizon
 
     def test_missed_ongoing_time_is_spread_forward(self):

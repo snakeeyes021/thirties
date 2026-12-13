@@ -138,6 +138,24 @@ class TestMorningGather(unittest.TestCase):
         facts = morning.gather(m)
         self.assertIsInstance(facts, str)
 
+    def test_gather_includes_readonly_leftovers_facts_without_filling_open_pool(self):
+        from thirties_core.carry import OpenPool
+        from thirties_core.conversation import ConversationManager
+        from thirties_core.inference import MockInferenceEngine
+        from thirties_core.models import EventSpan, SpanCategory, SpanStatus
+
+        self.sched.state_db.upsert_span(
+            EventSpan("y-rec", "Mail tax receipt", at("15:00", -1), at("15:30", -1),
+                      SpanCategory.TASK, status=SpanStatus.PLANNED)
+        )
+        plan, pending = self.sched.build_day_plan(DAY)
+        m = ConversationManager(plan, [], pending, self.sched, inference_engine=MockInferenceEngine(),
+                                active_notes=[])
+        facts = morning.gather(m)
+        self.assertIn("Mail tax receipt", facts)
+        self.assertIn("p:y-rec", facts)
+        self.assertEqual(OpenPool(self.sched.state_db).all(), {})
+
 
 class TestPresunriseMorningBuild(unittest.TestCase):
     """Fix 1: before sunrise, morning_build targets the coming day and verbs land on it."""
