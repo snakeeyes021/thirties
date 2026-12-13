@@ -35,6 +35,33 @@ def _undo_command() -> str:
     return UNDO_COMMAND
 
 
+def deliver_action_note(service: Any, manager: Any, reply: str) -> bool:
+    """Deliver an assistant's brief summary for a background UI action to the shared conversation
+    and paired phone without popping a desktop notification or opening chat. Returns True if delivered."""
+    note = str(reply or "").strip()
+    if not note or note == "[quiet]":
+        return False
+    if service is not None:
+        try:
+            service.send(note, "action", desktop=False)
+            return True
+        except Exception as e:
+            logger.warning("Action summary via background service failed: %s", e)
+    try:
+        from thirties_core.messages import clean_message
+        tools = getattr(manager, "tools", None)
+        if tools is not None:
+            note = clean_message(note, tools) or note
+    except Exception:
+        pass
+    try:
+        manager.add_assistant_message(note)
+        return True
+    except Exception as e:
+        logger.warning("Action summary could not be recorded: %s", e)
+        return False
+
+
 class ConversationManager:
     """Pairs a day's PlanTools with a brain, routes user turns to it, and keeps the conversation.
 

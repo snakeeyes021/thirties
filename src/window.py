@@ -571,7 +571,8 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         settle_leftover: str = "",
         morning_build: bool = False,
     ) -> None:
-        """Execute a UI directive silently via the active assistant on a worker thread."""
+        """Execute a UI directive in the background via the active assistant without opening chat,
+        delivering its brief summary to the conversation and paired phone."""
         if self.conv_manager is None:
             return
         self._directive_busy = True
@@ -579,8 +580,9 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         manager = self.conv_manager
 
         def worker():
+            reply = ""
             try:
-                ok, _reply = manager.run_directive(
+                ok, reply = manager.run_directive(
                     instruction,
                     via="app_action",
                     promote_if_time=promote_if_time,
@@ -590,6 +592,9 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             except Exception as e:
                 logger.warning("Background UI directive failed: %s", e)
                 ok = False
+            if ok and reply:
+                from thirties_core.conversation import deliver_action_note
+                deliver_action_note(getattr(self.core, "service", None), manager, reply)
             GLib.idle_add(finish, ok)
 
         def finish(ok: bool) -> bool:
@@ -598,6 +603,12 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             if self.conv_manager is manager:
                 self.day_view.refresh_plan(manager.day_plan)
                 self.day_view.before.refresh()
+                try:
+                    manager.refresh()
+                except Exception:
+                    pass
+                if hasattr(self, "chat_panel") and self.chat_panel is not None:
+                    self.chat_panel.after_store_refresh()
             self._push_sync()
             if ok:
                 msg = done_notice(manager) if callable(done_notice) else str(done_notice)

@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 KEY = "message_hold"
-PASSES = ("reply", "hold")  # what still goes out during a hold: answers to the user's own messages, and its end
+PASSES = ("reply", "hold", "action")  # what still goes out during a hold: answers to user actions/messages, and its end
 
 HOLD_TOOL_SPECS: List[Dict[str, Any]] = [
     {

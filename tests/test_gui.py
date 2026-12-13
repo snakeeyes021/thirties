@@ -431,6 +431,31 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual(len(toasts), 1)
         self.assertIn("no connection right now", toasts[0])
 
+    def test_deliver_action_note_sends_summary_without_desktop_popup(self) -> None:
+        from types import SimpleNamespace
+        from thirties_core.conversation import deliver_action_note
+
+        sent, recorded = [], []
+        fake_service = SimpleNamespace(send=lambda text, kind, **kw: sent.append((text, kind, kw)))
+        fake_mgr = SimpleNamespace(
+            tools=None,
+            add_assistant_message=lambda text: recorded.append(text),
+        )
+        # With background service active: delivers via service.send(kind="action", desktop=False)
+        self.assertTrue(deliver_action_note(fake_service, fake_mgr, "Updated afternoon block."))
+        self.assertEqual(sent, [("Updated afternoon block.", "action", {"desktop": False})])
+        self.assertEqual(recorded, [])
+
+        # Blank or quiet replies are skipped
+        sent.clear()
+        self.assertFalse(deliver_action_note(fake_service, fake_mgr, "   "))
+        self.assertFalse(deliver_action_note(fake_service, fake_mgr, "[quiet]"))
+        self.assertEqual(sent, [])
+
+        # Without background service: records directly in today's conversation
+        self.assertTrue(deliver_action_note(None, fake_mgr, "Scheduled Oil the hinges."))
+        self.assertEqual(recorded, ["Scheduled Oil the hinges."])
+
     def test_schedule_it_runs_assistant_in_background(self) -> None:
         from types import SimpleNamespace
         from thirties.views.agenda import request_schedule_item, schedule_done_notice, schedule_item_directive
