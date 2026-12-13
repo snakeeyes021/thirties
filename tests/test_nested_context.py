@@ -91,6 +91,33 @@ class TestLabel(unittest.TestCase):
         renamed = EventSpan("s3", "Phone the Lees", at("17:00"), at("17:30"), SpanCategory.TASK, task_id=lee.id)
         self.assertEqual(span_label(renamed, self.tasks), "Phone the Lees")  # the user's own words stand
 
+    def test_parenthetical_note_heading_omitted_from_breadcrumb_but_preserved_on_task(self):
+        note = (
+            "##### (seasonal yard notes: pick only when dry)\n"
+            "- [ ] Patch awning\n"
+            "- [ ] Garden beds\n"
+            "    - [ ] Mulch border\n"
+            "# Greenhouse (south)\n"
+            "- [ ] Oil hinges\n"
+        )
+        items = checklist_tasks("n_yard", "Yard", "Home", note, [])
+        for t in items:
+            t.list_role = "list"
+        awning = next(t for t in items if t.title == "Patch awning")
+        mulch = next(t for t in items if t.title == "Mulch border")
+        hinges = next(t for t in items if t.title == "Oil hinges")
+        # Raw section metadata remains available for the assistant to read
+        self.assertIn("seasonal yard notes", awning.section)
+        # Display breadcrumbs omit parenthetical note headings, keep real headings and parents
+        self.assertEqual(parents(awning, items), [])
+        self.assertEqual(label(awning, items), "Patch awning")
+        self.assertEqual(label(mulch, items), "Garden beds › Mulch border")
+        self.assertEqual(label(hinges, items), "Greenhouse (south) › Oil hinges")
+        # Standalone assistant title stands untouched when linked via task_id
+        standalone = EventSpan("s_m", "Mulch border along garden beds", at("17:00"), at("17:30"),
+                               SpanCategory.TASK, task_id=mulch.id)
+        self.assertEqual(span_label(standalone, items), "Mulch border along garden beds")
+
 
 class PlanCase(unittest.TestCase):
     """Today at 4:40 PM, with two nested items and a plain one on the plan."""
@@ -217,11 +244,12 @@ class TestBeforeToday(PlanCase):
 
     def test_rows_read_with_the_label_and_act_on_the_item(self):
         from thirties_core.carry import OpenPool
-        OpenPool(self.sched.state_db).add([{"title": self.rivera.title, "task_id": self.rivera.id,
+        northgate = find(self.tasks, "Northgate Power")
+        OpenPool(self.sched.state_db).add([{"title": northgate.title, "task_id": northgate.id,
                                             "horizon": "week", "when": "this week"}], DAY - timedelta(days=1))
         rows = self.t.assistant.before.rows()
-        row = next(r for r in rows["keep"] + rows["drop"] if r["title"] == "Harbor Water")
-        self.assertEqual(row["label"], "Utility accounts › Harbor Water")
+        row = next(r for r in rows["keep"] + rows["drop"] if r["title"] == "Northgate Power")
+        self.assertEqual(row["label"], "Utility accounts › Northgate Power")
 
 
 class TestThePromptsLists(PlanCase):

@@ -49,6 +49,13 @@ def is_instruction(name: Any) -> bool:
     return bool(text) and (text.endswith("?") or bool(_INSTRUCTION.match(text)))
 
 
+def is_note_heading(name: Any) -> bool:
+    """A parenthetical explanatory note written as a heading ("(only pick when dry)"): useful context for reading
+    the list, never a display breadcrumb prefix."""
+    text = re.sub(r"[*_#`]", "", str(name or "")).strip().rstrip(":").strip()
+    return bool(text) and text.startswith("(") and (text.endswith(")") or len(text) >= 12)
+
+
 def _routine_group(chain: List[str], by_id: Dict[str, Any]) -> bool:
     """A line on Today's list under a routine's name: the copy of one of its steps, which is named by the routine
     already."""
@@ -94,9 +101,9 @@ def parents(task: Any, tasks: Optional[Iterable[Any]]) -> List[str]:
         return []  # a routine's step on Today's list reads as the step, as it does in the routine's own note
     section = str(getattr(cur, "section", "") or getattr(task, "section", "") or "").strip()
     if section and getattr(task, "list_role", "") not in NO_HEADING_ROLES and not is_state_heading(section) \
-            and not is_instruction(section):
+            and not is_instruction(section) and not is_note_heading(section):
         chain.insert(0, _short(section))  # a heading that only says where things stand isn't a parent
-    chain = [c for c in chain if c and not is_instruction(c)]  # nor is a line that only gives an instruction
+    chain = [c for c in chain if c and not is_instruction(c) and not is_note_heading(c)]
     return chain[-MAX_PARENTS:]
 
 
@@ -211,5 +218,5 @@ def resolve(ref: Any, tasks: Optional[Iterable[Any]]) -> Optional[Any]:
     return found[0] if len(found) == 1 else None
 
 
-__all__ = ["SEP", "MAX_PARENTS", "is_state_heading", "is_instruction", "parents", "label", "span_label", "labelled", "labelled_plan", "named", "tasks_of",
-           "leaf", "resolve"]
+__all__ = ["SEP", "MAX_PARENTS", "is_state_heading", "is_instruction", "is_note_heading", "parents", "label",
+           "span_label", "labelled", "labelled_plan", "named", "tasks_of", "leaf", "resolve"]
