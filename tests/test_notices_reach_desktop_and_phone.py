@@ -213,9 +213,14 @@ class EachLevelOnTheSameDay(_Service):
 
         phone = [_notice_body(m["text"]) for m in _Telegram.got if m["chat_id"] == CHAT]
         desk = [_notice_body(n["body"]) for n in self.desktop()]
+        from thirties_core.messages import banner_text
         self.assertEqual(len(desk), len(phone), (desk, phone))
-        for d, ph in zip(desk, phone):  # the same words (the phone shows names in bold)
-            self.assertEqual(d, ph.replace("<b>", "").replace("</b>", ""))
+        for d, ph in zip(desk, phone):  # desktop banners keep commas; phone keeps separate lines
+            self.assertEqual(d, banner_text(ph.replace("<b>", "").replace("</b>", "")))
+        for d, ph in zip(desk, phone):
+            if d.startswith("⏰") and "Not reported yet:" in d:
+                self.assertIn("Not reported yet: Letter the cartouche, Shade the contours", d)
+                self.assertIn("Not reported yet:\nLetter the cartouche\nShade the contours", ph)
         # The user is already marked up at 7:40 AM, so morning_hello does not fire in the afternoon.
         return desk
 

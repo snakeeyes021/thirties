@@ -75,6 +75,20 @@ def labeled_list(heading: str, items: Sequence[str]) -> str:
     return f"{heading}\n{item_lines(items)}" if items else ""
 
 
+def banner_text(text: str) -> str:
+    """Flatten heading-and-items blocks with commas for desktop banners that collapse newlines to spaces."""
+    if not text or "\n" not in text:
+        return text
+    out = []
+    for block in text.split("\n\n"):
+        lines = [ln for ln in block.splitlines() if ln.strip()]
+        if len(lines) >= 2 and lines[0].rstrip().endswith(":"):
+            out.append(f"{lines[0].rstrip()} {', '.join(ln.strip() for ln in lines[1:])}")
+        else:
+            out.append(block)
+    return "\n\n".join(out)
+
+
 def join_sections(*sections: Optional[str]) -> str:
     """The one place a message's sections are put together (a reply, a status, the schedule, what's next, what's
     not marked yet, a notice): one blank line between each, empty ones left out, so the layout never drifts."""

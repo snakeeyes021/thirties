@@ -10,8 +10,8 @@ from thirties_core.astronomy import set_debug_time
 from thirties_core.conversation import ConversationManager
 from thirties_core.inference import MockInferenceEngine
 from thirties_core.memory import CheckinMutes
-from thirties_core.messages import (MissedTracker, drop_repeat_checkins, item_lines, labeled_list, missed_items,
-                                    missed_lines, place_schedule, render_schedule, status_line)
+from thirties_core.messages import (MissedTracker, banner_text, drop_repeat_checkins, item_lines, labeled_list,
+                                    missed_items, missed_lines, place_schedule, render_schedule, status_line)
 from thirties_core.models import EventSpan, SpanCategory, SpanStatus
 
 
@@ -69,6 +69,18 @@ class TestMissed(MessagesCase):
         self.assertEqual(labeled_list("Not reported yet:", ["Draft agenda", "Send slides"]),
                          "Not reported yet:\nDraft agenda\nSend slides")
         self.assertEqual(labeled_list("Not reported yet:", []), "")
+
+    def test_banner_text_joins_labeled_lists_with_commas(self):
+        self.assertEqual(banner_text("🔔 2:00 PM:\nDraft agenda\nSend slides"),
+                         "🔔 2:00 PM: Draft agenda, Send slides")
+        self.assertEqual(
+            banner_text("⏰ Design review at 3:00 PM.\n\nNot reported yet:\nDraft agenda\nSend slides"),
+            "⏰ Design review at 3:00 PM.\n\nNot reported yet: Draft agenda, Send slides",
+        )
+        self.assertEqual(
+            banner_text("🔔 5:00 PM: Collect the parcels\nTwo boxes, ask at the desk"),
+            "🔔 5:00 PM: Collect the parcels\nTwo boxes, ask at the desk",
+        )
 
 
 class TestStatusAndSchedule(MessagesCase):

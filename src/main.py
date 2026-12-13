@@ -108,9 +108,11 @@ class ThirtiesApplication(Adw.Application):
 
     def notify_from_background(self, title: str, body: str, kind: str):
         """Called from the service's thread: show a desktop notification on the main loop."""
+        from thirties_core.messages import banner_text
+
         def show():
             n = Gio.Notification.new(title)
-            n.set_body(body)
+            n.set_body(banner_text(body))
             n.set_default_action("app.show-window")
             if kind == "reminder":
                 n.set_priority(Gio.NotificationPriority.HIGH)
