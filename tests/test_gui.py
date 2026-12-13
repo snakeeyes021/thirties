@@ -758,27 +758,86 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual(calls, [("still_want", {"item": "Re-pot the fern", "choice": "park"})])
 
     def test_before_today_beside_today_with_the_same_actions_as_the_chat(self) -> None:
-        # 11-06: Keep rows (accept/done/drop), Drop rows (accept/keep/done), an Archive by day (undrop)
-        calls = []
+        # Uniform active leftover rows: [Accept | Decide]  [Done | Drop] in two linked pill pairs,
+        # plus Archive by day (Undrop).
+        calls, decide_today = [], []
         rows = {"keep": [{"title": "Birthday cards", "when": "this week", "at": None, "why": "a week old"},
                          {"title": "Return library books", "when": "today", "at": self.plan.day_start.replace(hour=16),
                           "why": "it was due yesterday"}],
                 "drop": [{"title": "Watch the comet", "when": "next week", "at": None, "why": "the night is gone"}],
                 "archive": [("2026-10-14", [{"title": "Old thing", "when": "", "at": None, "why": "moot"}])]}
         view = DayView()
-        view.set_actions(lambda name, args: calls.append((name, args)) or "ok")
+        view.set_today(DAY)
+        view.set_actions(lambda name, args: calls.append((name, args)) or "ok",
+                         on_decide_today=decide_today.append)
         view.before.rows_provider = lambda: rows
         view.refresh_plan(self.plan)
         self.assertEqual(view.agenda_stack.get_visible_child_name(), "today")
         self.assertNotIn("pencilled", view.agenda.groups)  # gone from Today (11-06)
         self.assertEqual(_blocks(view.before.groups["keep"]), [("this week", ["Birthday cards"]), ("4 PM", ["Return library books"])])
-        self.assertEqual(_blocks(view.before.groups["drop"]), [("next week", ["Watch the comet"])])  # where Keep puts it
-        view.before.buttons[("Watch the comet", "keep")].emit("clicked")
+        self.assertEqual(_blocks(view.before.groups["drop"]), [("next week", ["Watch the comet"])])
+        # Both Keep and Drop rows share the exact four actions in two linked pills
+        for title in ("Birthday cards", "Watch the comet"):
+            self.assertEqual({a for t, a in view.before.buttons if t == title}, {"accept", "decide", "done", "drop"})
+            accept_btn = view.before.buttons[(title, "accept")]
+            decide_btn = view.before.buttons[(title, "decide")]
+            done_btn = view.before.buttons[(title, "done")]
+            drop_btn = view.before.buttons[(title, "drop")]
+            self.assertIs(accept_btn.get_parent(), decide_btn.get_parent())
+            self.assertIs(done_btn.get_parent(), drop_btn.get_parent())
+            self.assertIsNot(accept_btn.get_parent(), done_btn.get_parent())
+            self.assertTrue(accept_btn.get_parent().has_css_class("linked"))
+            self.assertTrue(done_btn.get_parent().has_css_class("linked"))
+        # Decide presets: Tomorrow / Later this week / Next week call leftover_action(keep, when=...)
+        view.before.decide_menus["Watch the comet"]["presets"]["tomorrow"].emit("clicked")
+        view.before.decide_menus["Birthday cards"]["presets"]["later this week"].emit("clicked")
+        view.before.decide_menus["Birthday cards"]["presets"]["next week"].emit("clicked")
+        # Decide -> Today invokes silent background scheduling callback
+        view.before.decide_menus["Birthday cards"]["presets"]["today"].emit("clicked")
+        # Pick a day… opens the calendar; picking a future date calls leftover_action(keep, when=YYYY-MM-DD)
+        menu = view.before.decide_menus["Birthday cards"]
+        menu["pick_day"].emit("clicked")
+        self.assertEqual(menu["stack"].get_visible_child_name(), "calendar")
+        menu["calendar"].select_day(GLib.DateTime.new_local(2026, 10, 22, 0, 0, 0))
+        # Archive row still exposes Undrop
         view.before.buttons[("Old thing", "undrop")].emit("clicked")
-        self.assertEqual(calls, [("leftover_action", {"item": "Watch the comet", "action": "keep"}),
+        self.assertEqual(decide_today, ["Birthday cards"])
+        self.assertEqual(calls, [("leftover_action", {"item": "Watch the comet", "action": "keep", "when": "tomorrow"}),
+                                 ("leftover_action", {"item": "Birthday cards", "action": "keep", "when": "later this week"}),
+                                 ("leftover_action", {"item": "Birthday cards", "action": "keep", "when": "next week"}),
+                                 ("leftover_action", {"item": "Birthday cards", "action": "keep", "when": "2026-10-22"}),
                                  ("leftover_action", {"item": "Old thing", "action": "undrop"})])
-        self.assertEqual({a for t, a in view.before.buttons if t == "Birthday cards"}, {"accept", "done", "drop"})
-        self.assertEqual({a for t, a in view.before.buttons if t == "Watch the comet"}, {"accept", "keep", "done"})
+
+    def test_before_today_decide_today_runs_silently_without_opening_chat(self) -> None:
+        from thirties.views.before_today import request_decide_today
+        from thirties_core.config import ThirtiesConfig
+
+        class FakeManager:
+            brain_name = "frontier"
+            day_plan = self.plan
+            tools = None
+
+            class brain:
+                class inference_engine:
+                    @staticmethod
+                    def is_available() -> bool:
+                        return True
+
+        dispatched, notices = [], []
+        ok = request_decide_today(
+            "Varnish desk",
+            FakeManager(),
+            ThirtiesConfig(),
+            lambda instr, pending, done, **kw: dispatched.append((instr, pending, done, kw)),
+            notices.append,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(dispatched), 1)
+        instr, pending, _done, kw = dispatched[0]
+        self.assertIn("Varnish desk", instr)
+        self.assertEqual(pending, 'Scheduling "Varnish desk"…')
+        self.assertEqual(kw.get("settle_leftover"), "Varnish desk")
+        self.assertEqual(notices, [])
 
     def test_agenda_does_not_show_routines_section(self) -> None:
         calls = []

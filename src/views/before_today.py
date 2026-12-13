@@ -1,11 +1,11 @@
-"""The Agenda's "Before today" tab (11-06, the user's design): what's left from earlier days, and what Thirties did
-with it. It acts on the same records as the chat (thirties_core/before_today.py) through one tool,
-leftover_action: Keep rows can be accepted, marked done or dropped; Drop rows accepted, kept or marked done; the
-Archive (drops the app applied that were never confirmed, by day) can be undropped. Nothing is ever deleted.
+"""The Agenda's "Before today" tab: what's left from earlier days, and what Thirties proposes for it.
+It acts on the same records as the chat (thirties_core/before_today.py) through leftover_action (for Accept,
+Decide -> future day/horizon, Done, Drop, and Archive Undrop) and a silent background assistant directive for
+Decide -> Today (chat stays closed). Nothing is ever deleted.
 
-Rows look like the Today tab's: a card per row, with its time (if it's on today's schedule) or its horizon in the
-column on the left. On a wide page a row's buttons sit beside its title; on a narrow one (a phone) they go on a line
-of their own under it, so the title always has the row's width to itself.
+Rows look like the Today tab's: a card per row, with its time or proposed horizon in the left column. Each active
+leftover row has two linked pill pairs separated by a gap: [Accept | Decide] and [Done | Drop]. On a wide page they
+sit beside the title; on a narrow one (a phone) they wrap underneath it so the title always keeps the row's width.
 """
 
 from __future__ import annotations
@@ -15,8 +15,9 @@ from typing import Any, Callable, Dict, List, Optional
 
 from gi.repository import Adw, GLib, Gtk
 
+from thirties_core.clock import format_clock
 from thirties_core.titles import title_of
-from thirties.views.agenda import GUTTER, short_clock
+from thirties.views.agenda import GUTTER, assistant_available, short_clock
 
 # copy-madlibs T3-027 to T3-038 (button labels, section titles and hints, empty state)
 KEEP_TITLE, KEEP_HINT = "Keep", "Waiting for a day they fit; today's are on the schedule."
@@ -35,7 +36,65 @@ OFFER_HINT = "Smaller pieces can be easier to start."
 OFFER_LABELS = {"break": "Break It Down", "keep": "Keep as It Is"}
 BROKEN_NOTE = "{title} stays off the plan until it has pieces. Send the message in the chat for a few first steps."
 BREAK_ASK = "Help me break {title} into a few small first steps."  # written in the chat box, for the user to send
-LABELS = {"accept": "Accept", "done": "Done", "drop": "Drop", "keep": "Keep", "undrop": "Undrop"}
+LABELS = {"accept": "Accept", "decide": "Decide", "done": "Done", "drop": "Drop", "keep": "Keep", "undrop": "Undrop"}
+DECIDE_PRESETS = (
+    ("today", "Today"),
+    ("tomorrow", "Tomorrow"),
+    ("later this week", "Later this week"),
+    ("next week", "Next week"),
+)
+PICK_A_DAY_LABEL = "Pick a day…"
+
+
+def decide_today_directive(title: str) -> str:
+    """Silent directive when the user picks Decide -> Today on a Before today row."""
+    clean = str(title).strip()
+    return (
+        f'UI action: Fit "{clean}" (from Before today) onto today\'s schedule '
+        "at the best available slot, shifting flexible blocks if needed and linking its home list if present. "
+        "Apply directly; reply with one brief line stating the chosen time."
+    )
+
+
+def decide_today_done_notice(manager, title: str) -> str:
+    """Deterministic confirmation toast read from the updated plan (never raw model text)."""
+    clean = str(title or "").strip()
+    tools = getattr(manager, "tools", None) if manager is not None else None
+    if tools is not None:
+        from thirties_core.if_time import on_plan_today
+        span = on_plan_today(tools, clean)
+        if span is not None:
+            return f'Scheduled "{clean}" for {format_clock(span.start_dt)}.'
+    return f'Updated plan for "{clean}".'
+
+
+def request_decide_today(
+    title: str,
+    manager,
+    config,
+    run_async: Callable[..., None],
+    notify: Callable[[str], None],
+    *,
+    is_busy: bool = False,
+) -> bool:
+    """Dispatch Before today -> Decide -> Today as a silent background directive (chat stays closed)."""
+    clean = str(title or "").strip()
+    if manager is None or not clean:
+        return False
+    if is_busy:
+        notify("Wait for the current action to finish.")
+        return False
+    ok, why = assistant_available(manager, config)
+    if not ok:
+        notify(f"Unable to schedule: {why}" if why else "Unable to schedule: assistant unavailable.")
+        return False
+    run_async(
+        decide_today_directive(clean),
+        f'Scheduling "{clean}"…',
+        lambda m: decide_today_done_notice(m, clean),
+        settle_leftover=clean,
+    )
+    return True
 
 
 class BeforeTodayPage(Gtk.ScrolledWindow):
@@ -47,6 +106,9 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
         self.rows_provider: Optional[Callable[[], Dict[str, Any]]] = None
         self.run_tool: Optional[Callable[[str, Dict[str, Any]], str]] = None
         self.on_notice: Optional[Callable[[str], None]] = None
+        # Decide -> Today: fit the leftover onto today's schedule silently via the assistant (title -> None)
+        self.on_decide_today: Optional[Callable[[str], None]] = None
+        self.today_provider: Optional[Callable[[], date]] = None
         # the put-off offers to break an item down: [{"task_id", "title", ...}] (break_down.open_offers); None where
         # breaking down isn't built in
         self.offers_provider: Optional[Callable[[], List[Dict[str, Any]]]] = None
@@ -55,7 +117,8 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
         self.page = Adw.PreferencesPage()
         self.set_child(self.page)
         self.groups: Dict[str, Adw.PreferencesGroup] = {}
-        self.buttons: Dict[tuple, Gtk.Button] = {}  # (title, action) -> its button (tests reach it here)
+        self.buttons: Dict[tuple, Gtk.Widget] = {}  # (title, action) -> its button (tests reach it here)
+        self.decide_menus: Dict[str, Dict[str, Any]] = {}  # title -> popover/preset/calendar widgets for tests
         self.narrow = False  # laid out for a narrow page (set from the page's own width)
         self._relayout_id = 0
 
@@ -72,15 +135,21 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
         self.refresh()
         return False
 
-    def _with_buttons(self, row: Adw.ActionRow, buttons: List[Gtk.Button]) -> Optional[Gtk.ListBoxRow]:
-        """The buttons beside the row's title (wide), or on a line of their own under it (narrow): then that line is
-        returned, to go right after the row."""
+    def _with_buttons(self, row: Adw.ActionRow, buttons: List[Gtk.Widget], *, spacing: int = 4) -> Optional[Gtk.ListBoxRow]:
+        """The buttons (or linked button groups) beside the row's title (wide), or on a line of their own under it
+        (narrow): then that line is returned, to go right after the row."""
         if not self.narrow:
-            for b in buttons:
-                row.add_suffix(b)
+            if spacing > 0 and len(buttons) > 1:
+                holder = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=spacing, valign=Gtk.Align.CENTER)
+                for b in buttons:
+                    holder.append(b)
+                row.add_suffix(holder)
+            else:
+                for b in buttons:
+                    row.add_suffix(b)
             return None
-        line = Adw.WrapBox(child_spacing=4, line_spacing=4, margin_start=6, margin_end=6, margin_top=2,
-                           margin_bottom=4)
+        line = Adw.WrapBox(child_spacing=spacing, line_spacing=6, margin_start=10, margin_end=10, margin_top=2,
+                           margin_bottom=6)
         for b in buttons:
             line.append(b)
         return Gtk.ListBoxRow(child=line, activatable=False, selectable=False)
@@ -102,7 +171,7 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
     def refresh(self) -> None:
         for group in self.groups.values():
             self.page.remove(group)
-        self.groups, self.buttons = {}, {}
+        self.groups, self.buttons, self.decide_menus = {}, {}, {}
         try:
             data = self.rows_provider() if self.rows_provider else {}
         except Exception:  # never in the way of the rest of the window
@@ -174,11 +243,10 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
             return
         if keep:
             group = self._group("keep", KEEP_TITLE, KEEP_HINT)
-            self._add_rows(group, [(self._when(r), self._row(r, ("accept", "done", "drop"))) for r in keep])
+            self._add_rows(group, [(self._when(r), self._leftover_row(r)) for r in keep])
         if drop:
             group = self._group("drop", DROP_TITLE, DROP_HINT)
-            # where it would go if kept, in the left column like the Keep rows (11-06): Keep does exactly that
-            self._add_rows(group, [(self._when(r), self._row(r, ("accept", "keep", "done"))) for r in drop])
+            self._add_rows(group, [(self._when(r), self._leftover_row(r)) for r in drop])
         if archive:
             group = self._group("archive", ARCHIVE_TITLE, ARCHIVE_HINT)
             for day, rows in archive:
@@ -193,6 +261,154 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
     def _when(r: Dict[str, Any]) -> str:
         at = r.get("at")
         return short_clock(at) if isinstance(at, datetime) else (r.get("when") or "")
+
+    def _today(self) -> date:
+        if self.today_provider is not None:
+            try:
+                return self.today_provider()
+            except Exception:
+                pass
+        return date.today()
+
+    def _leftover_row(self, r: Dict[str, Any]) -> tuple:
+        """Uniform Before today leftover row: [Accept | Decide ▾]  [Done | Drop] as two linked pill pairs."""
+        title = r["title"]
+        row = Adw.ActionRow(title=GLib.markup_escape_text(r.get("label") or title_of(title)),
+                            subtitle=GLib.markup_escape_text(r.get("why") or ""))
+
+        # Pill 1: Accept | Decide ▾
+        pill_plan = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, valign=Gtk.Align.CENTER)
+        pill_plan.add_css_class("linked")
+        pill_plan.add_css_class("before-pill")
+
+        accept_btn = Gtk.Button(label=LABELS["accept"], valign=Gtk.Align.CENTER)
+        accept_btn.connect("clicked", lambda _b, t=title: self._act(t, "accept"))
+        self.buttons[(title, "accept")] = accept_btn
+
+        decide_btn, decide_refs = self._build_decide_button(title)
+        self.buttons[(title, "decide")] = decide_btn
+        self.decide_menus[title] = decide_refs
+
+        pill_plan.append(accept_btn)
+        pill_plan.append(decide_btn)
+
+        # Pill 2: Done | Drop
+        pill_close = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, valign=Gtk.Align.CENTER)
+        pill_close.add_css_class("linked")
+        pill_close.add_css_class("before-pill")
+
+        done_btn = Gtk.Button(label=LABELS["done"], valign=Gtk.Align.CENTER)
+        done_btn.connect("clicked", lambda _b, t=title: self._act(t, "done"))
+        self.buttons[(title, "done")] = done_btn
+
+        drop_btn = Gtk.Button(label=LABELS["drop"], valign=Gtk.Align.CENTER)
+        drop_btn.connect("clicked", lambda _b, t=title: self._act(t, "drop"))
+        self.buttons[(title, "drop")] = drop_btn
+
+        pill_close.append(done_btn)
+        pill_close.append(drop_btn)
+
+        return row, self._with_buttons(row, [pill_plan, pill_close], spacing=10)
+
+    def _build_decide_button(self, title: str) -> tuple:
+        """Construct the Decide dropdown button and its horizon/calendar popover."""
+        decide_btn = Gtk.MenuButton(label=LABELS["decide"], valign=Gtk.Align.CENTER, always_show_arrow=True)
+        pop = Gtk.Popover()
+        stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
+        stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+
+        # Page 1: presets + Pick a day…
+        presets_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        refs: Dict[str, Any] = {"popover": pop, "stack": stack, "presets": {}}
+        for key, label in DECIDE_PRESETS:
+            item_btn = Gtk.Button(label=label, halign=Gtk.Align.FILL)
+            item_btn.add_css_class("flat")
+            child = item_btn.get_child()
+            if isinstance(child, Gtk.Label):
+                child.set_xalign(0)
+            if key == "today":
+                item_btn.connect("clicked", lambda _b, t=title, p=pop: (p.popdown(), self._decide_today(t)))
+            else:
+                item_btn.connect("clicked", lambda _b, t=title, w=key, p=pop: (p.popdown(), self._decide_when(t, w)))
+            presets_box.append(item_btn)
+            refs["presets"][key] = item_btn
+
+        presets_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL, margin_top=2, margin_bottom=2))
+
+        pick_btn = Gtk.Button(label=PICK_A_DAY_LABEL, halign=Gtk.Align.FILL)
+        pick_btn.add_css_class("flat")
+        pchild = pick_btn.get_child()
+        if isinstance(pchild, Gtk.Label):
+            pchild.set_xalign(0)
+        presets_box.append(pick_btn)
+        refs["pick_day"] = pick_btn
+
+        # Page 2: inline Gtk.Calendar for picking a specific date
+        cal_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        cal_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        back_btn = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Back")
+        back_btn.add_css_class("flat")
+        back_btn.connect("clicked", lambda _b, s=stack: s.set_visible_child_name("presets"))
+        cal_title = Gtk.Label(label="Pick a day", hexpand=True, xalign=0)
+        cal_title.add_css_class("heading")
+        cal_hdr.append(back_btn)
+        cal_hdr.append(cal_title)
+        cal_box.append(cal_hdr)
+
+        cal = Gtk.Calendar()
+        cal_ready = {"active": False}
+
+        def open_calendar(_b) -> None:
+            cal_ready["active"] = False
+            today = self._today()
+            gdt = GLib.DateTime.new_local(today.year, today.month, today.day, 0, 0, 0)
+            if gdt is not None:
+                cal.select_day(gdt)
+            cal_ready["active"] = True
+            stack.set_visible_child_name("calendar")
+
+        def on_day_selected(calendar: Gtk.Calendar) -> None:
+            if not cal_ready["active"]:
+                return
+            cal_ready["active"] = False
+            gdt = calendar.get_date()
+            picked = date(gdt.get_year(), gdt.get_month(), gdt.get_day_of_month())
+            pop.popdown()
+            if picked <= self._today():
+                self._decide_today(title)
+            else:
+                self._decide_when(title, picked.isoformat())
+
+        pick_btn.connect("clicked", open_calendar)
+        cal.connect("day-selected", on_day_selected)
+        cal_box.append(cal)
+        refs["calendar"] = cal
+        refs["back"] = back_btn
+
+        stack.add_named(presets_box, "presets")
+        stack.add_named(cal_box, "calendar")
+        stack.set_visible_child_name("presets")
+
+        def on_closed(_p) -> None:
+            cal_ready["active"] = False
+            stack.set_visible_child_name("presets")
+
+        pop.connect("closed", on_closed)
+        pop.set_child(stack)
+        decide_btn.set_popover(pop)
+        return decide_btn, refs
+
+    def _decide_today(self, title: str) -> None:
+        if self.on_decide_today is not None:
+            self.on_decide_today(title)
+            return
+        self._decide_when(title, "today")
+
+    def _decide_when(self, title: str, when: str) -> None:
+        out = self.run_tool("leftover_action", {"item": title, "action": "keep", "when": when}) if self.run_tool else ""
+        if out and self.on_notice:
+            self.on_notice(out)
+        self.refresh()
 
     def _row(self, r: Dict[str, Any], actions: tuple) -> tuple:
         """(the item's row, the line of its buttons under it on a narrow page, else None)."""

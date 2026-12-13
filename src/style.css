@@ -225,3 +225,16 @@
 /* A later day's draft, pencilled in (week draft): lighter than the plan, never a planned item */
 .agenda-block.pencilled { opacity: 0.6; }
 .agenda-block.pencilled row { border-style: dashed; }
+
+/* Before today: linked pill button pairs ([Accept | Decide ▾]  [Done | Drop]) */
+.before-pill > button:first-child {
+    border-top-left-radius: 999px;
+    border-bottom-left-radius: 999px;
+    padding-left: 12px;
+}
+.before-pill > button:last-child,
+.before-pill > menubutton:last-child > button {
+    border-top-right-radius: 999px;
+    border-bottom-right-radius: 999px;
+    padding-right: 12px;
+}

@@ -73,7 +73,8 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         # Schedule on the left, chat on the right (see window.ui)
         self.day_view = DayView()
         self.day_view.set_actions(self._run_day_tool, self._request_replan, on_notice=self._toast,
-                                  ongoing=self._ongoing, on_schedule_item=self._request_schedule_item)
+                                  ongoing=self._ongoing, on_schedule_item=self._request_schedule_item,
+                                  on_decide_today=self._request_decide_today)
         self.day_view.agenda.read_tool = lambda name, args: (self.conv_manager.execute_tool(name, args)
                                                              if self.conv_manager is not None else "")
         self.day_view.before.rows_provider = self._before_today  # the same records as the chat (11-06)
@@ -566,6 +567,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         done_notice,
         *,
         promote_if_time: str = "",
+        settle_leftover: str = "",
     ) -> None:
         """Execute a UI directive silently via the active assistant on a worker thread."""
         if self.conv_manager is None:
@@ -576,7 +578,12 @@ class ThirtiesWindow(Adw.ApplicationWindow):
 
         def worker():
             try:
-                ok, _reply = manager.run_directive(instruction, via="app_action", promote_if_time=promote_if_time)
+                ok, _reply = manager.run_directive(
+                    instruction,
+                    via="app_action",
+                    promote_if_time=promote_if_time,
+                    settle_leftover=settle_leftover,
+                )
             except Exception as e:
                 logger.warning("Background UI directive failed: %s", e)
                 ok = False
@@ -587,6 +594,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             self._local_changes += 1
             if self.conv_manager is manager:
                 self.day_view.refresh_plan(manager.day_plan)
+                self.day_view.before.refresh()
             self._push_sync()
             if ok:
                 msg = done_notice(manager) if callable(done_notice) else str(done_notice)
@@ -612,6 +620,18 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         """Run 'If there's time' → 'Schedule it' silently through the background assistant."""
         from thirties.views.agenda import request_schedule_item
         request_schedule_item(
+            title,
+            self.conv_manager,
+            self.config,
+            self._run_background_directive,
+            self._toast,
+            is_busy=self._directive_busy or getattr(self.chat_panel, "is_busy", False),
+        )
+
+    def _request_decide_today(self, title: str) -> None:
+        """Run 'Before today' → 'Decide' → 'Today' silently through the background assistant."""
+        from thirties.views.before_today import request_decide_today
+        request_decide_today(
             title,
             self.conv_manager,
             self.config,

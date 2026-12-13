@@ -103,6 +103,7 @@ class DayView(Gtk.Box):
         from thirties.views.before_today import BeforeTodayPage
         self.before = BeforeTodayPage()
         self.before.run_tool = lambda name, args: self.run_tool(name, args) if self.run_tool else ""
+        self.before.today_provider = lambda: self.today or date.today()
         self.agenda_stack = Adw.ViewStack(vexpand=True)
         self.agenda_stack.add_titled_with_icon(self.agenda, "today", "Today", "view-list-symbolic")
         self.agenda_stack.add_titled_with_icon(self.before, "before", BEFORE_TODAY_TAB, "document-open-recent-symbolic")
@@ -124,13 +125,15 @@ class DayView(Gtk.Box):
         self.append(self.stack)
 
     def set_actions(self, run_tool, on_replan=None, on_notice=None, ongoing=None,
-                    on_schedule_item=None) -> None:
+                    on_schedule_item=None, on_decide_today=None) -> None:
         """``run_tool(name, args)`` runs a schedule tool (and refreshes); ``on_replan()`` asks the assistant to replan;
         ``on_schedule_item(title)`` asks the assistant in the background to schedule an 'If there's time' item today;
+        ``on_decide_today(title)`` asks the assistant in the background to fit a Before today item onto today;
         ``on_notice(text)`` shows a short result; ``ongoing()`` gives a span -> bool for ongoing items."""
         self.run_tool, self.on_replan, self.on_schedule_item = run_tool, on_replan, on_schedule_item
         self.agenda.on_notice = on_notice
         self.before.on_notice = on_notice
+        self.before.on_decide_today = on_decide_today
         self.ongoing_provider = ongoing
 
     # --- time ---
