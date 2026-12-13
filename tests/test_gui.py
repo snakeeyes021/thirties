@@ -776,6 +776,8 @@ class DayViewTests(unittest.TestCase):
         self.assertNotIn("pencilled", view.agenda.groups)  # gone from Today (11-06)
         self.assertEqual(_blocks(view.before.groups["keep"]), [("this week", ["Birthday cards"]), ("4 PM", ["Return library books"])])
         self.assertEqual(_blocks(view.before.groups["drop"]), [("next week", ["Watch the comet"])])
+        self.assertEqual(view.before.groups["keep"].get_description() or "", "")
+        self.assertEqual(view.before.groups["archive"].get_description() or "", "")
         # Both Keep and Drop rows share the exact four actions in two linked pills
         for title in ("Birthday cards", "Watch the comet"):
             self.assertEqual({a for t, a in view.before.buttons if t == title}, {"accept", "decide", "done", "drop"})

@@ -20,12 +20,12 @@ from thirties_core.titles import title_of
 from thirties.views.agenda import GUTTER, assistant_available, short_clock
 
 # copy-madlibs T3-027 to T3-038 (button labels, section titles and hints, empty state)
-KEEP_TITLE, KEEP_HINT = "Keep", "Waiting for a day they fit; today's are on the schedule."
+KEEP_TITLE, KEEP_HINT = "Keep", ""
 DROP_TITLE, DROP_HINT = "Drop", "Proposed. Applied by itself after today unless you say otherwise."
 RESTORE_TITLE = "Taken off your lists earlier"
 RESTORE_HINT = "Put any of these back on their lists?"
 RESTORE_PUT_BACK, RESTORE_LEAVE, RESTORE_LEAVE_ALL = "Put back", "Leave off", "Leave all off"
-ARCHIVE_TITLE, ARCHIVE_HINT = "Archive", "Let go. Nothing is deleted: undrop brings one back."
+ARCHIVE_TITLE, ARCHIVE_HINT = "Archive", ""
 EMPTY = "Nothing left from before."
 ASK_TITLE = "Still want these?"
 ASK_HINT = "Missed several days running, so Thirties stopped offering them. Asked once."
