@@ -495,6 +495,10 @@ class TestTheJobNote(unittest.TestCase):
     def test_it_stays_short(self):
         self.assertLess(len(self.NOTE.splitlines()), 90)
 
+    def test_it_guides_multiline_lists(self):
+        self.assertIn("one per line", self.NOTE.replace("each item on its own line", "one per line"))
+        self.assertIn("comma-separated", self.NOTE)
+
 
 class TestTheWorkspace(DemoCase):
 

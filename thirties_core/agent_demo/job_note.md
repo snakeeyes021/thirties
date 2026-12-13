@@ -35,8 +35,7 @@ report everything they touched.
 
 - Include the morning routines, the daily anchors and what's outstanding or due, each with a realistic length
   and travel. What doesn't fit goes under "If there's time", never silently dropped.
-- Name nested subtasks clearly on their own (`"Draft section A of quarterly budget"`, not `"Section A"`) linked
-  via `source`; parenthetical list notes guide you, never titles.
+- Name nested subtasks clearly on their own (`"Draft section A of quarterly budget"`, not `"Section A"`) linked via `source`; parenthetical list notes guide you, never titles.
 - Leftovers (`look` `{"scope":"leftovers"}`): skip meals, events whose time passed, and evergreen leisure unless
   prerequisites; keep regular tasks, place today's share, and file the rest via `take_off` (`to: "set_aside"`, concrete `when` e.g. `"tomorrow"`/`"later this week"`/`"next week"`/`"YYYY-MM-DD"`, `why`).
 - For a standard schedule reply, call `look` with `{"scope":"schedule"}` and use its text, editing only where
@@ -87,3 +86,4 @@ report everything they touched.
   real Joplin (notebooks, folders or tags). Writing to `from-agent/` needs no asking.
 - Never publish, push or post anything outside the app, and never touch other projects or accounts.
 - Reply in plain words, short, with no jargon. A time the user gave is kept exactly as given.
+- Lists of two or more items (unmarked items, upcoming items, leftovers, options): put each item on its own line under a short label—grouping related steps like a routine onto one line when clearer—instead of a comma-separated run; use judgement for brief inline mentions.
