@@ -930,6 +930,27 @@ class BeforeTodayPoolSync(HandsBase):
         self.assertEqual([r["title"] for r in rows], ["Reseal cellar window"])
         self.assertEqual(rows[0]["when"], "tomorrow")
 
+    def test_take_off_set_aside_when_today_keeps_today_proposal_on_before_today(self):
+        from thirties_core.assistant_tools import Services
+        from thirties_core.carry import TODAY, OpenPool
+        from thirties_core.joplin_engine import checklist_tasks
+        from thirties_core.plan_tools import PlanTools
+
+        self.api.notes["note-errands"]["body"] = "- [ ] File permit renewal\n"
+        tasks = checklist_tasks("note-errands", "Errands", "Lists", self.api.notes["note-errands"]["body"], [])
+        y_sp = self.seed("y-perm", "File permit renewal", _dt(15, 0) - timedelta(days=1),
+                         _dt(15, 30) - timedelta(days=1), task_id=tasks[0].id)
+        self.call("take_off", {"items": [f"p:{y_sp.id}"], "to": "set_aside",
+                               "when": "today", "why": "calendar full"})
+        rec = OpenPool(self.db).all(DAY)["file permit renewal"]
+        self.assertEqual(rec["horizon"], TODAY)
+        self.assertEqual(rec["when"], "today")
+        plan, pending = self.sched.build_day_plan(DAY)
+        tools = PlanTools(plan, pending, self.sched, services=Services.for_db(self.db, tasks, self.je))
+        rows = tools.assistant.before.rows()["keep"]
+        self.assertEqual([(r["title"], r["when"], r["at"]) for r in rows],
+                         [("File permit renewal", "today", None)])
+
 
 if __name__ == "__main__":
     unittest.main()

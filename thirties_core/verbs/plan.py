@@ -1393,7 +1393,7 @@ def _swap(ctx: VerbContext, a: EventSpan, b: EventSpan, plan: DayPlan, fx: Facts
 # ----------------------------------------------------------------------------
 
 def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bool) -> Dict[str, Any]:
-    from thirties_core.carry import DROPPED, SOMEDAY, WEEK, OpenPool, default_when, resolve_when
+    from thirties_core.carry import DROPPED, SOMEDAY, TODAY, WEEK, OpenPool, default_when, resolve_when
     from thirties_core.day_lists import AheadLists
 
     to = args["to"]
@@ -1511,7 +1511,7 @@ def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
             ahead.add(target_day, title, home_task)
         elif to == "set_aside":
             win = set_aside_window or default_when(WEEK, "", today)
-            hor = SOMEDAY if win.get("when") == "someday" else WEEK
+            hor = SOMEDAY if win.get("when") == "someday" else (TODAY if win.get("when") == "today" else WEEK)
             entry: Dict[str, Any] = {
                 "title": title,
                 "task_id": home.id if home else (span.task_id if span else "") or "",

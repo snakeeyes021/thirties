@@ -841,6 +841,21 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual(kw.get("settle_leftover"), "Varnish desk")
         self.assertEqual(notices, [])
 
+    def test_before_today_accept_on_unplaced_today_proposal_triggers_decide_today(self) -> None:
+        calls, decide_today = [], []
+        rows = {"keep": [{"title": "File permit renewal", "when": "today", "at": None,
+                          "why": "calendar full"}],
+                "drop": [], "archive": []}
+        view = DayView()
+        view.set_today(DAY)
+        view.set_actions(lambda name, args: calls.append((name, args)) or "ok",
+                         on_decide_today=decide_today.append)
+        view.before.rows_provider = lambda: rows
+        view.refresh_plan(self.plan)
+        view.before.buttons[("File permit renewal", "accept")].emit("clicked")
+        self.assertEqual(decide_today, ["File permit renewal"])
+        self.assertEqual(calls, [])
+
     def test_agenda_does_not_show_routines_section(self) -> None:
         calls = []
         view = DayView()

@@ -282,7 +282,11 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
         pill_plan.add_css_class("before-pill")
 
         accept_btn = Gtk.Button(label=LABELS["accept"], valign=Gtk.Align.CENTER)
-        accept_btn.connect("clicked", lambda _b, t=title: self._act(t, "accept"))
+        proposes_unplaced_today = (r.get("at") is None and str(r.get("when") or "").strip().lower() == "today")
+        if proposes_unplaced_today:
+            accept_btn.connect("clicked", lambda _b, t=title: self._decide_today(t))
+        else:
+            accept_btn.connect("clicked", lambda _b, t=title: self._act(t, "accept"))
         self.buttons[(title, "accept")] = accept_btn
 
         decide_btn, decide_refs = self._build_decide_button(title)
