@@ -573,6 +573,58 @@ class DayViewTests(unittest.TestCase):
         buttons[0].emit("clicked")
         self.assertEqual(calls, [("log_outcome", {"event": "movie", "status": "done"})])
 
+    def test_agenda_skip_and_done_buttons_update_today_parent_checkboxes(self) -> None:
+        from unittest.mock import MagicMock
+        from tests.fixtures import FakeJoplinAPI
+        from thirties_core.assistant_tools import Services
+        from thirties_core.lists import ListCatalog
+        from thirties_core.plan_tools import PlanTools
+        from thirties.views.agenda import AgendaPage
+
+        self.sched.config.joplin.write_back = True
+        self.sched.config.joplin.api_token = "tok"
+        api = FakeJoplinAPI({
+            "n_today": {
+                "id": "n_today",
+                "title": "Today",
+                "body": "- [ ] Evening workshop\n    - [ ] Clear bench\n    - [ ] Oil chisels\n",
+            },
+            "n_workshop": {
+                "id": "n_workshop",
+                "title": "Evening workshop",
+                "body": "- [ ] Clear bench\n- [ ] Oil chisels\n",
+            },
+        })
+        joplin = MagicMock()
+        joplin.api_client = api
+        joplin.fetch_active_notes.side_effect = lambda: [dict(v) for v in api.notes.values()]
+        cat = ListCatalog(self.sched.state_db)
+        cat.set_role("n_today", "today", "Today")
+        cat.set_role("n_workshop", "routine", "Evening workshop")
+        _span(self.sched, "w1", "Clear bench", "18:00", "18:15", SpanCategory.ACTIVITY)
+        _span(self.sched, "w2", "Oil chisels", "18:15", "18:30", SpanCategory.ACTIVITY)
+        plan, pending = self.sched.build_day_plan(DAY)
+        pt = PlanTools(plan, pending, self.sched, services=Services.for_db(self.sched.state_db, [], joplin))
+
+        page = AgendaPage(run_tool=lambda name, args: pt.execute(name, args))
+        set_debug_time(at("19:15"))
+        page.refresh(plan, at("19:15"))
+
+        def click(tooltip: str) -> None:
+            btn = next(b for b in _rows_of_type(page.groups["behind"], Gtk.Button)
+                       if b.get_tooltip_text() == tooltip)
+            btn.emit("clicked")
+
+        click("Mark Oil chisels skipped")
+        self.assertIn("    - [x] Oil chisels - skipped", api.notes["n_today"]["body"])
+        self.assertIn("- [ ] Evening workshop", api.notes["n_today"]["body"])
+
+        click("Mark Clear bench done")
+        body = api.notes["n_today"]["body"]
+        self.assertIn("    - [x] Clear bench", body)
+        self.assertIn("    - [x] Oil chisels - skipped", body)
+        self.assertIn("- [x] Evening workshop", body)
+
     def test_an_item_gone_by_unreported_is_never_under_done(self) -> None:
         # an item whose time passed with nothing said is marked "not reported": it's still to sort out, not done
         from thirties_core.models import SpanStatus

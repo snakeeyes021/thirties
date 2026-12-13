@@ -813,6 +813,62 @@ class AssistantTools(KindTools):
                             "something done can't end in the future. If it happened on another day, give that day "
                             "(day='yesterday').")
 
+    def _live_note_body(self, note: Dict[str, Any], writer) -> str:
+        """Fetch live body via API when reachable to avoid SQLite flush lag."""
+        api = getattr(writer, "api", None)
+        if api is not None:
+            try:
+                live = api.get_note(note["id"], fields="id,title,body")
+                if isinstance(live, dict) and "body" in live:
+                    return str(live.get("body") or "")
+            except Exception:
+                pass
+        return str(note.get("body") or "")
+
+    def _today_child(self, title: str, task_id: Optional[str], writer) -> Optional[Tuple[str, int, int, str]]:
+        """(Today note id, line index, parent line index, parent line) if an open line for this item is nested
+        under a parent on Today; else None."""
+        from thirties_core.today import TodayLinks, find_open_child
+        today = self._today_note()
+        if today is None or writer is None:
+            return None
+        candidates: List[str] = []
+        if task_id and self._db is not None:
+            try:
+                linked = TodayLinks(self._db).today_title_of(task_id)
+                if linked:
+                    candidates.append(linked)
+            except Exception:
+                pass
+        candidates.append(title)
+        body = self._live_note_body(today, writer)
+        hit = find_open_child(body, candidates, match_step_key=True)
+        return (str(today["id"]), hit[0], hit[1], hit[2]) if hit is not None else None
+
+    def _mark_skipped_today_child(self, child: Tuple[str, int, int, str], writer) -> bool:
+        """Apply SKIPPED_MARK to an indented Today step via JoplinWriter."""
+        from thirties_core.today import skipped_child_op
+        today = self._today_note()
+        if today is None or writer is None or str(today["id"]) != child[0]:
+            return False
+        op = skipped_child_op(child[0], self._live_note_body(today, writer), child[1])
+        if op is None:
+            return False
+        status, _ = writer.submit(op)
+        return status in ("done", "queued")
+
+    def _close_today_parent(self, child: Optional[Tuple[str, int, int, str]], writer) -> None:
+        """Every line under the Today parent now done or skipped (with at least one done): tick the parent too."""
+        from thirties_core.today import close_parent_op
+        if child is None or writer is None:
+            return
+        today = self._today_note()
+        if today is None or str(today["id"]) != child[0]:
+            return
+        res = close_parent_op(child[0], self._live_note_body(today, writer), child[2], child[3])
+        if res is not None:
+            writer.submit(res[0])
+
     def _tick_on_today(self, title: str, on_plan: bool = False) -> None:
         from thirties_core.today import note_items
         today, writer = self._today_note(), self._writer()
@@ -1733,11 +1789,15 @@ class AssistantTools(KindTools):
             # A backlog task done outside the plan: record it on the schedule if we know when.
             result = f"Marked '{task.title}' {st.value}"
             kind = self.kind_of(task)
+            writer = self._writer()
+            child = self._today_child(task.title, task.id, writer) if st == SpanStatus.DONE else None
             if st == SpanStatus.DONE and kind == ONGOING and not for_good:
                 result += " " + self._worked_on(task, on_plan=True)
                 end_dt = end_dt or (None if start_dt else self.pt._now())  # the session is recorded, as said
             elif st == SpanStatus.DONE:
                 result += " " + self._complete_backlog_task(task, for_good, on_plan=True)
+                if child is not None and not self._tick_problems:
+                    self._close_today_parent(child, writer)
             # (an item that wasn't on any plan was not put off: put_offs.py)
             if st == SpanStatus.SKIPPED:  # skipped for today: its line leaves today's list too (leave_today.py)
                 from thirties_core.leave_today import after_task_skip
@@ -1806,6 +1866,9 @@ class AssistantTools(KindTools):
                 span.task_id = same.id
                 self.pt._persist(span)
         kind = self.kind_of(span)
+        writer = self._writer()
+        child = (self._today_child(span.title, span.task_id, writer)
+                 if st in (SpanStatus.DONE, SpanStatus.SKIPPED) else None)
         if span.task_id:
             task = next((t for t in self.s.tasks if t.id == span.task_id), None)
             if st == SpanStatus.DONE and (self._routine_of(span.title) is not None
@@ -1827,12 +1890,18 @@ class AssistantTools(KindTools):
             result += " (a session on it; it carries on)"
         elif st == SpanStatus.DONE:  # not on any list (a routine's extra step, a meal): its Today line is ticked too
             self._tick_on_today(span.title, on_plan=True)
+        if st == SpanStatus.DONE and child is not None and not self._tick_problems:
+            self._close_today_parent(child, writer)
         if st == SpanStatus.DONE and kind == ONCE:
             self._settle_copies(span)
         # --- skipped for today, it leaves today's list too (leave_today.py) ---
         if st == SpanStatus.SKIPPED:
-            from thirties_core.leave_today import after_skip
-            result += after_skip(self.pt, span)
+            if child is not None:
+                if self._mark_skipped_today_child(child, writer):
+                    self._close_today_parent(child, writer)
+            else:
+                from thirties_core.leave_today import after_skip
+                result += after_skip(self.pt, span)
         # --- end skipped for today ---
         return result + session + "." + (f" {credited}" if credited else "")
 

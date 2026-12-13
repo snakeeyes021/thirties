@@ -540,6 +540,17 @@ class TodayParent(HandsBase):
         self.assertIn("    - [ ] Wedge clay", body)
         self.assertIn("- [ ] Kiln room", body)
 
+    def test_line_ref_record_done_and_skipped_close_parent(self):
+        kiln_lid = self.line_id("note-today", "Check the kiln")
+        clay_lid = self.line_id("note-today", "Wedge clay")
+        self.call("record", {"item": f"l:{clay_lid}", "status": "skipped"})
+        self.assertIn("    - [x] Wedge clay - skipped", self.body("note-today"))
+        self.assertIn("- [ ] Kiln room", self.body("note-today"))
+        self.call("record", {"item": f"l:{kiln_lid}", "status": "done"})
+        body = self.body("note-today")
+        self.assertIn("    - [x] Check the kiln", body)
+        self.assertIn("- [x] Kiln room", body)
+
 
 # ----------------------------------------------------------------------------
 # 6. replan: past items the assistant names (or all of them) move into the range

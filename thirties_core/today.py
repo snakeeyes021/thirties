@@ -12,11 +12,13 @@ leaves the Today note the next morning (routines never carry over).
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from thirties_core.joplin_engine import CHECKBOX_REGEX, DONE_CHECKBOX_REGEX
 from thirties_core.models import TaskItem
 from thirties_core.scheduler import StateDatabase, utc_now_iso
+
+SKIPPED_MARK = " - skipped"  # a skipped step under a parent on Today: ticked, with this after its words
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS today_links (
@@ -83,6 +85,109 @@ def group_items(note: Optional[Dict[str, Any]], name: str) -> Optional[List[str]
                 break
         return children
     return None
+
+
+def checkbox_info(line: str) -> Optional[Tuple[int, bool, str]]:
+    """(indent width, ticked, words) of a checklist line, else None."""
+    m = CHECKBOX_REGEX.match(line)
+    done = False
+    if not m:
+        m = DONE_CHECKBOX_REGEX.match(line)
+        done = bool(m)
+    if not m:
+        return None
+    return len(m.group(1).replace("\t", "    ")), done, m.group(2).strip()
+
+
+def parent_line_index(lines: List[str], i: int) -> Optional[int]:
+    """Parent checklist index for line i, or None."""
+    me = checkbox_info(lines[i])
+    if me is None or me[0] == 0:
+        return None
+    for k in range(i - 1, -1, -1):
+        b = checkbox_info(lines[k])
+        if b is not None and b[0] < me[0]:
+            return k
+        if b is None and lines[k].strip():
+            return None
+    return None
+
+
+def child_lines(lines: List[str], p: int) -> List[Tuple[int, bool, str]]:
+    """The checklist lines nested under line ``p`` as (line index, ticked, words)."""
+    top = checkbox_info(lines[p])
+    out: List[Tuple[int, bool, str]] = []
+    for k in range(p + 1, len(lines)):
+        b = checkbox_info(lines[k])
+        if b is not None and top is not None and b[0] > top[0]:
+            out.append((k, b[1], b[2]))
+        elif b is not None or lines[k].strip():
+            break
+    return out
+
+
+def agent_line_op(note_id: str, lines: List[str], i: int, verb: str, **fields: Any) -> Dict[str, Any]:
+    """Build an ``agent_edit`` op in the dialect accepted by both JoplinWriter and StagingWriter."""
+    op: Dict[str, Any] = {"op": "agent_edit", "verb": verb, "note_id": note_id, "title": "",
+                          "line_index": i, "line": i + 1, "_expect": lines[i]}
+    op.update(fields)
+    return op
+
+
+def find_open_child(body: str, titles: Sequence[str], *, match_step_key: bool = False
+                    ) -> Optional[Tuple[int, int, str]]:
+    """(line index, parent line index, parent line) for the first open nested checklist line matching any of
+    ``titles`` (case-insensitive, plus optional step-key fallback for timed routine steps); else None."""
+    wanted = [str(t).strip().lower() for t in titles if str(t or "").strip()]
+    if not wanted:
+        return None
+    lines = (body or "").split("\n")
+    for w in wanted:
+        for i, line in enumerate(lines):
+            b = checkbox_info(line)
+            if b is not None and not b[1] and b[2].lower() == w:
+                p = parent_line_index(lines, i)
+                if p is not None:
+                    return (i, p, lines[p])
+    if match_step_key:
+        from thirties_core.step_times import key as step_key
+        wanted_keys = [step_key(t) for t in titles if str(t or "").strip()]
+        for wk in wanted_keys:
+            if not wk:
+                continue
+            for i, line in enumerate(lines):
+                b = checkbox_info(line)
+                if b is not None and not b[1] and step_key(b[2]) == wk:
+                    p = parent_line_index(lines, i)
+                    if p is not None:
+                        return (i, p, lines[p])
+    return None
+
+
+def skipped_child_op(note_id: str, body: str, line_idx: int) -> Optional[Dict[str, Any]]:
+    """Edit op marking an open child line ``- [x] <words> - skipped``, or None if already ticked/absent."""
+    lines = (body or "").split("\n")
+    b = checkbox_info(lines[line_idx]) if 0 <= line_idx < len(lines) else None
+    if b is None or b[1]:
+        return None
+    indent = lines[line_idx][:len(lines[line_idx]) - len(lines[line_idx].lstrip())]
+    return agent_line_op(note_id, lines, line_idx, "edit_line", text=f"{indent}- [x] {b[2]}{SKIPPED_MARK}")
+
+
+def close_parent_op(note_id: str, body: str, parent_idx: int, parent_line: str
+                    ) -> Optional[Tuple[Dict[str, Any], str]]:
+    """When every child under ``parent_idx`` is done or skipped (with at least one done), return
+    ``(tick_line op, parent title)``; else None."""
+    lines = (body or "").split("\n")
+    if not (0 <= parent_idx < len(lines)) or lines[parent_idx] != parent_line:
+        return None
+    top = checkbox_info(lines[parent_idx])
+    kids = child_lines(lines, parent_idx)
+    if top is None or top[1] or not kids or not all(done for _, done, _ in kids):
+        return None
+    if not any(not text.lower().endswith(SKIPPED_MARK.strip().lower()) for _, _, text in kids):
+        return None
+    return agent_line_op(note_id, lines, parent_idx, "tick_line"), top[2]
 
 
 def notes_with_role(roles: Dict[str, Dict[str, str]], notes: List[Dict[str, Any]], role: str) -> List[Dict[str, Any]]:

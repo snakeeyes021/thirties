@@ -601,3 +601,97 @@ class TestMorning(TodayTestCase):
         self.assertNotIn("Rerun the tests", keep)
 
 
+class TestTodayParentOutcomes(TodayTestCase):
+    """GUI log_outcome shares the same Today-parent rules as verbs/record: skipped children are
+    ticked with '- skipped', and the parent ticks once every child is done or skipped (at least one done)."""
+
+    def setUp(self):
+        super().setUp()
+        self.api.notes["n_workshop"] = {
+            "id": "n_workshop",
+            "title": "Evening workshop",
+            "body": "- [ ] Clear bench\n- [ ] Oil chisels\n- [ ] Sweep shavings\n",
+        }
+        TITLES["n_workshop"] = "Evening workshop"
+        ListCatalog(self.sched.state_db).set_role("n_workshop", "routine", "Evening workshop")
+        self.api.notes["n_today"]["body"] = (
+            "- [ ] Evening workshop\n"
+            "    - [ ] Clear bench\n"
+            "    - [ ] Oil chisels\n"
+            "    - [ ] Sweep shavings\n"
+        )
+        from thirties_core.models import EventSpan, SpanCategory
+        self.spans = {}
+        for sid, title, s_t, e_t in (
+            ("w1", "Clear bench", "18:00", "18:10"),
+            ("w2", "Oil chisels", "18:10", "18:20"),
+            ("w3", "Sweep shavings", "18:20", "18:30"),
+        ):
+            sp = EventSpan(sid, title, at(s_t), at(e_t), SpanCategory.ACTIVITY, source="routine")
+            self.t.day_plan.spans.append(sp)
+            self.sched.state_db.upsert_span(sp)
+            self.spans[title] = sp
+
+    def test_gui_skip_marks_child_skipped_and_done_closes_parent(self):
+        self.t.execute("log_outcome", {"event": self.spans["Oil chisels"].id, "status": "skipped"})
+        body = self.body("n_today")
+        self.assertIn("    - [x] Oil chisels - skipped", body)
+        self.assertIn("- [ ] Evening workshop", body)
+
+        self.t.execute("log_outcome", {"event": self.spans["Clear bench"].id, "status": "done"})
+        self.assertIn("- [ ] Evening workshop", self.body("n_today"))
+
+        self.t.execute("log_outcome", {"event": self.spans["Sweep shavings"].id, "status": "done"})
+        body = self.body("n_today")
+        self.assertIn("- [x] Evening workshop", body)
+        self.assertIn("    - [x] Clear bench", body)
+        self.assertIn("    - [x] Oil chisels - skipped", body)
+        self.assertIn("    - [x] Sweep shavings", body)
+        # Routine template stays untouched
+        self.assertEqual(self.body("n_workshop"), "- [ ] Clear bench\n- [ ] Oil chisels\n- [ ] Sweep shavings\n")
+
+    def test_gui_skip_on_last_open_child_closes_parent_when_another_is_done(self):
+        self.t.execute("log_outcome", {"event": self.spans["Clear bench"].id, "status": "done"})
+        self.t.execute("log_outcome", {"event": self.spans["Sweep shavings"].id, "status": "done"})
+        self.assertIn("- [ ] Evening workshop", self.body("n_today"))
+
+        self.t.execute("log_outcome", {"event": self.spans["Oil chisels"].id, "status": "skipped"})
+        body = self.body("n_today")
+        self.assertIn("    - [x] Oil chisels - skipped", body)
+        self.assertIn("- [x] Evening workshop", body)
+
+    def test_gui_skip_on_all_children_leaves_parent_open(self):
+        for title in ("Clear bench", "Oil chisels", "Sweep shavings"):
+            self.t.execute("log_outcome", {"event": self.spans[title].id, "status": "skipped"})
+        body = self.body("n_today")
+        for title in ("Clear bench", "Oil chisels", "Sweep shavings"):
+            self.assertIn(f"    - [x] {title} - skipped", body)
+        self.assertIn("- [ ] Evening workshop", body)
+
+    def test_gui_skip_combined_with_verb_record_done_closes_parent(self):
+        from thirties_core.joplin_writeback import JoplinWriter
+        from thirties_core.verbs import VerbContext, run as run_verb
+
+        self.t.execute("log_outcome", {"event": self.spans["Oil chisels"].id, "status": "skipped"})
+        self.assertIn("    - [x] Oil chisels - skipped", self.body("n_today"))
+
+        ctx = VerbContext(
+            scheduler=self.sched,
+            joplin_engine=self.services.joplin,
+            writer_factory=lambda: JoplinWriter(self.sched.config, self.sched.state_db, self.api),
+            brain="gemini",
+            turn_id="turn-mix",
+            message="finished the rest of evening workshop",
+            origin="assistant",
+            plan_tools=self.t,
+            assistant_tools=self.t.assistant,
+        )
+        for title in ("Clear bench", "Sweep shavings"):
+            r = run_verb("record", {"item": f"p:{self.spans[title].id}", "status": "done"}, ctx)
+            self.assertTrue(r["ok"], r)
+        body = self.body("n_today")
+        self.assertIn("- [x] Evening workshop", body)
+        self.assertIn("    - [x] Oil chisels - skipped", body)
+
+
+
