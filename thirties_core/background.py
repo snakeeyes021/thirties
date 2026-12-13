@@ -40,6 +40,7 @@ from thirties_core.astronomy import get_current_time, get_diurnal_date
 from thirties_core.backlog import load_backlog
 from thirties_core.clock import format_clock, thirty_ceil, thirty_of
 from thirties_core.conversation import ConversationManager
+from thirties_core.messages import item_lines, labeled_list
 from thirties_core.models import SpanCategory, SpanStatus
 
 logger = logging.getLogger(__name__)
@@ -537,9 +538,10 @@ class BackgroundService:
             text = (f"⏰ {event.title} at {format_clock(event.start_dt)}." if on_thirty else  # its real time, and block
                     f"⏰ {event.title} at {format_clock(event.start_dt)}, in the "
                     f"{format_clock(thirty_of(event.start_dt))} block.")
-            if behind:
-                text += " (" + (", ".join(behind[:-1]) + " and " + behind[-1] if len(behind) > 1 else behind[0]) + \
-                        (" aren't" if len(behind) > 1 else " isn't") + " reported yet.)"
+            if len(behind) == 1:
+                text += f" ({behind[0]} isn't reported yet.)"
+            elif behind:
+                text += "\n\n" + labeled_list("Not reported yet:", behind)
             self.send(text, "heads_up", now=now, expires=event.start_dt)
         if soon:
             self._remember("heads_up", told, now)
@@ -714,9 +716,9 @@ class BackgroundService:
             question = f"👋 Just checking in: did you get to {names[0]}, or are you still on it?"
             bold = [names[0]]  # in bold on the phone: the same words
         else:
-            listed = ", ".join(names[:-1]) + f" and {names[-1]}"
-            question = f"👋 How did it go? Did you get to {listed}?" + (
-                f" And have you started {current} yet?" if current else "")
+            question = f"👋 How did it go? Did you get to:\n{item_lines(names)}"
+            if current:
+                question += f"\n\nAnd have you started {current} yet?"
             bold = []
         self._asked(now, titles)
         self.send(self._with_next(question, now, with_now=not current, asked=titles), "checkin", emphasis=bold, now=now,
@@ -857,7 +859,8 @@ class BackgroundService:
             fixed = self.manager().tools._is_fixed  # a fixed thing is told by its real time; the rest by block
             said = [f"{self._name(s)} at {format_clock(s.start_dt)}" if s.start_dt != block and fixed(s)
                     else self._name(s) for s in rest]
-            bell = f"🔔 {format_clock(block)}: " + ", ".join(said)
+            bell = (f"🔔 {format_clock(block)}: {said[0]}" if len(said) == 1
+                    else labeled_list(f"🔔 {format_clock(block)}:", said))
             details = [(self._name(s), self._details(s.title, s.task_id or "")) for s in rest if s.id in pinged]
             details = [(t, d) for t, d in details if d]
             if details:  # a reminder's details: at heavy the bell is its ping
@@ -924,10 +927,16 @@ class BackgroundService:
                 skipped.append(self._name(span))
         if not done and not skipped:
             return  # ticked and unticked again
-        def listed(titles):
-            return titles[0] if len(titles) == 1 else ", ".join(titles[:-1]) + f" and {titles[-1]}"
-        said = " ".join(x for x in (f"Marked done in the app: {listed(done)}." if done else "",
-                                    f"Skipped in the app: {listed(skipped)}." if skipped else "") if x)
+        def _tick_section(label: str, titles: List[str]) -> str:
+            if not titles:
+                return ""
+            if len(titles) == 1:
+                return f"{label}: {titles[0]}."
+            return labeled_list(f"{label}:", titles)
+
+        sections = [s for s in (_tick_section("Marked done in the app", done),
+                                _tick_section("Skipped in the app", skipped)) if s]
+        said = ("\n\n" if any("\n" in s for s in sections) else " ").join(sections)
         from thirties_core import whats_next
         from thirties_core.messages import join_sections
         part = whats_next.summary(manager.tools, now)  # as the person wants it (reply_extras.py)

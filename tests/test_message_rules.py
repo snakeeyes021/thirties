@@ -197,10 +197,9 @@ class TestStartedOrStillOn(ServiceCase):
     def test_several_finished_and_one_on_now(self):
         self.add("pot", "Water the pots", "17:30", "17:45")
         self.svc.check_ins(at("18:15"))
-        finished, on_now = self.last("checkin").split("?")[1:3]  # the two that ended, then the one under way
-        self.assertTrue(self.last("checkin").startswith("👋 How did it go?"), self.last("checkin"))
-        self.assertTrue("Sort the receipts" in finished and "Water the pots" in finished, finished)
-        self.assertIn("Dinner", on_now)
+        msg = self.last("checkin")
+        self.assertTrue(msg.startswith("👋 How did it go? Did you get to:\nSort the receipts\nWater the pots"), msg)
+        self.assertIn("\n\nAnd have you started Dinner yet?", msg)
 
 
 if __name__ == "__main__":

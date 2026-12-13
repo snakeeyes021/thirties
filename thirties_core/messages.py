@@ -65,6 +65,16 @@ def missed_lines(spans: Iterable[EventSpan]) -> List[str]:
     return out
 
 
+def item_lines(items: Sequence[str]) -> str:
+    """Join strings with newlines."""
+    return "\n".join(str(item) for item in items)
+
+
+def labeled_list(heading: str, items: Sequence[str]) -> str:
+    """Put a heading above newline-joined items."""
+    return f"{heading}\n{item_lines(items)}" if items else ""
+
+
 def join_sections(*sections: Optional[str]) -> str:
     """The one place a message's sections are put together (a reply, a status, the schedule, what's next, what's
     not marked yet, a notice): one blank line between each, empty ones left out, so the layout never drifts."""

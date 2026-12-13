@@ -10,8 +10,8 @@ from thirties_core.astronomy import set_debug_time
 from thirties_core.conversation import ConversationManager
 from thirties_core.inference import MockInferenceEngine
 from thirties_core.memory import CheckinMutes
-from thirties_core.messages import (MissedTracker, drop_repeat_checkins, missed_items, missed_lines, place_schedule,
-                                    render_schedule, status_line)
+from thirties_core.messages import (MissedTracker, drop_repeat_checkins, item_lines, labeled_list, missed_items,
+                                    missed_lines, place_schedule, render_schedule, status_line)
 from thirties_core.models import EventSpan, SpanCategory, SpanStatus
 
 
@@ -63,6 +63,12 @@ class TestMissed(MessagesCase):
         self.assertFalse(tracker.anything_new(at("10:20"), missed))
         self.assertTrue(tracker.anything_new(at("10:30"), missed_items(self.plan, at("10:30"))))  # Shower, Journal
         self.assertTrue(tracker.anything_new(at("10:10", 1), missed))  # a new day starts over
+
+    def test_labeled_list_formats_plain_lines(self):
+        self.assertEqual(item_lines(["Draft agenda", "Send slides"]), "Draft agenda\nSend slides")
+        self.assertEqual(labeled_list("Not reported yet:", ["Draft agenda", "Send slides"]),
+                         "Not reported yet:\nDraft agenda\nSend slides")
+        self.assertEqual(labeled_list("Not reported yet:", []), "")
 
 
 class TestStatusAndSchedule(MessagesCase):

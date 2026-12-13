@@ -185,6 +185,15 @@ class TestTicksInTheDayPanel(ServiceCase):
         self.assertIn("8:00 PM – Film night", lines(sent))
         self.assertIn("Marked done in the app", self.svc.manager().history()[-1]["content"])  # one conversation
 
+    def test_multiple_panel_ticks_list_items_on_separate_lines(self):
+        self.svc.panel_ticks(at("17:20"))
+        self.tick("tx")
+        self.tick("din")
+        with patch("thirties_core.background.PANEL_QUIET", 0):
+            self.svc.panel_ticks(at("17:25"))
+        sent = self.svc.bridge.broadcast.call_args[0][0]
+        self.assertTrue(sent.startswith("Marked done in the app:\nSort the receipts\nDinner"), sent)
+
     def test_nothing_without_a_phone_or_when_unticked_again(self):
         self.svc.panel_ticks(at("17:20"))
         self.tick("tx")
@@ -229,6 +238,13 @@ class TestTheEveningCatchUp(ServiceCase):
         self.assertTrue(text, self.desktop)
         self.svc.evening_catch_up(at("19:20"))
         self.assertEqual(len(self.desktop), 1)
+
+    def test_catch_up_question_formats_multiple_items_on_separate_lines(self):
+        from thirties_core import catch_up
+        self.assertEqual(
+            catch_up.question(["Water the ferns", "Post the parcel", "Pump the bike tyres"]),
+            "👋 How did it go? Did you get to:\nWater the ferns\nPost the parcel\nPump the bike tyres",
+        )
 
     def test_nothing_moves_by_itself(self):
         before = {s.id: (s.start_dt, s.status) for s in self.svc.manager().day_plan.spans}

@@ -2,7 +2,7 @@
 
 An unmarked item's outcome is unknown: it may well have happened. So nothing is moved by itself and nothing is
 called "not done". Once an evening, the items nobody has asked about yet (a check-in may have already) go into one
-question, worded like any check-in: "How did it go? Did you get to A, B and C?" There's no separate offer and no
+question, worded like any check-in, listing each item on its own line under the prompt. There's no separate offer and no
 yes to wait for. The answer is the user's own report, acted on through the usual tools:
 
 - what happened is recorded as done;
@@ -79,8 +79,10 @@ def due(tools, now: datetime, items: List[EventSpan]) -> bool:
 
 def question(names: List[str]) -> str:
     """The one batched status question, worded like a check-in about several things."""
-    listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" and {names[-1]}"
-    return f"👋 How did it go? Did you get to {listed}?"
+    if len(names) == 1:
+        return f"👋 How did it go? Did you get to {names[0]}?"
+    from thirties_core.messages import item_lines
+    return f"👋 How did it go? Did you get to:\n{item_lines(names)}"
 
 
 def mark(tools, now: datetime, items: List[EventSpan]) -> None:

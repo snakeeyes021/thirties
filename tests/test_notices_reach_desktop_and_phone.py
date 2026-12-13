@@ -166,8 +166,12 @@ class NoticesReachDesktopAndPhone(_Service):
         self.run_day("14:50", "17:40")
         want = ["🔔 3:00 PM: Plot the coastline", "🔔 3:30 PM: Hatch the hachures",
                 "🔔 4:00 PM: Letter the cartouche", "🔔 4:30 PM: Shade the contours"]
-        phone = [m["text"].split("\n")[0] for m in _Telegram.got if m["chat_id"] == CHAT]
-        desk = [n["body"].split("\n")[0] for n in self.desktop()]
+        def _notice_body(text):
+            parts = text.split("\n\n")
+            return "\n\n".join(parts[:2]) if len(parts) > 1 and parts[1].startswith("Not reported") else parts[0]
+
+        phone = [_notice_body(m["text"]) for m in _Telegram.got if m["chat_id"] == CHAT]
+        desk = [_notice_body(n["body"]) for n in self.desktop()]
         self.assertEqual([b for b in phone if b.startswith("🔔")], want)
         self.assertEqual([b for b in desk if b.startswith("🔔")], want)
 
@@ -203,8 +207,12 @@ class EachLevelOnTheSameDay(_Service):
             self.svc.tick(t)
             self._pump()
             t += timedelta(minutes=5)
-        phone = [m["text"].split("\n")[0] for m in _Telegram.got if m["chat_id"] == CHAT]
-        desk = [n["body"].split("\n")[0] for n in self.desktop()]
+        def _notice_body(text):
+            parts = text.split("\n\n")
+            return "\n\n".join(parts[:2]) if len(parts) > 1 and parts[1].startswith("Not reported") else parts[0]
+
+        phone = [_notice_body(m["text"]) for m in _Telegram.got if m["chat_id"] == CHAT]
+        desk = [_notice_body(n["body"]) for n in self.desktop()]
         self.assertEqual(len(desk), len(phone), (desk, phone))
         for d, ph in zip(desk, phone):  # the same words (the phone shows names in bold)
             self.assertEqual(d, ph.replace("<b>", "").replace("</b>", ""))

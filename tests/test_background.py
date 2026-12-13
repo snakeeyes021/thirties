@@ -110,7 +110,7 @@ class TestBackground(unittest.TestCase):
                                                       SpanCategory.ACTIVITY))
         for minute in (0, 1, 5, 10):  # ticks through the thirty
             self.svc.starts(at("11:00") + timedelta(minutes=minute))
-        self.assertEqual(self.desktop, [("start", "🔔 11:00 AM: Feed the fish, Make coffee, Pack lunch")])
+        self.assertEqual(self.desktop, [("start", "🔔 11:00 AM:\nFeed the fish\nMake coffee\nPack lunch")])
         self.svc.starts(at("17:00") + timedelta(seconds=20))
         self.assertEqual(self.desktop[-1][1].split("\n")[0], "🔔 5:00 PM: Taxes")
 
@@ -173,7 +173,19 @@ class TestBackground(unittest.TestCase):
         self.svc.check_ins(at("11:20"))  # the thirty isn't over yet
         self.svc.check_ins(at("11:41"))
         self.svc.check_ins(at("11:50"))
-        self.assertEqual(self.desktop, [("checkin", "👋 How did it go? Did you get to Feed the fish and Make coffee?")])
+        self.assertEqual(self.desktop, [("checkin", "👋 How did it go? Did you get to:\nFeed the fish\nMake coffee")])
+
+    def test_heads_up_lists_multiple_unreported_items_on_separate_lines(self):
+        self.sched.state_db.upsert_span(EventSpan("ev", "Design review", at("15:00"), at("16:00"),
+                                                  SpanCategory.CALENDAR, source="calendar"))
+        self.sched.state_db.upsert_span(EventSpan("u1", "Draft agenda", at("13:00"), at("13:30"),
+                                                  SpanCategory.TASK))
+        self.sched.state_db.upsert_span(EventSpan("u2", "Send slides", at("14:00"), at("14:30"),
+                                                  SpanCategory.TASK))
+        self.svc._manager = None
+        self.svc.heads_up(at("14:50"))
+        self.assertIn(("heads_up", "⏰ Design review at 3:00 PM.\n\nNot reported yet:\nDraft agenda\nSend slides"),
+                      self.desktop)
 
 
 class TestReminderTools(unittest.TestCase):

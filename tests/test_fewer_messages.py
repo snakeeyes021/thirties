@@ -20,7 +20,7 @@ class TheWholeDay(unittest.TestCase):
     def test_heavy_rings_once_for_each_thirty_where_something_starts(self):
         sent = simulate("heavy")
         bells = [text.split("\n")[0] for _, _, text in sent if text.startswith("🔔")]
-        self.assertEqual([b.split(": ")[0] for b in bells],  # one per thirty where something starts, in order
+        self.assertEqual([b.split(": ")[0].rstrip(":") for b in bells],  # one per thirty where something starts, in order
                          ["🔔 8:00 AM", "🔔 8:30 AM", "🔔 9:00 AM", "🔔 10:30 AM", "🔔 6:30 PM", "🔔 7:00 PM",
                           "🔔 8:00 PM", "🔔 8:30 PM", "🔔 10:00 PM"], bells)
         c = count(sent)
@@ -88,7 +88,7 @@ class BlockNotices(Case):
     def test_a_thirty_of_routine_steps_gets_a_bell_naming_them(self):
         self.run_from("21:55", "22:05", self.svc.starts)
         self.assertEqual([b.split("\n\n")[0] for b in self.sent("start")],
-                         ["🔔 10:00 PM: Set out tomorrow's apron, Write three lines in the logbook"])
+                         ["🔔 10:00 PM:\nSet out tomorrow's apron\nWrite three lines in the logbook"])
 
     def test_no_list_of_whats_not_marked_under_a_bell(self):
         self.add("cl", "Wedge the reclaim clay", "10:00", "10:30")
