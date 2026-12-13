@@ -907,6 +907,29 @@ class BeforeTodayPoolSync(HandsBase):
         self.assertEqual(rec["horizon"], DROPPED)
         self.assertTrue(rec.get("settled", False))
 
+    def test_take_off_past_span_set_aside_reports_changed_and_survives_reconcile_by_task_id(self):
+        from thirties_core.assistant_tools import Services
+        from thirties_core.joplin_engine import checklist_tasks
+        from thirties_core.plan_tools import PlanTools
+
+        self.api.notes["note-errands"]["body"] = "- [ ] Reseal cellar window (needs 2 hours of daylight)\n"
+        tasks = checklist_tasks("note-errands", "Errands", "Lists", self.api.notes["note-errands"]["body"], [])
+        t_win = tasks[0]
+        y_sp = self.seed("y-win", "Reseal cellar window", _dt(15, 0) - timedelta(days=1),
+                         _dt(17, 0) - timedelta(days=1), task_id=t_win.id)
+        rep = self.call("take_off", {"items": [f"p:{y_sp.id}"], "to": "set_aside",
+                                     "when": "tomorrow", "why": "needs 2h daylight"})
+        self.assertTrue(any(c.get("kind") == "before_today" and c.get("title") == "Reseal cellar window"
+                            for c in rep["changed"]), rep)
+        self.assertNotIn("no changes", rep["summary"])
+        # Reconcile matches by task_id even when span title is shorter than the raw Joplin line.
+        plan, pending = self.sched.build_day_plan(DAY)
+        tools = PlanTools(plan, pending, self.sched, services=Services.for_db(self.db, tasks, self.je))
+        tools.assistant.before.reconcile()
+        rows = tools.assistant.before.rows()["keep"]
+        self.assertEqual([r["title"] for r in rows], ["Reseal cellar window"])
+        self.assertEqual(rows[0]["when"], "tomorrow")
+
 
 if __name__ == "__main__":
     unittest.main()

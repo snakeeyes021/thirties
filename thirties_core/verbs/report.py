@@ -189,7 +189,11 @@ def fold_capture(
     order: List[Tuple[str, str]] = []
     for r in captured_rows:
         tbl = str(r["tbl"])
-        if tbl in BOOKKEEPING_TABLES:
+        if tbl == "sync_meta":
+            pk_chk = json.loads(r["pk"]) if r["pk"] else {}
+            if pk_chk.get("key") != "open_pool":
+                continue
+        elif tbl in BOOKKEEPING_TABLES:
             continue
         k = (tbl, str(r["pk"]))
         if k not in by_key:
@@ -214,6 +218,36 @@ def fold_capture(
         pk_obj = json.loads(rec["pk"]) if rec["pk"] else {}
         b_row = json.loads(rec["before"]) if rec["before"] else None
         a_row = json.loads(rec["after"]) if rec["after"] else None
+
+        if tbl == "sync_meta" and pk_obj.get("key") == "open_pool":
+            def _pool_map(row_obj):
+                if not row_obj or not row_obj.get("value"):
+                    return {}
+                try:
+                    data = json.loads(row_obj["value"])
+                    return data if isinstance(data, dict) else {}
+                except ValueError:
+                    return {}
+            b_pool = _pool_map(b_row)
+            a_pool = _pool_map(a_row)
+            for item_key in sorted(set(b_pool) | set(a_pool)):
+                bi = b_pool.get(item_key)
+                ai = a_pool.get(item_key)
+                if bi == ai:
+                    continue
+                title = (ai or bi or {}).get("title") or item_key
+                change_txt = "added" if bi is None else ("removed" if ai is None else "updated")
+                changed.append({
+                    "id": f"bt:{item_key}",
+                    "kind": "before_today",
+                    "title": title,
+                    "because": reasons.get(f"bt:{item_key}") or "named",
+                    "change": change_txt,
+                    "fields": sorted(set((bi or {}).keys()) | set((ai or {}).keys())),
+                    "before": bi,
+                    "after": ai,
+                })
+            continue
 
         if tbl == "spans":
             b_deleted = bool(b_row and b_row.get("deleted"))

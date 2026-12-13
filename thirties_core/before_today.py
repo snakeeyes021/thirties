@@ -344,29 +344,48 @@ class BeforeToday:
         if not notes:
             return
         open_items, ticked = set(), set()
+        open_by_id, done_by_id = {}, set()
+        from thirties_core.joplin_engine import checklist_tasks, item_id
         for n in notes:
-            for line in (n.get("body") or "").splitlines():
+            nid = str(n.get("id") or "")
+            ntitle = str(n.get("title") or "")
+            nb = str(n.get("source_notebook") or "")
+            body = n.get("body") or ""
+            for line in body.splitlines():
                 m = CHECKBOX_REGEX.match(line)
                 if m:
-                    open_items.add(m.group(2).strip().lower())
+                    text_open = m.group(2).strip()
+                    open_items.add(text_open.lower())
+                    if nid:
+                        open_by_id[item_id(nid, text_open)] = text_open
                     continue
                 d = DONE_CHECKBOX_REGEX.match(line)
                 if d:
-                    ticked.add(d.group(2).strip().lower())
+                    text_done = d.group(2).strip()
+                    ticked.add(text_done.lower())
+                    if nid:
+                        done_by_id.add(item_id(nid, text_done))
+            if nid:
+                for t in checklist_tasks(nid, ntitle, nb, body, []):
+                    open_by_id[t.id] = t
         pool = OpenPool(self.db)
         from thirties_core.list_reading import live
         tasks = {t.title.strip().lower(): t for t in self.a.s.tasks if t.list_role != "today"}
+        tasks_by_id = {t.id: t for t in self.a.s.tasks if t.id and t.list_role != "today"}
         for rec in pool.all().values():
             if rec.get("horizon") in (DROPPED, "gone"):
                 continue
             low = rec["title"].strip().lower()
-            if low in open_items:
-                task = tasks.get(low)
+            tid = str(rec.get("task_id") or "")
+            if low in open_items or (tid and tid in open_by_id):
+                task = tasks_by_id.get(tid) if tid else None
+                if task is None:
+                    task = tasks.get(low)
                 if task is not None and task.id != rec.get("task_id"):
                     pool.set(rec["title"], task_id=task.id)  # moved in Joplin: the same item, its new place
                 if task is not None and (task.someday or not live(task)) and rec.get("horizon") != SOMEDAY:
                     pool.set(rec["title"], horizon=SOMEDAY, when="someday", start="", end="")
-            elif low in ticked:
+            elif low in ticked or (tid and tid in done_by_id):
                 pool.drop([rec["title"]])  # ticked by hand: done
             else:
                 pool.set(rec["title"], horizon="gone")  # taken out of every list by hand
