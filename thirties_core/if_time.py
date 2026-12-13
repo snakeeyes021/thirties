@@ -162,12 +162,14 @@ def doubled_slot(pt, minutes: int, after: Optional[datetime] = None) -> Optional
     return None
 
 
-def on_plan_today(pt, title: str, task=None):
-    """The planned item today that already stands for this, if any (scheduled some other way first)."""
+def on_plan_today(pt, title: str, task=None, *, include_past: bool = False):
+    """Matching PLANNED span on today; include_past includes ended spans too."""
     from thirties_core.models import SpanStatus
     low = title.strip().lower()
     for s in pt.day_plan.spans:
-        if s.status != SpanStatus.PLANNED or s.end_dt <= pt._now():
+        if s.status != SpanStatus.PLANNED or s.shown_only:
+            continue
+        if not include_past and s.end_dt <= pt._now():
             continue
         if s.title.strip().lower() == low or (task is not None and s.task_id and s.task_id == task.id):
             return s
@@ -514,7 +516,7 @@ def open_items(assistant) -> List[str]:
         if title.lower() not in seen:
             seen.add(title.lower())
             listed.append(title)
-    return [t for t in listed if on_plan_today(assistant.pt, t) is None]
+    return [t for t in listed if on_plan_today(assistant.pt, t, include_past=True) is None]
 
 
 def queued(assistant, note: Optional[Dict[str, Any]]) -> List[str]:

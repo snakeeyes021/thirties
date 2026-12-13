@@ -659,16 +659,50 @@ def today_note_id(ctx: VerbContext, index: Optional[NoteIndex] = None) -> str:
 def today_add_copy(ctx: VerbContext, span: EventSpan, index: NoteIndex, undo_id: str, notes: List[str], *,
                    home: Optional[LineInfo] = None) -> None:
     """Copy a plan item onto the Today note (the app's own line). Skipped for Work/Sleep/calendar events, a line that
-    already lives on Today, and a copy that is already there."""
+    already lives on Today, and a copy that is already there. If an open line for it sits under 'If there's time',
+    promote it out of that heading into the timed part of Today."""
     if is_envelope(span) or is_calendar(span):
         return
     note = index.role_note("today")
     if note is None:
         notes.append("No Today note: the item was not copied to Today.")
         return
+    nid = str(note["id"])
+    _, body = note_body(ctx, nid)
+    want_names = {norm(span.title)}
+    if home is not None and home.note_id == nid:
+        want_names.add(norm(home.text))
+    if_time_line = next((t for t in open_line_titles(body, section=IF_TIME_HEADING)
+                         if norm(t) in want_names), None)
+    if if_time_line is not None:
+        # Count matching open top-level lines before the If there's time copy: if one already sits in the timed part
+        # of Today, drop the leftover If there's time duplicate; otherwise move the line up to the timed section.
+        all_open = [t for t in open_line_titles(body) if norm(t) == norm(if_time_line)]
+        if_time_count = sum(1 for t in open_line_titles(body, section=IF_TIME_HEADING)
+                            if norm(t) == norm(if_time_line))
+        earlier = len(all_open) - if_time_count
+        if earlier > 0:
+            op = {"op": "remove", "note_id": nid, "title": if_time_line, "occurrence": earlier, "state": "open"}
+        else:
+            op = {"op": "move", "note_id": nid, "to_note_id": nid, "title": if_time_line,
+                  "section": "", "open_only": True}
+        if not stage_op(ctx, op, because="today_copy"):
+            notes.append("Joplin writeback disabled in Preferences; If there's time line stayed under its heading.")
+        elif home is not None and home.note_id != nid:
+            try:
+                from thirties_core.today import TodayLinks
+
+                TodayLinks(ctx.scheduler.state_db).link(
+                    if_time_line,
+                    TaskItem(id=home.id, source_notebook="", title=home.text, is_checkbox_item=True,
+                             parent_note_id=home.note_id, parent_note_title=home.note_title),
+                    updated_at=stamp_of(ctx),
+                )
+            except Exception as e:
+                logger.debug("today copy link skipped: %s", e)
+        return
     if home is not None and home.note_id == note["id"]:
         return
-    nid = str(note["id"])
     if has_open_line(ctx, nid, span.title):
         return
     if not stage_add(ctx, nid, span.title, because="today_copy"):

@@ -201,7 +201,7 @@ def _leftovers(ctx: VerbContext, plan: DayPlan, now: datetime, live: bool) -> Li
     return out
 
 
-def _if_time(ctx: VerbContext, index: NoteIndex) -> List[Dict[str, Any]]:
+def _if_time(ctx: VerbContext, index: NoteIndex, plan: Optional[DayPlan] = None) -> List[Dict[str, Any]]:
     from thirties_core.verbs.plan import open_line_titles
 
     note = index.role_note("today")
@@ -209,10 +209,34 @@ def _if_time(ctx: VerbContext, index: NoteIndex) -> List[Dict[str, Any]]:
         return []
     body = str(note.get("body") or "")
     titles = open_line_titles(body, section=IF_TIME_HEADING)
+    planned_titles: set = set()
+    planned_ids: set = set()
+    if plan is not None:
+        for s in plan.spans:
+            if s.status == SpanStatus.PLANNED and not s.shown_only:
+                planned_titles.add(s.title.strip().lower())
+                if s.task_id:
+                    planned_ids.add(s.task_id)
+    links = None
+    if planned_ids:
+        try:
+            from thirties_core.today import TodayLinks
+            links = TodayLinks(ctx.scheduler.state_db)
+        except Exception:
+            links = None
     by_text = {info.text.lower(): info for info in index.lines if info.note_id == note["id"] and not info.done}
     out = []
     for t in titles:
+        low = t.strip().lower()
+        if low in planned_titles:
+            continue
+        if links is not None:
+            home = links.home_of(t)
+            if home and home.get("home_id") in planned_ids:
+                continue
         info = by_text.get(t.lower())
+        if info is not None and info.id in planned_ids:
+            continue
         out.append({"text": t, **({"line": info.ref} if info is not None and info.id else {})})
     return out
 
@@ -245,7 +269,7 @@ def _schedule_view(ctx: VerbContext, plan: DayPlan, day: date, today: date, now:
 
     fmt = load_schedule_format(ctx.scheduler.state_db)
     when = now if live else (plan.day_start if day > today else plan.day_end)
-    if_time = [str(x["text"]) for x in _if_time(ctx, NoteIndex(ctx))] if day == today else []
+    if_time = [str(x["text"]) for x in _if_time(ctx, NoteIndex(ctx), plan)] if day == today else []
     exact_ids = SpanFacts(ctx.scheduler.state_db).exact_time_ids()
     view = schedule_data(plan, when, fmt, if_time_items=if_time, routine_groups=_routine_groups(ctx),
                          exact_ids=exact_ids)
@@ -301,7 +325,7 @@ def v_look(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: boo
                            for s in visible if s.tentative]
         data["holidays"] = list(getattr(plan, "holidays", []) or [])
     if scope == "if_time":
-        data["if_time"] = _if_time(ctx, NoteIndex(ctx))
+        data["if_time"] = _if_time(ctx, NoteIndex(ctx), plan if day == today else None)
     if scope == "not_yours":
         from thirties_core import not_yours
 

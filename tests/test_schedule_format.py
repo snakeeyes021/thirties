@@ -144,6 +144,15 @@ class SectionTests(FormatCase):
         text = self.render("09:10", if_time_items=["Sort the shelf", "  ", "Rake leaves"])
         self.assertTrue(text.endswith("If there's time:\nSort the shelf\nRake leaves"))
 
+    def test_if_time_excludes_items_already_on_plan_including_not_marked(self):
+        text = self.render("11:10", if_time_items=["Review the notes", "Sort the shelf"])
+        self.assertIn("Not Marked Yet:\nReview the notes", text)
+        if_time_part = text.split("If there's time:")[1]
+        self.assertIn("Sort the shelf", if_time_part)
+        self.assertNotIn("Review the notes", if_time_part)
+        data = schedule_data(self.plan(), at("11:10"), if_time_items=["Review the notes", "Sort the shelf"])
+        self.assertEqual([x["title"] for x in data["items"]["if_time"]], ["Sort the shelf"])
+
     def test_done_section(self):
         self.add("e", "Water the ferns", "09:00", "09:30", status=SpanStatus.DONE)
         text = self.render("10:10", {"sections": ["done"]})

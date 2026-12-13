@@ -170,6 +170,20 @@ class ActionsTest(Base):
         self.assertTrue(self.t.execute("if_there_is_time", {"item": "Buy stamps", "action": "done"}).startswith(
             "NOT_DONE"))
 
+    def test_past_unmarked_planned_item_stays_out_of_if_there_is_time(self):
+        """An ended unmarked span is excluded from open_items and text_for."""
+        from thirties_core.models import EventSpan, SpanCategory, SpanStatus
+        # Leave a stale open copy under "## If there's time" while its planned slot is in the past and unmarked.
+        self.api.notes["n_today"]["body"] = "## If there's time\n- [ ] Tune cello\n- [ ] Water the ferns\n"
+        past = EventSpan("tune-1", "Tune cello", at("13:00"), at("13:30"), SpanCategory.TASK,
+                         status=SpanStatus.PLANNED)
+        self.t.day_plan.spans.append(past)
+        self.sched.state_db.upsert_span(past)
+        set_debug_time(at("14:00"))  # slot has ended; span is now Not marked yet
+        self.assertNotIn("Tune cello", if_time.open_items(self.t.assistant))
+        self.assertIn("Water the ferns", if_time.open_items(self.t.assistant))
+        self.assertNotIn("Tune cello", if_time.text_for(self.t.assistant))
+
 
 class GapTest(Base):
     """A real gap: a notice being sent anyway may name one item; never a message of its own, never twice a gap."""

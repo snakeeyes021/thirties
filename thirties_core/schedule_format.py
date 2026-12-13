@@ -257,6 +257,12 @@ def schedule_sections(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, A
             "if_time": [], "done": rows(done)}
 
 
+def _clean_if_time(plan: DayPlan, if_time_items: Sequence[str]) -> List[str]:
+    """Open If there's time titles, excluding any already PLANNED on today's plan (Now, Next, or Not Marked Yet)."""
+    planned = {s.title.strip().lower() for s in plan.spans if _shown(s) and s.status == SpanStatus.PLANNED}
+    return [str(t).strip() for t in if_time_items if str(t).strip() and str(t).strip().lower() not in planned]
+
+
 def render_schedule(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, Any]] = None, *,
                     if_time_items: Sequence[str] = (),
                     routine_groups: Optional[Mapping[str, Sequence[str]]] = None,
@@ -283,7 +289,7 @@ def render_schedule(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, Any
             if sec["not_marked"]:
                 blocks.append("\n".join([f"{heading}:"] + [r.title for r in sec["not_marked"]]))
         elif token == "if_time":
-            titles = [str(t).strip() for t in if_time_items if str(t).strip()]
+            titles = _clean_if_time(plan, if_time_items)
             if titles:
                 blocks.append("\n".join([f"{heading}:"] + titles))
         elif token == "done":
@@ -301,7 +307,7 @@ def schedule_data(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, Any]]
     f = validate_format(fmt)
     sec = schedule_sections(plan, now, f, routine_groups=routine_groups, exact_ids=exact_ids)
     items = {token: [r.as_dict(f["clock_12h"]) for r in sec[token]] for token, _ in SECTION_TOKENS}
-    items["if_time"] = [{"title": str(t).strip()} for t in if_time_items if str(t).strip()]
+    items["if_time"] = [{"title": t} for t in _clean_if_time(plan, if_time_items)]
     return {"text": render_schedule(plan, now, f, if_time_items=if_time_items, routine_groups=routine_groups,
                                     exact_ids=exact_ids),
             "format": f, "items": items}

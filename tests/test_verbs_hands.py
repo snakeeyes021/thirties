@@ -792,5 +792,42 @@ class AdHocHomingAndCleanResetTests(HandsBase):
         self.assertIn("- [ ] Tighten saddle bolt", self.body("note-today"))
 
 
+class IfTimePromotionAndExclusion(HandsBase):
+    """Placing an item onto today moves any If there's time line out of that heading, and look never
+    shows a planned or Not marked yet item under If there's time."""
+    clock = (11, 0)
+
+    def test_place_moves_if_time_line_out_of_heading_by_title(self):
+        self.api.notes["note-today"]["body"] = "- [ ] Draft outline\n\n## If there's time\n- [ ] Tune cello\n"
+        self.call("place", {"title": "Tune cello", "category": "task", "start": "14:00", "minutes": 30,
+                            "overlap": "leave"})
+        body = self.body("note-today")
+        before_heading, _, after_heading = body.partition("## If there's time")
+        self.assertIn("- [ ] Tune cello", before_heading)
+        self.assertNotIn("Tune cello", after_heading)
+
+    def test_place_moves_if_time_line_out_of_heading_by_line_ref(self):
+        self.api.notes["note-today"]["body"] = "- [ ] Draft outline\n\n## If there's time\n- [ ] Oil hinges\n"
+        look_it = self.call("look", {"scope": "if_time"})["data"]["if_time"]
+        ref = next(x["line"] for x in look_it if x["text"] == "Oil hinges")
+        self.call("place", {"line": ref, "start": "15:00", "minutes": 30, "overlap": "leave"})
+        body = self.body("note-today")
+        before_heading, _, after_heading = body.partition("## If there's time")
+        self.assertIn("- [ ] Oil hinges", before_heading)
+        self.assertNotIn("Oil hinges", after_heading)
+
+    def test_look_schedule_and_if_time_exclude_past_unmarked_planned_items(self):
+        self.api.notes["note-today"]["body"] = "## If there's time\n- [ ] Bake sourdough\n- [ ] Polish brass\n"
+        self.seed("bake-1", "Bake sourdough", _dt(9, 30), _dt(10, 0))  # past & unmarked at 11:00
+        sched = self.call("look", {"scope": "schedule"})["data"]
+        self.assertIn("Not Marked Yet:\nBake sourdough", sched["text"])
+        self.assertEqual(sched["if_time"], ["Polish brass"])
+        if_part = sched["text"].split("If there's time:")[1]
+        self.assertIn("Polish brass", if_part)
+        self.assertNotIn("Bake sourdough", if_part)
+        scope_it = self.call("look", {"scope": "if_time"})["data"]["if_time"]
+        self.assertEqual([x["text"] for x in scope_it], ["Polish brass"])
+
+
 if __name__ == "__main__":
     unittest.main()
