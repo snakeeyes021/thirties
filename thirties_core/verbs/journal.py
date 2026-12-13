@@ -376,7 +376,21 @@ def recent_corrections(db: Any, days: int = 14, limit: int = 20) -> List[Dict[st
     return [dict(r) for r in rows]
 
 
-def format_corrections_for_context(db: Any, days: int = 14, limit: int = 12) -> str:
+def local_iso(raw: Any, tz: Any) -> str:
+    """Convert a stored ISO timestamp to local timezone offset; pass through non-ISO or naive values."""
+    text = str(raw or "").strip()
+    if not text or tz is None:
+        return text
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if dt.tzinfo is None:
+        return text
+    return dt.astimezone(tz).isoformat(timespec="seconds")
+
+
+def format_corrections_for_context(db: Any, days: int = 14, limit: int = 12, tz: Any = None) -> str:
     """Format recent corrections as concise lines for the assistant context (<= 1k tokens)."""
     rows = recent_corrections(db, days=days, limit=limit)
     if not rows:
@@ -388,7 +402,7 @@ def format_corrections_for_context(db: Any, days: int = 14, limit: int = 12) -> 
         if key in seen:
             continue
         seen.add(key)
-        when = str(r.get("call_at") or r.get("at") or "")[:16]
+        when = local_iso(r.get("call_at") or r.get("at") or "", tz)[:16]
         msg = str(r.get("message") or "").replace("\n", " ").strip()[:100]
         did = str(r.get("summary") or r.get("verb") or "")[:120]
         if r["kind"] == "undo":

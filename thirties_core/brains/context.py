@@ -497,7 +497,7 @@ def gather(tools: Any, now: datetime, user_message: str = "",
             _safe(None, lambda: _gather_lists(g, tools, now, user_message), "the lists")
             _safe(None, lambda: _gather_earlier_days(g, tools, now), "the earlier days")
             from thirties_core.verbs.journal import format_corrections_for_context
-            g.corrections = _safe("", lambda: format_corrections_for_context(db, days=14, limit=10),
+            g.corrections = _safe("", lambda: format_corrections_for_context(db, days=14, limit=10, tz=now.tzinfo),
                                   "the recent corrections")
         finally:
             scope.rollback()  # reading never writes

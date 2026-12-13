@@ -159,5 +159,51 @@ class OpenTimeTests(ReadVerbCase):
         self.assertFalse(any(a <= at("12:00") < b for a, b in strict))
 
 
+class LocalTimestampHistoryTests(ReadVerbCase):
+    def test_changes_and_item_history_return_local_timestamps(self):
+        from datetime import timezone
+        from thirties_core.verbs.journal import ensure_schema, format_corrections_for_context, local_iso
+
+        db = self.sched.state_db
+        ensure_schema(db)
+        self.span("s1", "Polish brass lamp", "13:30", "14:00")
+        utc_at = at("13:40").astimezone(timezone.utc).isoformat()
+        want = local_iso(utc_at, self.sched.tz)
+        self.assertNotIn("+00:00", want)
+        self.assertIn("13:40:00", want)
+
+        with db._get_connection() as conn:
+            conn.execute(
+                "INSERT INTO verb_calls (undo_id, at, verb, args, origin, brain, turn_id, plan_date, message, dry_run, ok, summary, report) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)",
+                ("u_tz1", utc_at, "place", "{}", "assistant", "claude", "t1", DAY.isoformat(), "", "Placed item", "{}"),
+            )
+            conn.execute(
+                "INSERT INTO change_items (undo_id, item_id, kind, title, because, change, fields, before, after, at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ("u_tz1", "p:s1", "span", "Polish brass lamp", "named", "added", "[]", "{}", "{}", utc_at),
+            )
+            conn.execute(
+                "INSERT INTO corrections (at, undo_id, item_id, kind, via, field, assistant_set, user_set, by_undo_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                (utc_at, "u_tz1", "p:s1", "undo", "Day page", "start", "13:30", "14:30"),
+            )
+
+        res_changes = run_verb("history", {"kind": "changes", "days": 2}, self.ctx)
+        self.assertTrue(res_changes["ok"], res_changes)
+        rec = next(c for c in res_changes["data"]["changes"] if c["undo_id"] == "u_tz1")
+        self.assertEqual(rec["at"], want)
+
+        res_item = run_verb("history", {"kind": "item", "id": "p:s1"}, self.ctx)
+        self.assertTrue(res_item["ok"], res_item)
+        self.assertEqual(res_item["data"]["verb_changes"][0]["at"], want)
+
+        res_corr = run_verb("history", {"kind": "corrections", "days": 7}, self.ctx)
+        self.assertTrue(res_corr["ok"], res_corr)
+        self.assertEqual(res_corr["data"]["corrections"][0]["at"], want)
+        self.assertIn("13:40", res_corr["data"]["text"])
+        self.assertIn("13:40", format_corrections_for_context(db, tz=self.sched.tz))
+
+
 if __name__ == "__main__":
     unittest.main()

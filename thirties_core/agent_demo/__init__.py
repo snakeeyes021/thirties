@@ -194,7 +194,8 @@ def _carry_over(manager: Any) -> str:
     corrections: List[str] = []
     try:
         from thirties_core.verbs.journal import format_corrections_for_context
-        corrections = format_corrections_for_context(db, days=CARRY_DAYS, limit=CARRY_LINES).splitlines()
+        tz = getattr(manager.scheduler, "tz", None)
+        corrections = format_corrections_for_context(db, days=CARRY_DAYS, limit=CARRY_LINES, tz=tz).splitlines()
     except Exception as e:
         logger.warning("Couldn't read the recent corrections: %s", e)
     return "\n".join((rules + corrections)[:CARRY_LINES])
@@ -211,7 +212,8 @@ def _wrapper(manager: Any, set_up: str, waiting: int) -> str:
         parts.append("## SINCE YOUR LAST TURN\n" + since)
     try:
         from thirties_core.verbs.journal import format_corrections_for_context
-        corrections = format_corrections_for_context(manager.scheduler.state_db)
+        tz = getattr(manager.scheduler, "tz", None)
+        corrections = format_corrections_for_context(manager.scheduler.state_db, tz=tz)
     except Exception as e:
         logger.warning("Couldn't read the recent corrections: %s", e)
         corrections = ""

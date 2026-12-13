@@ -555,11 +555,18 @@ def v_history(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: 
     elif kind == "changes":
         out["changes"] = _changes(ctx, d_from, d_to, days or 7, today)
     elif kind == "corrections":
-        from thirties_core.verbs.journal import format_corrections_for_context, recent_corrections
+        from thirties_core.verbs.journal import format_corrections_for_context, local_iso, recent_corrections
 
-        out["text"] = format_corrections_for_context(db, days=days or 14)
-        out["corrections"] = [{k: (v if isinstance(v, (int, float, type(None))) else str(v)) for k, v in row.items()}
-                              for row in recent_corrections(db, days=days or 14, limit=20)]
+        tz = ctx.scheduler.tz
+        out["text"] = format_corrections_for_context(db, days=days or 14, tz=tz)
+        rows = []
+        for row in recent_corrections(db, days=days or 14, limit=20):
+            rec = {k: (v if isinstance(v, (int, float, type(None))) else str(v)) for k, v in row.items()}
+            for ts_key in ("at", "call_at"):
+                if rec.get(ts_key):
+                    rec[ts_key] = local_iso(rec[ts_key], tz)
+            rows.append(rec)
+        out["corrections"] = rows
     else:
         raise bad(f"Unknown history kind {kind!r}.")
     return {"data": out}
@@ -567,21 +574,27 @@ def v_history(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: 
 
 def _changes(ctx: VerbContext, d_from: Optional[date], d_to: Optional[date], days: int, today: date
              ) -> List[Dict[str, Any]]:
-    start = datetime.combine(d_from or today - timedelta(days=days), datetime.min.time(), tzinfo=ctx.scheduler.tz)
-    end = datetime.combine((d_to or today) + timedelta(days=1), datetime.min.time(), tzinfo=ctx.scheduler.tz)
+    from thirties_core.verbs.journal import local_iso
+
+    tz = ctx.scheduler.tz
+    start = datetime.combine(d_from or today - timedelta(days=days), datetime.min.time(), tzinfo=tz)
+    end = datetime.combine((d_to or today) + timedelta(days=1), datetime.min.time(), tzinfo=tz)
     with ctx.scheduler.state_db._get_connection() as conn:
         rows = _rows(conn, "SELECT undo_id, at, verb, summary, ok, dry_run, undone_by, corrects, origin FROM verb_calls "
                            "WHERE at >= ? AND at < ? ORDER BY at DESC LIMIT 200",
                      (start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat()))
-    return [{"undo_id": r["undo_id"], "at": r["at"], "verb": r["verb"], "summary": r["summary"], "ok": bool(r["ok"]),
-             "dry_run": bool(r["dry_run"]), "undone": bool(r["undone_by"]), "origin": r["origin"],
-             **({"corrects": r["corrects"]} if r["corrects"] else {})} for r in rows]
+    return [{"undo_id": r["undo_id"], "at": local_iso(r["at"], tz), "verb": r["verb"], "summary": r["summary"],
+             "ok": bool(r["ok"]), "dry_run": bool(r["dry_run"]), "undone": bool(r["undone_by"]),
+             "origin": r["origin"], **({"corrects": r["corrects"]} if r["corrects"] else {})} for r in rows]
 
 
 def _item_history(ctx: VerbContext, ident: str) -> Dict[str, Any]:
+    from thirties_core.verbs.journal import local_iso
+
     if not ident:
         raise bad("kind='item' needs id (p:... or l:...).")
     db = ctx.scheduler.state_db
+    tz = ctx.scheduler.tz
     prefix, raw = strip_prefix(ident)
     out: Dict[str, Any] = {"id": ident}
     title = ""
@@ -593,24 +606,26 @@ def _item_history(ctx: VerbContext, ident: str) -> Dict[str, Any]:
                 out["now"] = {"title": sp.title, "start": fmt_hhmm(sp.start_dt), "end": fmt_hhmm(sp.end_dt),
                               "status": sp.status.value, "time_source": sp.time_source}
             out["plan_changes"] = [
-                {"at": r["at"], "change": r["change"], "tool": r["tool"], "via": r["via"], "plan_date": r["plan_date"]}
+                {"at": local_iso(r["at"], tz), "change": r["change"], "tool": r["tool"], "via": r["via"],
+                 "plan_date": r["plan_date"]}
                 for r in _rows(conn, "SELECT at, change, tool, via, plan_date FROM plan_changes WHERE span_id = ? "
                                      "ORDER BY id DESC LIMIT 50", (raw,))]
             out["verb_changes"] = [
-                {"undo_id": r["undo_id"], "at": r["at"], "change": r["change"], "because": r["because"]}
+                {"undo_id": r["undo_id"], "at": local_iso(r["at"], tz), "change": r["change"], "because": r["because"]}
                 for r in _rows(conn, "SELECT undo_id, at, change, because FROM change_items WHERE item_id = ? "
                                      "ORDER BY at DESC LIMIT 50", (f"p:{raw}",))]
         elif prefix == "l":
             info = NoteIndex(ctx).line(raw)
             title = info.text if info else ""
             out["verb_changes"] = [
-                {"undo_id": r["undo_id"], "at": r["at"], "change": r["change"], "because": r["because"]}
+                {"undo_id": r["undo_id"], "at": local_iso(r["at"], tz), "change": r["change"], "because": r["because"]}
                 for r in _rows(conn, "SELECT undo_id, at, change, because FROM change_items WHERE item_id = ? "
                                      "ORDER BY at DESC LIMIT 50", (ident,))]
             out["task"] = {"completed": bool((db.get_task_history(raw) or None) and db.get_task_history(raw).completed_date)}
         if title:
             like = f"%{title}%"
-            out["list_writes"] = [{"at": r["at"], "note": r["note_title"], "ok": bool(r["ok"]), "op": r["op"][:80]}
+            out["list_writes"] = [{"at": local_iso(r["at"], tz), "note": r["note_title"], "ok": bool(r["ok"]),
+                                   "op": r["op"][:80]}
                                   for r in _rows(conn, "SELECT at, op, note_title, ok FROM joplin_writes "
                                                        "WHERE (added LIKE ? OR removed LIKE ?) "
                                                        "ORDER BY id DESC LIMIT 20",
