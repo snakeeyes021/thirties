@@ -185,6 +185,54 @@ def request_replan(
     run_async(REPLAN_DIRECTIVE, "Replanning today…", lambda m: replan_done_notice(before, m))
     return True
 
+
+PLAN_TODAY_DIRECTIVE = (
+    "UI action: Build today's schedule now using the morning facts (due routines, daily anchors, "
+    "calendar events, urgent tasks, and yesterday's leftovers). Skip meals, past one-time events, and "
+    "evergreen free-time items when triaging leftovers; place what belongs today directly on the plan and "
+    "file remaining tasks onto Before today with a concrete timeframe and short reason. "
+    "Apply directly and summarize briefly."
+)
+
+
+def plan_today_done_notice(before: Dict[str, tuple], manager) -> str:
+    """Deterministic confirmation toast after Plan today completes."""
+    after = plan_snapshot(manager)
+    added = sum(1 for sid in after if sid not in before)
+    if added == 0:
+        return "Today's plan is ready."
+    if added == 1:
+        return "Planned today (1 item added)."
+    return f"Planned today ({added} items added)."
+
+
+def request_plan_today(
+    manager,
+    config,
+    run_async: Callable[..., None],
+    notify: Callable[[str], None],
+    *,
+    is_busy: bool = False,
+) -> bool:
+    """Dispatch Plan today as a silent background morning build (chat stays closed)."""
+    if manager is None:
+        return False
+    if is_busy:
+        notify("Wait for the current action to finish.")
+        return False
+    ok, why = assistant_available(manager, config)
+    if not ok:
+        notify(f"Unable to plan today: {why}" if why else "Unable to plan today: assistant unavailable.")
+        return False
+    before = plan_snapshot(manager)
+    run_async(
+        PLAN_TODAY_DIRECTIVE,
+        "Planning today…",
+        lambda m: plan_today_done_notice(before, m),
+        morning_build=True,
+    )
+    return True
+
 GUTTER = 60  # px: the block times' column, to the left of the cards
 
 
@@ -247,9 +295,13 @@ def _children(widget: Gtk.Widget) -> List[Gtk.Widget]:
 class AgendaPage(Gtk.ScrolledWindow):
 
     def __init__(self, run_tool: Optional[Tool] = None, on_replan: Optional[Callable[[], None]] = None,
-                 on_schedule_item: Optional[Callable[[str], None]] = None) -> None:
+                 on_schedule_item: Optional[Callable[[str], None]] = None,
+                 on_plan_today: Optional[Callable[[], None]] = None) -> None:
         super().__init__(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.run_tool, self.on_replan, self.on_schedule_item = run_tool, on_replan, on_schedule_item
+        self.on_plan_today = on_plan_today
+        self.day_planned: Callable[[], bool] = lambda: True
+        self.plan_today_btn: Optional[Gtk.Button] = None
         self._tz = None
         self._work_step = None
         self.work_btn = None
@@ -284,6 +336,10 @@ class AgendaPage(Gtk.ScrolledWindow):
 
     # --- building ---
 
+    def _on_plan_today(self, _button) -> None:
+        if self.on_plan_today is not None:
+            self.on_plan_today()
+
     def _on_resume(self, _button) -> None:
         out = self.run_tool("unmute_checkins", {}) if self.run_tool else ""
         if out and self.on_notice:
@@ -301,6 +357,7 @@ class AgendaPage(Gtk.ScrolledWindow):
         self._work_step = work_step(plan, now) if self.run_tool is not None else None  # on Work's own row
         self.work_btn = None
         self.work_replan_btn = None
+        self.plan_today_btn = None
         for group in self.groups.values():
             if group is self.groups.get("now"):
                 group.set_header_suffix(None)
@@ -323,6 +380,22 @@ class AgendaPage(Gtk.ScrolledWindow):
             self.resume_btn.connect("clicked", self._on_resume)
             row.add_suffix(self.resume_btn)
             self._group("paused", "").add(row)
+        planned = True
+        if now is not None:
+            try:
+                planned = bool(self.day_planned())
+            except Exception:
+                planned = True
+        if now is not None and not planned:
+            row = Adw.ActionRow(title="Today isn't planned yet", use_markup=False)
+            btn = Gtk.Button(label="Plan today", valign=Gtk.Align.CENTER,
+                             tooltip_text="Ask the assistant to build today's schedule")
+            btn.add_css_class("suggested-action")
+            btn.add_css_class("pill")
+            btn.connect("clicked", self._on_plan_today)
+            row.add_suffix(btn)
+            self.plan_today_btn = btn
+            self._group("plan_today", "").add(row)
         theirs = [s for s in plan.spans_in_view() if s.shown_only]
         spans = [s for s in plan.spans_in_view() if not s.shown_only]  # someone else's: their own section, last
         # gone by with nothing said (marked "not reported"): not done, so never under Done; still to sort out. What's
@@ -347,7 +420,8 @@ class AgendaPage(Gtk.ScrolledWindow):
         current = [s for s in spans if thirty_of(s.start_dt) <= block < _block_end(s) and s.status == SpanStatus.PLANNED
                    and not (s.is_envelope and not s.start_dt <= now < s.end_dt)]
         group = self._group("now", "Now")
-        group.set_header_suffix(self.replan_btn)
+        if planned:
+            group.set_header_suffix(self.replan_btn)
         if any(_takes_time(s) for s in current):
             self._fill(group, current, now, current=True)
         else:

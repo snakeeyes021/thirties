@@ -88,10 +88,12 @@ class DayView(Gtk.Box):
         self.run_tool = None
         self.on_replan = None
         self.on_schedule_item = None
+        self.on_plan_today = None
         self.agenda = AgendaPage(
             run_tool=lambda name, args: self.run_tool(name, args) if self.run_tool else "",
             on_replan=lambda: self.on_replan() if self.on_replan else None,
             on_schedule_item=lambda title: self.on_schedule_item(title) if self.on_schedule_item else None,
+            on_plan_today=lambda: self.on_plan_today() if self.on_plan_today else None,
         )
         self.agenda.ongoing = self._ongoing
         self.timeline = TimelinePage()
@@ -125,12 +127,14 @@ class DayView(Gtk.Box):
         self.append(self.stack)
 
     def set_actions(self, run_tool, on_replan=None, on_notice=None, ongoing=None,
-                    on_schedule_item=None, on_decide_today=None) -> None:
+                    on_schedule_item=None, on_decide_today=None, on_plan_today=None) -> None:
         """``run_tool(name, args)`` runs a schedule tool (and refreshes); ``on_replan()`` asks the assistant to replan;
         ``on_schedule_item(title)`` asks the assistant in the background to schedule an 'If there's time' item today;
         ``on_decide_today(title)`` asks the assistant in the background to fit a Before today item onto today;
+        ``on_plan_today()`` asks the assistant in the background to build today's initial schedule;
         ``on_notice(text)`` shows a short result; ``ongoing()`` gives a span -> bool for ongoing items."""
         self.run_tool, self.on_replan, self.on_schedule_item = run_tool, on_replan, on_schedule_item
+        self.on_plan_today = on_plan_today
         self.agenda.on_notice = on_notice
         self.before.on_notice = on_notice
         self.before.on_decide_today = on_decide_today
@@ -166,8 +170,8 @@ class DayView(Gtk.Box):
         self.solar_arc.set_day_plan(day_plan)
         self._update_title()
         self._update_tallies()
-        signature = (self._plan_signature(day_plan), self._paused_text(), self._theirs_shown(),
-                     self._if_time_items(), self._exact_ids(day_plan))
+        signature = (self._plan_signature(day_plan), self._paused_text(), self._day_planned(),
+                     self._theirs_shown(), self._if_time_items(), self._exact_ids(day_plan))
         if not force and signature == self._signature:
             self.timeline.sync_units()
             self.tick()
@@ -230,6 +234,12 @@ class DayView(Gtk.Box):
                 self.refresh_plan(self.day_plan, force=True)
         self.agenda.show_theirs = self.timeline.show_theirs = get
         self.agenda.set_show_theirs = changed
+
+    def _day_planned(self) -> bool:
+        try:
+            return bool(self.agenda.day_planned())
+        except Exception:
+            return True
 
     def _paused_text(self) -> str:
         try:

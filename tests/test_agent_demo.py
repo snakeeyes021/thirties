@@ -572,6 +572,27 @@ class TestSilentDirective(DemoCase):
         self.assertEqual(reply, "Placed at 1:00 PM.")
         self.assertEqual(mgr.brain.messages, before)
 
+    def test_run_directive_morning_build_marks_day_planned_silently(self):
+        from thirties_core import morning
+
+        mgr = self.manager()
+        self.assertFalse(morning.is_done(mgr.scheduler.state_db, mgr.day_plan.target_date))
+        mgr.brain.messages.append({"role": "user", "content": "test turn"})
+        before = list(mgr.brain.messages)
+
+        def fake_respond(text):
+            mgr.brain.messages.append({"role": "user", "content": text})
+            mgr.brain.messages.append({"role": "assistant", "content": "Today's plan is ready."})
+            return "Today's plan is ready."
+
+        with patch.object(agent_demo, "for_manager", return_value=False), \
+                patch.object(mgr.brain, "respond", side_effect=fake_respond):
+            ok, reply = mgr.run_directive("Build today's schedule.", morning_build=True)
+        self.assertTrue(ok)
+        self.assertEqual(reply, "Today's plan is ready.")
+        self.assertTrue(morning.is_done(mgr.scheduler.state_db, mgr.day_plan.target_date))
+        self.assertEqual(mgr.brain.messages, before)
+
     def test_run_directive_promote_if_time_moves_line_out_of_heading_when_placed(self):
         from thirties_core import if_time
         mgr = self.manager()

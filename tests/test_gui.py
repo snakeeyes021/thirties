@@ -856,6 +856,57 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual(decide_today, ["File permit renewal"])
         self.assertEqual(calls, [])
 
+    def test_agenda_shows_plan_today_button_until_planned_and_runs_silently(self) -> None:
+        from thirties.views.agenda import PLAN_TODAY_DIRECTIVE, request_plan_today
+        from thirties_core.config import ThirtiesConfig
+
+        state = {"planned": False}
+        triggered = []
+        view = DayView()
+        view.set_today(DAY)
+        view.set_actions(lambda name, args: "", on_plan_today=lambda: triggered.append(True))
+        view.agenda.day_planned = lambda: state["planned"]
+        view.refresh_plan(self.plan)
+        self.assertIn("plan_today", view.agenda.groups)
+        self.assertIsNotNone(view.agenda.plan_today_btn)
+        self.assertEqual(view.agenda.plan_today_btn.get_label(), "Plan today")
+        self.assertIsNone(view.agenda.groups["now"].get_header_suffix())
+        view.agenda.plan_today_btn.emit("clicked")
+        self.assertEqual(triggered, [True])
+
+        # Once planned, a non-forced refresh removes the Plan today banner and restores Replan
+        state["planned"] = True
+        view.refresh_plan(self.plan)
+        self.assertNotIn("plan_today", view.agenda.groups)
+        self.assertIsNone(view.agenda.plan_today_btn)
+        self.assertIs(view.agenda.groups["now"].get_header_suffix(), view.agenda.replan_btn)
+
+        # request_plan_today dispatches a silent background directive with morning_build=True
+        class FakeManager:
+            brain_name = "frontier"
+            day_plan = self.plan
+
+            class brain:
+                class inference_engine:
+                    @staticmethod
+                    def is_available() -> bool:
+                        return True
+
+        dispatched, notices = [], []
+        ok = request_plan_today(
+            FakeManager(),
+            ThirtiesConfig(),
+            lambda instr, pending, done, **kw: dispatched.append((instr, pending, done, kw)),
+            notices.append,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(dispatched), 1)
+        instr, pending, _done, kw = dispatched[0]
+        self.assertEqual(instr, PLAN_TODAY_DIRECTIVE)
+        self.assertEqual(pending, "Planning today…")
+        self.assertTrue(kw.get("morning_build"))
+        self.assertEqual(notices, [])
+
     def test_agenda_does_not_show_routines_section(self) -> None:
         calls = []
         view = DayView()

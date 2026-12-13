@@ -310,12 +310,13 @@ class ConversationManager:
             self._save()
 
     def run_directive(self, instruction: str, via: str = "app_action", *, promote_if_time: str = "",
-                      settle_leftover: str = "") -> tuple[bool, str]:
+                      settle_leftover: str = "", morning_build: bool = False) -> tuple[bool, str]:
         """Run a silent UI-button directive through the active assistant in the background, leaving history untouched.
         When ``promote_if_time`` is set and lands on today's plan, moves its line out of Today's 'If there's time'
         heading via ``if_time.planned_out``. When ``settle_leftover`` is set and lands on today's plan, clears its
-        matching OpenPool entry so it leaves Before today. Returns ``(ok, reply_or_error)``."""
-        from thirties_core import agent_demo
+        matching OpenPool entry so it leaves Before today. When ``morning_build`` is True, gathers morning facts
+        on the direct brain path and marks today's morning done once complete. Returns ``(ok, reply_or_error)``."""
+        from thirties_core import agent_demo, morning
         from thirties_core.inference import TRANSPORT_FAILURE_PREFIXES
         with self.turn_lock:
             self._catch_up()
@@ -335,6 +336,8 @@ class ConversationManager:
             if not handled:
                 before = len(self.brain.messages)
                 try:
+                    if morning_build:
+                        self._morning_in_turn()
                     reply = self.brain.respond(instruction)
                 except BrainUnavailable as e:
                     logger.warning("Directive skipped (brain unavailable): %s", e)
@@ -349,6 +352,15 @@ class ConversationManager:
                 if not text or text.startswith(TRANSPORT_FAILURE_PREFIXES):
                     return False, text
                 ok = True
+            if ok and morning_build and self.scheduler is not None and self.tools.is_current(self.day_plan):
+                db = self.scheduler.state_db
+                day = self.day_plan.target_date
+                if not morning.is_done(db, day):
+                    now = get_current_time(self.day_plan.day_start.tzinfo)
+                    morning.mark_done(db, day, now, "in_app")
+                    assistant = getattr(self.tools, "assistant", None)
+                    if assistant is not None:
+                        assistant.routines.set_up_elsewhere(day, now, "Plan today")
             if ok and promote_if_time and getattr(self.tools, "assistant", None) is not None:
                 from thirties_core import if_time
                 if if_time.on_plan_today(self.tools, promote_if_time) is not None:

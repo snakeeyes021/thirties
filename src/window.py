@@ -74,7 +74,8 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         self.day_view = DayView()
         self.day_view.set_actions(self._run_day_tool, self._request_replan, on_notice=self._toast,
                                   ongoing=self._ongoing, on_schedule_item=self._request_schedule_item,
-                                  on_decide_today=self._request_decide_today)
+                                  on_decide_today=self._request_decide_today, on_plan_today=self._request_plan_today)
+        self.day_view.agenda.day_planned = self._is_today_planned
         self.day_view.agenda.read_tool = lambda name, args: (self.conv_manager.execute_tool(name, args)
                                                              if self.conv_manager is not None else "")
         self.day_view.before.rows_provider = self._before_today  # the same records as the chat (11-06)
@@ -568,6 +569,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         *,
         promote_if_time: str = "",
         settle_leftover: str = "",
+        morning_build: bool = False,
     ) -> None:
         """Execute a UI directive silently via the active assistant on a worker thread."""
         if self.conv_manager is None:
@@ -583,6 +585,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
                     via="app_action",
                     promote_if_time=promote_if_time,
                     settle_leftover=settle_leftover,
+                    morning_build=morning_build,
                 )
             except Exception as e:
                 logger.warning("Background UI directive failed: %s", e)
@@ -604,6 +607,25 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             return False
 
         threading.Thread(target=worker, name="gui-directive", daemon=True).start()
+
+    def _is_today_planned(self) -> bool:
+        if self.conv_manager is None:
+            return True
+        if self.day_view.today is not None and self.current_date != self.day_view.today:
+            return True
+        from thirties_core import morning
+        return morning.is_done(self.scheduler.state_db, self.current_date)
+
+    def _request_plan_today(self) -> None:
+        """Build today's schedule silently through the background assistant."""
+        from thirties.views.agenda import request_plan_today
+        request_plan_today(
+            self.conv_manager,
+            self.config,
+            self._run_background_directive,
+            self._toast,
+            is_busy=self._directive_busy or getattr(self.chat_panel, "is_busy", False),
+        )
 
     def _request_replan(self) -> None:
         """Run Replan silently through the background assistant."""
