@@ -63,9 +63,10 @@ def _takes_time(span: EventSpan) -> bool:
 BEHIND_TITLE = "Not marked yet"
 BEHIND_TEXT = "Past their time with nothing said: not assumed done."
 REPLAN_DIRECTIVE = (
-    "UI action: Replan. Reorder remaining flexible items from now onward, deciding how to handle "
-    "unmarked past entries and tight stretches while keeping calendar appointments and bedtime intact. "
-    "Apply directly; reply with one brief confirmation."
+    "UI action: Replan today starting from the current block. Review every open entry — "
+    "both unmarked earlier items (unfinished routine steps or tasks still worth doing) and "
+    "upcoming flexible items — and lay out the remaining schedule while preserving calendar "
+    "appointments and sleep. Apply directly; reply concisely with the updated times."
 )
 
 

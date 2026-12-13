@@ -49,6 +49,8 @@ Before any tool call, think it through. This is never shown to the user.
   to what follows: `stay`, `shift` or `make_room`.
 - Before a bigger change (a `replan`, or making room across several items), you may run it with `dry_run: true` to
   see exactly what it would do, then decide or propose it.
+- When replanning mid-day, check both unmarked earlier items (unfinished routine steps or tasks still worth doing today)
+  and upcoming flexible items, then place them from now onward.
 - Read every report. `changed` is everything that moved. `conflicts_left` and `facts_broken` are now yours: fix
   them, ask about them, or tell the user.
 - `undo` takes back any change by its id, or the last one.

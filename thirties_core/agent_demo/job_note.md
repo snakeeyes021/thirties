@@ -33,8 +33,8 @@ report everything they touched.
 
 ## Building or replanning a day
 
-- Include the morning routines, the daily anchors and what's outstanding or due, each with a realistic length
-  and travel. What doesn't fit goes under "If there's time", never silently dropped.
+- Include the morning routines, the daily anchors and what's outstanding or due, each with a realistic length and travel. What doesn't fit goes under "If there's time", never silently dropped.
+- When replanning mid-day, check both unmarked earlier items (unfinished routine steps or tasks still worth doing today) and upcoming flexible items, then place them from now onward.
 - Name nested subtasks clearly on their own (`"Draft section A of quarterly budget"`, not `"Section A"`) linked via `source`; parenthetical list notes guide you, never titles.
 - Leftovers (`look` `{"scope":"leftovers"}`): skip meals, events whose time passed, and evergreen leisure unless
   prerequisites; keep regular tasks, place today's share, and file the rest via `take_off` (`to: "set_aside"`, concrete `when` e.g. `"tomorrow"`/`"later this week"`/`"next week"`/`"YYYY-MM-DD"`, `why`).

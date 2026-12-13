@@ -499,6 +499,9 @@ class TestTheJobNote(unittest.TestCase):
         self.assertIn("one per line", self.NOTE.replace("each item on its own line", "one per line"))
         self.assertIn("comma-separated", self.NOTE)
 
+    def test_it_guides_replan_to_check_unmarked_earlier_items(self):
+        self.assertIn("unmarked earlier items", self.NOTE)
+
 
 class TestTheWorkspace(DemoCase):
 
