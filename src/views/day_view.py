@@ -91,7 +91,7 @@ class DayView(Gtk.Box):
         self.on_plan_today = None
         self.agenda = AgendaPage(
             run_tool=lambda name, args: self.run_tool(name, args) if self.run_tool else "",
-            on_replan=lambda: self.on_replan() if self.on_replan else None,
+            on_replan=self._call_replan,
             on_schedule_item=lambda title: self.on_schedule_item(title) if self.on_schedule_item else None,
             on_plan_today=lambda: self.on_plan_today() if self.on_plan_today else None,
         )
@@ -125,6 +125,17 @@ class DayView(Gtk.Box):
                                     margin_top=6)
         self.append(switcher)
         self.append(self.stack)
+
+    def _call_replan(self, *, work_ended=None) -> None:
+        if self.on_replan is None:
+            return
+        if work_ended is not None:
+            try:
+                self.on_replan(work_ended=work_ended)
+                return
+            except TypeError:
+                pass
+        self.on_replan()
 
     def set_actions(self, run_tool, on_replan=None, on_notice=None, ongoing=None,
                     on_schedule_item=None, on_decide_today=None, on_plan_today=None) -> None:

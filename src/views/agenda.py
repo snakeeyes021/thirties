@@ -164,6 +164,19 @@ def replan_done_notice(before: Dict[str, tuple], manager) -> str:
     return f"Replanned today ({changed} changes)."
 
 
+def replan_directive(work_ended: Optional[datetime] = None) -> str:
+    """Directive for the Replan button (and for 'Work done, replan the day', with work's finish time)."""
+    if work_ended is None:
+        return REPLAN_DIRECTIVE
+    return (
+        f"UI action: Work ended at {format_clock(work_ended)}. "
+        "Replan today from after work onward. Review every open entry — "
+        "both unmarked earlier items (including anything that overlapped with work, unfinished routine steps, "
+        "or tasks still worth doing) and upcoming flexible items — and lay out the remaining schedule while "
+        "preserving calendar appointments and sleep. Apply directly; reply concisely with the updated times."
+    )
+
+
 def request_replan(
     manager,
     config,
@@ -171,6 +184,7 @@ def request_replan(
     notify: Callable[[str], None],
     *,
     is_busy: bool = False,
+    work_ended: Optional[datetime] = None,
 ) -> bool:
     """Dispatch Replan as a background directive."""
     if manager is None:
@@ -183,7 +197,7 @@ def request_replan(
         notify(f"Unable to replan: {why}" if why else "Unable to replan: assistant unavailable.")
         return False
     before = plan_snapshot(manager)
-    run_async(REPLAN_DIRECTIVE, "Replanning today…", lambda m: replan_done_notice(before, m))
+    run_async(replan_directive(work_ended), "Replanning today…", lambda m: replan_done_notice(before, m))
     return True
 
 
@@ -461,7 +475,7 @@ class AgendaPage(Gtk.ScrolledWindow):
         row.add_suffix(button)
         self.work_btn = button
         self.work_replan_btn = None
-        if kind == WORK_END:  # finishing, and the day replanned around it
+        if kind == WORK_END:  # finishing, and asking the assistant to replan
             again = Gtk.Button(label=WORK_END_REPLAN_LABEL, valign=Gtk.Align.CENTER, tooltip_text=WORK_END_REPLAN_TIP)
             again.add_css_class("flat")
             again.connect("clicked", lambda _b, k=kind: self._work(k, replan=True))
@@ -482,12 +496,20 @@ class AgendaPage(Gtk.ScrolledWindow):
 
     def _work(self, kind: str, replan: bool = False) -> None:
         from thirties_core.astronomy import get_current_time
-        from thirties_core.day_actions import work_call
+        from thirties_core.day_actions import WORK_END, work_call
         if self.run_tool is None:
             return
         now = get_current_time(self._tz)
-        result = self.run_tool(*work_call(kind, now, replan)) or ""
-        if not result.startswith(NOT_DONE):
+        result = self.run_tool(*work_call(kind, now)) or ""
+        if result.startswith(NOT_DONE):
+            return
+        if replan and kind == WORK_END:
+            if self.on_replan is not None:
+                try:
+                    self.on_replan(work_ended=now)
+                except TypeError:
+                    self.on_replan()
+        else:
             self.on_work_times(result)
 
     def _fill_not_yours(self, theirs: List[EventSpan], today: bool) -> None:

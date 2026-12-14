@@ -638,7 +638,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             is_busy=self._directive_busy or getattr(self.chat_panel, "is_busy", False),
         )
 
-    def _request_replan(self) -> None:
+    def _request_replan(self, *, work_ended=None) -> None:
         """Run Replan silently through the background assistant."""
         from thirties.views.agenda import request_replan
         request_replan(
@@ -647,6 +647,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             self._run_background_directive,
             self._toast,
             is_busy=self._directive_busy or getattr(self.chat_panel, "is_busy", False),
+            work_ended=work_ended,
         )
 
     def _request_schedule_item(self, title: str) -> None:

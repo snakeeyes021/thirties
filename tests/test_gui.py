@@ -431,6 +431,52 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual(len(toasts), 1)
         self.assertIn("no connection right now", toasts[0])
 
+    def test_work_done_replan_button_records_end_and_dispatches_assistant_replan(self) -> None:
+        from types import SimpleNamespace
+        from thirties.views.agenda import REPLAN_DIRECTIVE, replan_directive, request_replan
+        from thirties_core.plan_tools import PlanTools
+
+        plan, _ = self.sched.build_day_plan(DAY)
+        task = EventSpan("late-task", "Pack trail bag", at("16:00"), at("16:30"), SpanCategory.TASK)
+        plan.spans.append(task)
+        self.sched.state_db.upsert_span(task)
+        tools = PlanTools(plan, [], self.sched)
+        dispatched, toasts, hooked, calls = [], [], [], []
+        manager = SimpleNamespace(
+            brain=SimpleNamespace(inference_engine=MockInferenceEngine()),
+            brain_name="frontier",
+            day_plan=plan,
+        )
+        set_debug_time(at("16:40"))
+        view = DayView(plan)
+        view.set_actions(
+            lambda name, args: calls.append((name, args)) or tools.execute(name, args),
+            on_replan=lambda work_ended=None: request_replan(
+                manager, self.sched.config,
+                lambda prompt, pending, done, **kw: dispatched.append((prompt, pending, done, kw)),
+                toasts.append,
+                is_busy=False,
+                work_ended=work_ended,
+            ),
+        )
+        view.agenda.on_work_times = hooked.append
+        view.refresh_plan(plan, force=True)
+
+        with unittest.mock.patch("thirties_core.agent_demo.for_manager", return_value=False):
+            view.agenda.work_replan_btn.emit("clicked")
+
+        self.assertEqual(calls, [("log_day_times", {"work_ended": "4:40 PM"})])
+        self.assertEqual(hooked, [])
+        self.assertEqual(len(dispatched), 1)
+        self.assertEqual(dispatched[0][0], replan_directive(at("16:40")))
+        self.assertIn("4:40 PM", dispatched[0][0])
+        self.assertEqual(replan_directive(), REPLAN_DIRECTIVE)
+        # Work end is persisted, and Python did not move any other span
+        work = next(s for s in plan.spans if s.category == SpanCategory.WORK)
+        self.assertEqual(work.actual_end, at("16:40"))
+        still = next(s for s in plan.spans if s.id == "late-task")
+        self.assertEqual((still.start_dt, still.end_dt), (at("16:00"), at("16:30")))
+
     def test_deliver_action_note_sends_summary_without_desktop_popup(self) -> None:
         from types import SimpleNamespace
         from thirties_core.conversation import deliver_action_note

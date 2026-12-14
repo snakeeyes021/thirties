@@ -383,16 +383,30 @@ class AgendaLaneTests(unittest.TestCase):
         self.assertIsNone(agenda.work_btn)  # both said
         self.assertIsNone(agenda.work_replan_btn)
 
-    def test_finished_work_and_replan_asks_for_the_replan(self) -> None:
+    def test_finished_work_and_replan_routes_through_assistant_replan(self) -> None:
         from thirties_core.plan_tools import PlanTools
+        errand = EventSpan("after-work-errand", "Sketch fence layout", at("16:00"), at("16:30"), SpanCategory.TASK)
+        self.plan.spans.append(errand)
+        self.sched.state_db.upsert_span(errand)
         tools = PlanTools(self.plan, [], self.sched)
+        hooked, replans = [], []
         set_debug_time(at("16:20"))
-        self.view.set_actions(lambda name, args: self.calls.append((name, args)) or tools.execute(name, args), None)
-        self.view.agenda.on_work_times = lambda result: None
+        self.view.set_actions(
+            lambda name, args: self.calls.append((name, args)) or tools.execute(name, args),
+            on_replan=lambda: replans.append(True),
+        )
+        self.view.agenda.on_work_times = hooked.append
         self.view.refresh_plan(self.plan)
         agenda = self.view.agenda
         agenda.work_replan_btn.emit("clicked")
-        self.assertEqual(self.calls[-1], ("log_day_times", {"work_ended": "4:20 PM", "replan": True}))
+        # Records work end without Python replanning; leaves other spans untouched for the assistant
+        self.assertEqual(self.calls[-1], ("log_day_times", {"work_ended": "4:20 PM"}))
+        self.assertEqual(hooked, [])
+        self.assertEqual(replans, [True])
+        unchanged = next(s for s in tools.day_plan.spans if s.id == "after-work-errand")
+        self.assertEqual((unchanged.start_dt, unchanged.end_dt), (at("16:00"), at("16:30")))
+        work = next(s for s in tools.day_plan.spans if s.category == SpanCategory.WORK)
+        self.assertEqual(work.actual_end, at("16:20"))
 
     def test_the_agenda_has_no_energy_row(self) -> None:
         self.view.refresh_plan(self.plan)
