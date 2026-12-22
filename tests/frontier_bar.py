@@ -1,4 +1,4 @@
-"""The bar for the Frontier brain (ROADMAP C4, AGENTS.md §7 light): a frontier model handed the raw backlog.
+"""The bar for the Frontier brain (HISTORY C4, AGENTS.md §7 light): a frontier model handed the raw backlog.
 
 AGENTS.md §7 sets the bar: "a frontier model handed the raw backlog and asked to
 plan the day. Our harness should beat that." This measures that baseline, so the

@@ -146,7 +146,7 @@ The on-device SLM (Gemma 4-E4B) is *extremely* weak. A smaller copy of the front
 - Shared core and tool API rules (§4.1 rules 3 and 4) still hold, so the on-device brain can be brought up to the same tools later.
 - Development runs in parallel: several implementers at once, split by area so they don't share files, with one lead integrating. Testing runs in parallel too: many simulated days with agents as judges, and quick A/B comparisons judged by agents or the user.
 
-Both brains use the **same tool API** (`PlanTools`). The Frontier Brain shows in real use which tools are actually needed; the SLM Brain inherits exactly those. See `docs/ROADMAP.md` for sequencing and `docs/SLM_BRAIN.md` for the research design.
+Both brains use the **same tool API** (`PlanTools`). The Frontier Brain shows in real use which tools are actually needed; the SLM Brain inherits exactly those. See `docs/SLM_BRAIN.md` for the research design.
 
 ### 4.1. Rules for Working Across Brains
 1. **Never Cripple the Frontier Brain with SLM Constraints**: Leverage Gemini's massive reasoning capacity. Do not artificially truncate notes or limit backlog ingestion unless performance demands it. SLM scaffolding stays inside the SLM brain.
@@ -197,7 +197,7 @@ Thirties/
 ├── README.md                          # What Thirties is and what "working" means for the user
 ├── docs/
 │   ├── THE_LINE.md                    # Binding boundary: the assistant decides, the tools obey
-│   ├── ROADMAP.md                     # The single ordered backlog
+│   ├── HISTORY.md                     # What was decided and built up to 0.2, and why
 │   ├── SLM_BRAIN.md                   # Research design for the on-device SLM brain and its evals
 │   └── archive/                       # Superseded plans; history only, never instructions
 ├── src/                               # GTK4 / Libadwaita Desktop GUI (Presentation Client)
@@ -280,10 +280,9 @@ Evaluation output is written to `docs/eval_reports/`, which is gitignored. Commi
 - **A release is a ratchet, not "done":** safe, better than the last release, no worse anywhere. Every friction the user reports gets a tag, proposed by the agent and overruled by the user if they disagree:
   - **Blocker:** it harms the user's data (wrong Joplin writes, lost items, wrong stored times), it's worse than the last release, or it breaks the version's headline feature. Fixed before release.
   - **Polish:** in scope and small (hours). Fixed on the branch if cheap, else the next version.
-  - **Next:** new capability, a design question, or out of scope. Goes into ROADMAP.md for a later version.
+  - **Next:** new capability, a design question, or out of scope. Kept for a later version.
 - **A release is ready when:** there are no open blockers, the release check (invented days, base vs candidate, the bar in code) passes against the last release (requests met, user rating, zero internal text), and the test suite is green; there is no waiting period. Time box: about a week, after which what's there ships if those hold. A blocker found after a release is fixed on `develop` and released as a patch (`0.x.1`).
 - **The agent runs this process:** it tags frictions, tracks the 3-day clock, says when a version meets the bar, proposes the release, and tells the user what's theirs to do next.
-- **ROADMAP.md** names what each version contains; finished items are checked off there.
 - **Eval copies** (worktrees, `eval/*` branches) are local only and never pushed.
 - **Every reply that changes git ends with a status line:** the branch, the commits, whether they're pushed, and whether anything is running or scheduled.
 

@@ -1,4 +1,4 @@
-"""Context with each outcome (ROADMAP B7, AGENTS.md §7 light: "record context for learning later").
+"""Context with each outcome (HISTORY B7, AGENTS.md §7 light: "record context for learning later").
 
 When an outcome is logged (done, partly done, skipped), what surrounded it is
 stored with it: how full the day was, the gaps before and after, the nearby

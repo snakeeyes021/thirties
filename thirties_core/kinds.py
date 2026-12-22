@@ -1,6 +1,6 @@
 """What kind of item something is, and when it goes moot.
 
-**Kinds** (ROADMAP B2, 0.2 item 7):
+**Kinds** (HISTORY B2, 0.2 item 7):
 
 - **once**: done means finished. It's ticked in its list, and if it doesn't happen
   it rolls over and counts as put off.
@@ -16,7 +16,7 @@ daily, backlog → ongoing, the rest → once), else the obvious cases by wordin
 (meals and daily anchors → daily; "X dev", "X session", "work on X" → ongoing),
 else once. The model only says "done", "worked on it" or "finished for good".
 
-**Moot** (ROADMAP B4, 0.2 item 9): each item gets a point after which there's no
+**Moot** (HISTORY B4, 0.2 item 9): each item gets a point after which there's no
 sense doing it, offering it or asking about it:
 
 - a meal, at the next meal (a skipped breakfast isn't offered the next day, 10-29; a

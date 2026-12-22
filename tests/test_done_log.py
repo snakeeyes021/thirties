@@ -1,4 +1,4 @@
-"""Done items move out of their lists into the month's Done note, and undo moves them back (ROADMAP "Decided")."""
+"""Done items move out of their lists into the month's Done note, and undo moves them back (HISTORY "Decided")."""
 
 import unittest
 from datetime import timedelta

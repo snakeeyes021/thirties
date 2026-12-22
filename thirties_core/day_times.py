@@ -1,4 +1,4 @@
-"""Actual wake, sleep and work times (ROADMAP B6): what really happened to the day's envelopes.
+"""Actual wake, sleep and work times (HISTORY B6): what really happened to the day's envelopes.
 
 Sleep and Work are planned from the user's settings every day; what really
 happened was never recorded, so a late start or a long workday looked like a

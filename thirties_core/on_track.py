@@ -1,4 +1,4 @@
-"""How on track a period is: "how on track are we" at each horizon (ROADMAP C2).
+"""How on track a period is: "how on track are we" at each horizon (HISTORY C2).
 
 For a week, a month or a year that has a plan (items dropped into it, horizons.py), Python counts what's planned,
 what's done, what slipped and how much of the period is left, and says it in a line of plain words that names the

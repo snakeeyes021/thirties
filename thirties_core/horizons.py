@@ -1,4 +1,4 @@
-"""Planning across horizons: a day, a week, a month, a year (ROADMAP C2).
+"""Planning across horizons: a day, a week, a month, a year (HISTORY C2).
 
 The model (10-30): a day is a series of blocks that things are dropped into, a
 week a series of days, a month a series of weeks (or days), a year a series of

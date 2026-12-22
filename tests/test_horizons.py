@@ -1,4 +1,4 @@
-"""Planning across horizons (ROADMAP C2): periods, each item's horizon, week/month/year plans, candidates that
+"""Planning across horizons (HISTORY C2): periods, each item's horizon, week/month/year plans, candidates that
 bubble down, the tools, the planning sessions, the guesses, and sync."""
 
 import copy

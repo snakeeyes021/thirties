@@ -1,7 +1,7 @@
 """On-device model runtimes: one engine per process, small calls.
 
 The SLM brain uses exactly three things from a runtime, and nothing else (the model-neutral interface, so other
-small models can be measured against Gemma; ROADMAP "After 0.1", item 3):
+small models can be measured against Gemma; HISTORY "After 0.1", item 3):
 
 - ``json_call(system, user, schema)``: a JSON object matching a schema (constrained decoding), from a fresh
   conversation, so no history leaks between unrelated decisions;

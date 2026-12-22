@@ -465,7 +465,7 @@ def _times_in(text: str) -> set:
 
 
 def given_times(run: DayRun) -> set:
-    """Minute times Thirties didn't pick, as minutes after midnight (ROADMAP 0.2 item 29): what the user said (in
+    """Minute times Thirties didn't pick, as minutes after midnight (HISTORY 0.2 item 29): what the user said (in
     messages, in their lists, the script's work hours, and the time of each message, which is when a "done" with no
     time is stored), and calendar events' real times. Showing these is right (A13: real times are kept)."""
     script = run.script

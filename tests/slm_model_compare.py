@@ -1,4 +1,4 @@
-"""The on-device model spike: the same tasks on each small model, side by side (ROADMAP "After 0.1", item 3).
+"""The on-device model spike: the same tasks on each small model, side by side (HISTORY "After 0.1", item 3).
 
 Candidates are the catalog's (thirties_core/brains/slm/catalog.py): Gemma 4 E4B (the shipped one) and E2B through
 LiteRT-LM; Phi-4 Mini and Qwen3 (4B, and 8B where memory allows) through llama.cpp. Nothing here downloads a model:

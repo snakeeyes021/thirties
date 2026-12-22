@@ -1,6 +1,6 @@
 """Which local models can run the SLM brain on this device: speed, memory and parse accuracy.
 
-The spike for ROADMAP "After 0.1" item 3 (2026-10-30). Any GGUF model runs through
+The spike for HISTORY "After 0.1" item 3 (2026-10-30). Any GGUF model runs through
 llama.cpp's llama-server (prebuilt Vulkan release, user space, no install) behind
 LlamaServerRuntime, the same json_call / text_call / parser interface the brain uses;
 the app's own LiteRT-LM runtime runs .litertlm files for the baseline. Per model:

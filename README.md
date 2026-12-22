@@ -6,7 +6,7 @@ A personal assistant for your time. Thirties gathers your tasks and calendar int
 - Thirties is built around a private assistant that runs locally on your computer (Gemma, in development), and also supports cloud assistants in Preferences.
 - Connected so far: Joplin (tasks and notes) and GNOME Evolution Data Server (calendar). More connectors are planned.
 
-Read [`AGENTS.md`](./AGENTS.md) for the mission and architecture, and [`docs/ROADMAP.md`](./docs/ROADMAP.md) for what's next.
+Read [`AGENTS.md`](./AGENTS.md) for the mission and architecture.
 
 ## What "working" means
 
@@ -17,7 +17,7 @@ Thirties works when a real day runs like this without friction:
 3. **Evening, or next morning:** the assistant asks what actually happened, records it, and proposes where unfinished items should go in one batch.
 4. **Over weeks:** its suggestions get more realistic because it has learned how long things actually take you.
 
-All four steps are in place as of the MVP (2026-10-16); see `docs/ROADMAP.md`.
+All four steps are in place as of the MVP (2026-10-16).
 
 ## Running
 

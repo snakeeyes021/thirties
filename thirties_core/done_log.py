@@ -1,6 +1,6 @@
 """Where done items go: one Done note per month, in a "Thirties" notebook.
 
-Decided 2026-10-24 (ROADMAP "### Decided"): a done item moves out of its list into
+Decided 2026-10-24 (HISTORY "### Decided"): a done item moves out of its list into
 the month's Done note as one dated line naming the list it came from
 ("- [x] 2026-10-30: Return the library books (Errands/Admin)"), so lists hold only what's
 still to do (heavy principle 2: Thirties keeps the backend clean). Undo moves it

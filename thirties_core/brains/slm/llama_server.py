@@ -4,7 +4,7 @@ The SLM brain only uses three things from its runtime: ``json_call`` (a JSON obj
 matching a schema), ``text_call`` (a short free-text reply) and ``parser(system)``
 (a long-lived conversation that reuses the KV cache). This class offers exactly
 those, so any GGUF model llama.cpp can run (Gemma 4 12B/31B, Qwen, Phi) can stand
-in for Gemma E4B under LiteRT-LM. Spike of 2026-10-30 (ROADMAP "After 0.1" item 3);
+in for Gemma E4B under LiteRT-LM. Spike of 2026-10-30 (HISTORY "After 0.1" item 3);
 the harness that measures it is tests/model_spike.py.
 
 Decisions:

@@ -1,4 +1,4 @@
-"""House rules: how Thirties works by design, never a friction (AGENTS.md section 7, "Natural units"; ROADMAP 0.1).
+"""House rules: how Thirties works by design, never a friction (AGENTS.md section 7, "Natural units"; HISTORY 0.1).
 
 A simulated person is told these up front: they may say once that they would prefer otherwise, but none of it is a
 fault and it costs no trust or patience. A judge is told a complaint against one of them is no friction. Rules with a

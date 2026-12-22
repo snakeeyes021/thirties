@@ -2,7 +2,7 @@
 
 The brain only sees the runtime interface (``json_call``, ``text_call``, ``parser``; see runtime.py), so swapping
 the model is a matter of picking an entry here. Gemma 4 E4B is the default and the only one the app downloads.
-The others are for the spike (ROADMAP "After 0.1", item 3): their files are placed in the models folder by hand,
+The others are for the spike (HISTORY "After 0.1", item 3): their files are placed in the models folder by hand,
 nothing here downloads them, and they run through llama.cpp, the fallback where LiteRT-LM can't run a model.
 
 The choice, first that's set: the ``model`` argument; the ``THIRTIES_SLM_MODEL`` environment variable (for evals);

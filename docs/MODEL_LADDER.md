@@ -1,6 +1,6 @@
 # Local models for Thirties: the lay of the land
 
-Measured 11-02 to 11-04 on the dev laptop (RTX 3080 Ti Laptop, 16 GB; Intel Iris Xe; i7-12700H; 64 GB RAM). Raw rows: `docs/model_ladder/results.csv` (full runs, speed runs) and `docs/model_ladder/results_failfast.csv` (smokes and samples). App side: ROADMAP 0.3 item 23.
+Measured 11-02 to 11-04 on the dev laptop (RTX 3080 Ti Laptop, 16 GB; Intel Iris Xe; i7-12700H; 64 GB RAM). Raw rows: `docs/model_ladder/results.csv` (full runs, speed runs) and `docs/model_ladder/results_failfast.csv` (smokes and samples).
 
 ## What the test is
 
