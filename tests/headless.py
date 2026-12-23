@@ -104,15 +104,19 @@ def main(argv: list) -> int:
 
 def clean_up(tmp: Path) -> None:
     """Unmount what the session's own services left mounted in its runtime dir (its document portal, gvfs), then
-    delete it all. Only paths under ``tmp``: the user's own mounts are never touched."""
+    delete it all. Only paths under ``tmp``: the user's own mounts are never touched. While anything is still mounted
+    there, nothing is deleted, because the document portal's mount leads to the user's real files."""
+    def mounts() -> list:
+        points = [line.split()[1] for line in Path("/proc/self/mounts").read_text().splitlines()]
+        return [p for p in points if p.startswith(str(tmp) + "/")]
+
     for _ in range(20):
-        mounts = [line.split()[1] for line in Path("/proc/self/mounts").read_text().splitlines()
-                  if line.split()[1].startswith(str(tmp) + "/")]
-        for point in mounts:
+        for point in mounts():
             subprocess.call(["fusermount3", "-u", "-z", point], stderr=subprocess.DEVNULL)
-        shutil.rmtree(tmp, ignore_errors=True)
-        if not tmp.exists():
-            return
+        if not mounts():
+            subprocess.call(["rm", "-rf", "--one-file-system", "--", str(tmp)], stderr=subprocess.DEVNULL)
+            if not tmp.exists():
+                return
         time.sleep(0.25)
     print(f"headless: couldn't remove {tmp}", file=sys.stderr)
 
