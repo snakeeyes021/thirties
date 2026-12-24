@@ -41,6 +41,10 @@ NAMED_DAY_RE = re.compile(
     r"(?P<weekend>(?:this |the |over the )?weekend)|(?P<nextweek>next week)|"
     r"(?P<weekday>(?:next |this |on )?(?:monday|tuesday|tues|wednesday|thursday|thurs|friday|saturday|sunday))|"
     r"(?P<md>" + _MONTHS + r" \d{1,2}(?:st|nd|rd|th)?))\b", re.IGNORECASE)
+# the whole title is a meal ("Lunch", "Eat lunch"): naming one inside a to-do ("Plan the birthday dinner") isn't one
+_BARE_MEAL_RE = re.compile(
+    r"^\s*(?:(?:eat|have|grab)\s+)?(?:(?:a|an|the|my|some|quick|early|late)\s+)*"
+    r"(?:breakfast|brunch|lunch|dinner|supper)[\s.!]*$", re.IGNORECASE)
 
 
 def _week_start(pt: Any) -> str:
@@ -163,16 +167,14 @@ def window_unasked(pt: Any, window: dict, title: str, minutes: int = 30) -> dict
 
 
 def comes_back(a: Any, title: str, span: Any = None) -> bool:
-    """It comes round again by itself, by what's stored about it: a meal, a stored routine (with or without steps)
-    or one of its steps, an appointment or calendar event. A title that reads as time on something isn't taken for
-    a meal ("Practice the dinner toast")."""
-    from thirties_core import kinds
+    """It comes round again by itself, by what's stored about it: a stored routine (with or without steps) or one of
+    its steps, an appointment or calendar event; or its whole title is a meal."""
     from thirties_core.models import SpanCategory
     if span is not None and (span.source in ("calendar", "routine") or span.is_firm or span.is_envelope
                              or span.category not in (SpanCategory.ACTIVITY, SpanCategory.TASK)):
         return True
     words = title.strip()
-    if kinds.is_meal(title) and not (kinds.ONGOING_RE.match(words) or kinds.PROJECT_TIME_RE.match(words)):
+    if _BARE_MEAL_RE.match(words):
         return True
     if a is None:
         return False

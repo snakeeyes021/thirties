@@ -160,6 +160,33 @@ class SkippingAWordedOnlyCopy(TodayTestCase):
         self.assertNotIn(f"- [ ] {title}", self.body("n_today"), out)
         self.assertNotIn(title, self.body("n_quick"), out)
 
+    def test_a_to_do_that_only_mentions_a_meal_is_never_lost(self):
+        titles = ("Plan the birthday dinner", "Shop for Christmas dinner", "Dinner table: fix the leg")
+        for scope in ("notebook", "all"):
+            for title in titles:
+                for path in self.PATHS:
+                    with self.subTest(scope=scope, title=title, path=path):
+                        self.start(title, path, scope)
+                        out = self.skip(title, path)
+                        self.assertNotIn(title, self.body("n_today"))
+                        if scope == "notebook":
+                            self.assertIn(title, self.waiting(), out)
+                        else:
+                            self.assertTrue(title in self.body("n_quick") or title in self.waiting(), out)
+
+    def test_a_bare_meal_still_ends(self):
+        for scope in ("notebook", "all"):
+            for title in ("Lunch", "Dinner", "Breakfast", "Eat lunch", "Have breakfast", "Grab dinner"):
+                for path in self.PATHS:
+                    with self.subTest(scope=scope, title=title, path=path):
+                        self.start(title, path, scope)
+                        out = self.skip(title, path)
+                        self.assertEqual(self.waiting(), [], out)
+                        self.assertNotIn(f"- [ ] {title}", self.body("n_today"), out)
+                        # a drop box that covers everything files an If-there's-time line before it's skipped
+                        if not (scope == "all" and path == "if_time"):
+                            self.assertNotIn(title, self.body("n_quick"), out)
+
     def test_a_stored_routines_step_still_ends(self):
         from thirties_core.lists import ListCatalog
         def check(title, path):

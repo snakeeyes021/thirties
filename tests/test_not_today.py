@@ -182,13 +182,13 @@ class SkippedToDoTest(NotTodayBase):
 
 class SkippedEndsTest(NotTodayBase):
     def test_a_skipped_meal_simply_ends(self):
-        span = self.on_today_at("Riverside brunch", "9:45 AM")
-        self.say("we're giving the riverside brunch a miss", "log_outcome", {"event": span.id, "status": "skipped"})
-        self.assertNotIn("Riverside brunch", self.body("n_today"))
-        self.assertNotIn("riverside brunch", OpenPool(self.sched.state_db).all())  # it waits nowhere
+        span = self.on_today_at("Brunch", "9:45 AM")
+        self.say("we're giving brunch a miss", "log_outcome", {"event": span.id, "status": "skipped"})
+        self.assertNotIn("Brunch", self.body("n_today"))
+        self.assertNotIn("brunch", OpenPool(self.sched.state_db).all())  # it waits nowhere
         for day in (TOMORROW, SATURDAY, SUNDAY):
             self.assertEqual(self.ahead(day), [])
-            self.assertNotIn("Riverside brunch", self.morning(day))
+            self.assertNotIn("Brunch", self.morning(day))
 
     def test_a_skipped_routine_step_simply_ends(self):
         self.say("kiln check at 2:20", "put_routine", {"routine": "Kiln check", "parts": [
