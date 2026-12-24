@@ -1157,10 +1157,10 @@ def messages_group(ctx: SettingsContext) -> Adw.PreferencesGroup:
                                              "asleep or in a calendar event. Desktop notifications can be switched off "
                                              "in GNOME Settings → Apps → Thirties.")
     cfg = ctx.config()
-    levels = [("light", "Light: before calendar events", "A heads-up shortly before each calendar event"),
+    levels = [("heavy", "High: for every item", "When each thing starts, and a check-in after each one"),
               ("medium", "Medium: a few times a day", "What's planned at the start of each stretch of the day, and "
                                                       "one check-in at its end (plus heads-ups before calendar events)"),
-              ("heavy", "High: for every item", "When each thing starts, and a check-in after each one"),
+              ("light", "Light: before calendar events", "A heads-up shortly before each calendar event"),
               ("off", "Off: never", "Only the pings you ask for")]
     level = Adw.ComboRow(title="How often Thirties messages you",
                          model=Gtk.StringList.new([name for _, name, _ in levels]))

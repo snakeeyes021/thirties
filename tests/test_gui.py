@@ -1708,6 +1708,22 @@ class SetupAndPreferencesTests(unittest.TestCase):
         sorter.urgencies.assert_not_called()  # left for the background
         self.assertNotIn(private, " ".join(sent))  # a private note is hidden even on the very first run
 
+    def test_message_levels_read_from_most_to_least(self):
+        order = ("heavy", "medium", "light", "off")
+        for i, level in enumerate(order):
+            self.core.settings.set("assistant.message_level", level)
+            group = settings_rows.messages_group(settings_rows.SettingsContext(self.core))
+            row = _combo_rows(group)["How often Thirties messages you"]
+            names = [row.get_model().get_string(n) for n in range(row.get_model().get_n_items())]
+            self.assertEqual([x.split(":")[0] for x in names], ["High", "Medium", "Light", "Off"])
+            self.assertEqual(row.get_selected(), i)
+        for i, level in enumerate(order):
+            row.set_selected(i)
+            self.assertEqual(self.core.settings.get("assistant.message_level"), level)
+        self.core.settings.set("assistant.message_level", "not a level")
+        group = settings_rows.messages_group(settings_rows.SettingsContext(self.core))
+        self.assertEqual(_combo_rows(group)["How often Thirties messages you"].get_selected(), 1)  # Medium
+
     def test_what_a_reply_shows_after_a_change(self):
         from thirties_core.settings import SETTINGS
         group = settings_rows.messages_group(settings_rows.SettingsContext(self.core))
