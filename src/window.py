@@ -75,7 +75,8 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         self.day_view = DayView()
         self.day_view.set_actions(self._run_day_tool, self._request_replan, on_notice=self._toast,
                                   ongoing=self._ongoing, on_schedule_item=self._request_schedule_item,
-                                  on_decide_today=self._request_decide_today, on_plan_today=self._request_plan_today)
+                                  on_decide_today=self._request_decide_today, on_plan_today=self._request_plan_today,
+                                  run_tools=self._run_day_tools, routines=self._routine_namer)
         self.day_view.agenda.day_planned = self._is_today_planned
         self.day_view.agenda.read_tool = lambda name, args: (self.conv_manager.execute_tool(name, args)
                                                              if self.conv_manager is not None else "")
@@ -327,6 +328,13 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         ctx = assistant._kind_context()
         return lambda span: assistant.kind_of(span, ctx) == ONGOING
 
+    def _routine_namer(self):
+        """span -> the routine it's a step of, or None, from the routine notes as they are now."""
+        assistant = self.conv_manager.tools.assistant if self.conv_manager else None
+        if assistant is None:
+            raise LookupError("no assistant yet")
+        return assistant.routines.namer()
+
     # --- the Timeline page ---
 
     def _wire_timeline(self, page) -> None:
@@ -546,21 +554,26 @@ class ThirtiesWindow(Adw.ApplicationWindow):
 
     def _run_day_tool(self, name: str, args: dict) -> str:
         """A change made in the day view (a tap, a drag, Replan) goes through the same tools as the assistant."""
+        results = self._run_day_tools([(name, args)])
+        return results[0] if results else ""
+
+    def _run_day_tools(self, calls: list) -> list:
+        """The changes of one press, each through its tool, then one redraw and one sync."""
         if self.conv_manager is None:
-            return ""
+            return []
         from thirties_core.plan_tools import NOT_DONE
         from thirties_core.plan_log import caused_by
         self._local_changes += 1
         with caused_by("Day page"):  # the plan change log says "Day page drag" etc. (plan_log.py)
-            result = self.conv_manager.execute_tool(name, args)
-        if result.startswith(NOT_DONE):
-            self._toast(result.split(":", 1)[1].split(". Ask the user")[0].strip())
+            results = [self.conv_manager.execute_tool(name, args) for name, args in calls]
+        for refusal in dict.fromkeys(r for r in results if r.startswith(NOT_DONE)):
+            self._toast(refusal.split(":", 1)[1].split(". Ask the user")[0].strip())
         from thirties_core.media_sources import BOOK_DONE_NOTE
-        if BOOK_DONE_NOTE in result:  # a book finished from the Day page: the reminder, once, as a notice
+        if any(BOOK_DONE_NOTE in r for r in results):  # a book finished from the Day page: the reminder, once
             self._toast(BOOK_DONE_NOTE)
         self.day_view.refresh_plan(self.conv_manager.day_plan)
         self._push_sync()
-        return result
+        return results
 
     def _run_background_directive(
         self,

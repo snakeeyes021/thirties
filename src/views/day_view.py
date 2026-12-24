@@ -33,6 +33,7 @@ class DayView(Gtk.Box):
         # () -> (span -> bool): which items are ongoing (a done session reads "worked on"); the window gives the
         # assistant's reading (list roles, the user's word), read once per redraw. Until then, the wording.
         self.ongoing_provider = None
+        self.routine_provider = None  # () -> (span -> routine name or None); the window sets it
         self._ongoing = lambda span: kind_by_wording(span.title) == ONGOING
         self.set_hexpand(True)
         self.set_vexpand(True)
@@ -138,18 +139,22 @@ class DayView(Gtk.Box):
         self.on_replan()
 
     def set_actions(self, run_tool, on_replan=None, on_notice=None, ongoing=None,
-                    on_schedule_item=None, on_decide_today=None, on_plan_today=None) -> None:
+                    on_schedule_item=None, on_decide_today=None, on_plan_today=None, run_tools=None,
+                    routines=None) -> None:
         """``run_tool(name, args)`` runs a schedule tool (and refreshes); ``on_replan()`` asks the assistant to replan;
         ``on_schedule_item(title)`` asks the assistant in the background to schedule an 'If there's time' item today;
         ``on_decide_today(title)`` asks the assistant in the background to fit a Before today item onto today;
         ``on_plan_today()`` asks the assistant in the background to build today's initial schedule;
-        ``on_notice(text)`` shows a short result; ``ongoing()`` gives a span -> bool for ongoing items."""
+        ``on_notice(text)`` shows a short result; ``ongoing()`` gives a span -> bool for ongoing items;
+        ``run_tools([(name, args)])`` runs several with one refresh; ``routines()`` gives a span -> routine name."""
         self.run_tool, self.on_replan, self.on_schedule_item = run_tool, on_replan, on_schedule_item
         self.on_plan_today = on_plan_today
         self.agenda.on_notice = on_notice
         self.before.on_notice = on_notice
         self.before.on_decide_today = on_decide_today
         self.ongoing_provider = ongoing
+        self.agenda.run_tools = run_tools
+        self.routine_provider = routines
 
     def set_busy(self, key: tuple | None) -> None:
         """Spinner on the button whose action is running, on every page that has it; None once it's done."""
@@ -195,6 +200,7 @@ class DayView(Gtk.Box):
             return
         self._signature = signature
         self._read_kinds()
+        self._read_routines()
         now = self.live_now()
         self._now_thirty = thirty_of(now) if now else None
         self.agenda.refresh(day_plan, now)
@@ -263,6 +269,14 @@ class DayView(Gtk.Box):
             return self.agenda.paused()
         except Exception:  # never in the way of showing the day
             return ""
+
+    def _read_routines(self) -> None:
+        if self.routine_provider is None:
+            return
+        try:
+            self.agenda.routine_of = self.routine_provider()
+        except Exception:  # unnamed: the card just counts its items
+            self.agenda.routine_of = lambda span: None
 
     def _read_kinds(self) -> None:
         if self.ongoing_provider is None:

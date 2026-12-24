@@ -16,7 +16,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk, Pango
 
 from thirties_core.clock import format_clock, thirty_ceil, thirty_of
 from thirties_core.models import DayPlan, EventSpan, SpanCategory, SpanStatus
@@ -24,6 +24,10 @@ from thirties_core.plan_tools import NOT_DONE
 from thirties.views import busy
 
 Tool = Callable[[str, dict], str]  # run a schedule tool by name; returns its result
+
+# A card with two or more items to mark: one press for all of them
+ALL_DONE_TIP = "Mark all done"
+SKIP_ALL_TIP = "Skip all"
 
 # If there's time (if_time.py)
 IF_TIME_TITLE = "If there's time"
@@ -313,6 +317,10 @@ class AgendaPage(Gtk.ScrolledWindow):
                  on_plan_today: Optional[Callable[[], None]] = None) -> None:
         super().__init__(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.run_tool, self.on_replan, self.on_schedule_item = run_tool, on_replan, on_schedule_item
+        # [(name, args)] run together and redrawn once (set by the window); else one run_tool at a time
+        self.run_tools: Optional[Callable[[List[tuple]], Any]] = None
+        # span -> the name of the routine it's a step of, or None
+        self.routine_of: Callable[[EventSpan], Optional[str]] = lambda span: None
         self.on_plan_today = on_plan_today
         self.day_planned: Callable[[], bool] = lambda: True
         self.plan_today_btn: Optional[Gtk.Button] = None
@@ -685,6 +693,7 @@ class AgendaPage(Gtk.ScrolledWindow):
         read as one block, not separate items); items you can mark (now, behind, or next: done early) get ✓ and ✗."""
         markable = current or behind or ahead
         entries = []
+        marks: Dict[datetime, List[tuple]] = {}  # per card: (span, finished-now, row) for what has ✓ and ✗
         for s in sorted(spans, key=lambda s: (self._when(s), s.start_dt)):
             row = self._item_row(s)
             from thirties_core.others_events import marker  # whose calendar it's on (others_events.py)
@@ -701,10 +710,24 @@ class AgendaPage(Gtk.ScrolledWindow):
             if markable and _markable(s):
                 # done now: it finished at the click; done early (ahead): Thirties picks the times, on blocks (soak 3);
                 # a calendar event happened at its calendar time
-                row.add_suffix(self._outcome_button(s, "done", now if current and _flexible(s) else None))
-                row.add_suffix(self._outcome_button(s, "skipped", None))  # now is a block: skip one of it too
+                finished_now = now if current and _flexible(s) else None
+                pair = [self._outcome_button(s, "done", finished_now),
+                        self._outcome_button(s, "skipped", None)]  # now is a block: skip one of it too
+                # ✓ then ✗ on every row: a row that opens puts each new suffix before the last
+                for button in reversed(pair) if isinstance(row, Adw.ExpanderRow) else pair:
+                    row.add_suffix(button)
+                marks.setdefault(self._when(s), []).append((s, finished_now, row))
             entries.append((self._when(s), row))
-        self._add_blocks(group, entries)
+        headers = {}
+        for when, card in marks.items():
+            if len(card) < 2:
+                continue
+            headers[when] = self._block_header(card)
+            if any(isinstance(row, Adw.ExpanderRow) for _s, _f, row in card):
+                for _s, _f, row in card:  # rows that don't open keep the arrow's room, so the buttons line up
+                    if not isinstance(row, Adw.ExpanderRow):
+                        row.add_suffix(self._arrow_room())
+        self._add_blocks(group, entries, headers)
         if not spans:
             group.add(Adw.ActionRow(title="Nothing"))
 
@@ -724,8 +747,59 @@ class AgendaPage(Gtk.ScrolledWindow):
         row.add_row(detail)
         return row
 
-    def _add_blocks(self, group: Adw.PreferencesGroup, entries: List[tuple]) -> None:
-        """(time, row) pairs, in order, as one card per time with the time in the gutter."""
+    @staticmethod
+    def _arrow_room() -> Gtk.Widget:
+        """Empty room as wide as the arrow of a row that opens."""
+        room = Gtk.Image(icon_name="adw-expander-arrow-symbolic", margin_start=3)
+        room.set_opacity(0)
+        return room
+
+    def _block_header(self, marks: List[tuple]) -> Gtk.ListBoxRow:
+        """The slim row on top of a card with several items to mark: how many (and the routine, when they're all
+        its steps), with ✓ and ✗ for the lot, in line with each row's own. Only this card's items."""
+        names = set()
+        for span, _finished, _row in marks:
+            try:
+                names.add(self.routine_of(span))
+            except Exception:
+                names.add(None)
+        routine = names.pop() if len(names) == 1 else None
+        line = Gtk.Box(spacing=6, margin_start=12, margin_end=12)  # a row's own margins and spacing
+        label = Gtk.Label(label=f"{routine} · all {len(marks)}" if routine else f"All {len(marks)}", xalign=0,
+                          hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        label.add_css_class("caption-heading")
+        label.add_css_class("dim-label")
+        line.append(label)
+        buttons = []
+        for status, icon, tip in (("done", "object-select-symbolic", ALL_DONE_TIP),
+                                  ("skipped", "window-close-symbolic", SKIP_ALL_TIP)):
+            button = Gtk.Button(icon_name=icon, valign=Gtk.Align.CENTER, tooltip_text=tip)
+            button.add_css_class("flat")
+            button.add_css_class("circular")
+            button.update_property([Gtk.AccessibleProperty.LABEL], [tip])
+            button.connect("clicked", lambda _b, st=status: self._mark_all(marks, st))
+            line.append(button)
+            buttons.append(button)
+        if any(isinstance(row, Adw.ExpanderRow) for _s, _f, row in marks):
+            line.append(self._arrow_room())
+        header = Gtk.ListBoxRow(child=line, activatable=False, selectable=False)
+        header.add_css_class("agenda-block-header")
+        header.label, header.buttons = label, buttons  # read by the tests
+        return header
+
+    def _mark_all(self, marks: List[tuple], status: str) -> None:
+        calls = [("log_outcome", self._outcome_args(span, status, finished if status == "done" else None))
+                 for span, finished, _row in marks]
+        if self.run_tools is not None:
+            self.run_tools(calls)
+        elif self.run_tool:
+            for name, args in calls:
+                self.run_tool(name, args)
+
+    def _add_blocks(self, group: Adw.PreferencesGroup, entries: List[tuple],
+                    headers: Optional[Dict[datetime, Gtk.ListBoxRow]] = None) -> None:
+        """(time, row) pairs, in order, as one card per time with the time in the gutter. ``headers`` gives a
+        card its header row."""
         blocks: List[tuple] = []
         for when, row in entries:
             if blocks and blocks[-1][0] == when:
@@ -742,10 +816,13 @@ class AgendaPage(Gtk.ScrolledWindow):
             box.append(label)
             card = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, hexpand=True)
             card.add_css_class("boxed-list")
+            header = (headers or {}).get(when)
+            if header is not None:
+                card.append(header)
             for row in rows:
                 card.append(row)
             box.append(card)
-            box.when_text, box.rows = label.get_label(), rows  # read by the tests
+            box.when_text, box.rows, box.header = label.get_label(), rows, header  # read by the tests
             group.add(box)
 
     def _fill_done(self, spans: List[EventSpan]) -> None:
@@ -804,14 +881,19 @@ class AgendaPage(Gtk.ScrolledWindow):
         button.add_css_class("flat")
         button.add_css_class("circular")
         def clicked(_b):
-            args = {"event": span.id, "status": status}
-            if finished_now is not None:  # it's happening now: it finished at the click
-                from thirties_core.astronomy import get_current_time
-                args["finished"] = format_clock(get_current_time(span.start_dt.tzinfo))
+            args = self._outcome_args(span, status, finished_now)
             if self.run_tool:
                 self.run_tool("log_outcome", args)
         button.connect("clicked", clicked)
         return button
+
+    @staticmethod
+    def _outcome_args(span: EventSpan, status: str, finished_now: Optional[datetime]) -> Dict[str, Any]:
+        args = {"event": span.id, "status": status}
+        if finished_now is not None:  # it's happening now: it finished at the click
+            from thirties_core.astronomy import get_current_time
+            args["finished"] = format_clock(get_current_time(span.start_dt.tzinfo))
+        return args
 
     def _on_replan(self, _btn) -> None:
         if self.on_replan is not None:

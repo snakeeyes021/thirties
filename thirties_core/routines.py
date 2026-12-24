@@ -716,6 +716,31 @@ class RoutineTools:
         steps = {s.lower() for s in self.steps(note)}
         return {step_key(i) for p in self.book().get(note["id"]).parts for i in p["items"] if step_key(i) not in steps}
 
+    def namer(self) -> Callable[[Any], Optional[str]]:
+        """span -> the name of the routine it's a step of, or None: by the note line it's linked to, else by the
+        step's wording (a step the user places with the routine included) when only one routine has it. The routine
+        notes are read once, here."""
+        from thirties_core.item_ids import line_ids
+        by_id: Dict[str, str] = {}
+        by_words: Dict[str, set] = {}
+        for note in self.a._routines():
+            name = note["title"].strip()
+            for step in self.raw_steps(note):
+                by_words.setdefault(step_key(step), set()).add(name)
+                if self.db is not None:
+                    by_id.update({i: name for i in line_ids(self.db, note["id"], step)})
+            for extra in self.known_extras(note):
+                by_words.setdefault(extra, set()).add(name)
+
+        def name_of(span) -> Optional[str]:
+            if span.source == "calendar" or span.category == SpanCategory.CALENDAR:
+                return None
+            if span.task_id in by_id:
+                return by_id[span.task_id]
+            names = by_words.get(step_key(span.title), set())
+            return next(iter(names)) if len(names) == 1 else None
+        return name_of
+
     def daily_titles(self) -> set:
         """Titles that happen again by themselves (anchors, routines and their extra steps): they never carry over
         to the next day, and yesterday's copies leave the Today note."""
