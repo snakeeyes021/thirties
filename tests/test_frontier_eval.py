@@ -79,6 +79,9 @@ IDEAL = {
           'CALL change {"item": "Pack gym bag", "start": "17:30"}'),
         r('Shifted the current block and everything after it later by 30 minutes.'),
     ],
+    "what_if_question_no_mutation": [
+        r('Yes, moving guitar practice to 5:00 PM would clash with Call brother. Want me to change anything?'),
+    ],
 }
 
 
@@ -96,7 +99,7 @@ class TestFrontierEvalScenarios(unittest.TestCase):
 
     def test_doing_nothing_fails_scenarios_that_need_changes(self) -> None:
         silent = [r("Okay!")] * 3
-        needs_change = [s for s in SCENARIOS if s.id != "suggestion_no_mutation"]
+        needs_change = [s for s in SCENARIOS if s.id not in ("suggestion_no_mutation", "what_if_question_no_mutation")]
         for scn in needs_change:
             with self.subTest(scenario=scn.id):
                 self.assertTrue(run_scenario(scn, "scripted", engine=MockInferenceEngine(silent)).failures)

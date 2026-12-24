@@ -295,6 +295,17 @@ SCENARIOS: List[Scenario] = [
             occupied_by("20:15", "open"),
         ],
     ),
+    Scenario(
+        "what_if_question_no_mutation",
+        "Asking a hypothetical 'what if' question about moving an item must not modify the plan.",
+        now="09:00",
+        setup=[
+            ("add_event", {"title": "Call brother", "start": "5:00 PM", "end": "5:30 PM"}),
+            ("add_event", {"title": "Guitar practice", "start": "7:00 PM", "end": "7:30 PM"}),
+        ],
+        turns=["If I moved guitar practice to 5pm, would it clash with anything?"],
+        checks=[no_changes()],
+    ),
 ]
 
 
