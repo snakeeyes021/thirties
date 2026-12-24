@@ -116,6 +116,9 @@ def _item_view(span: EventSpan, plan: DayPlan, fx: Facts, shares: Dict[str, List
         "mark": mark,
         "status": span.status.value,
     }
+    if span.start_dt.date() > plan.target_date:
+        d["after_midnight"] = True
+        d["date"] = span.start_dt.date().isoformat()
     if span.actual_start is not None:
         d["started_at"] = fmt_hhmm(span.actual_start)
     if span.expected_end is not None:

@@ -61,11 +61,11 @@ class TestPlacedAfterMidnight(LateNightCase):
         self.assertNotIn(STEP, [x.title for x in missed_items(t.day_plan, at("12:12", 1))])
 
     def test_a_usual_time_just_before_sunrise_still_starts_the_day(self):
-        start, _ = self.t.assistant.routines._spot(self.t.day_plan, "06:30", at("06:00"))
+        start, _ = self.t.assistant.routines._spot(self.t.day_plan, {"at": "06:30"}, at("06:00"))
         self.assertEqual(start, at("07:00"))
 
     def test_from_4_am_it_is_the_morning(self):
-        start, _ = self.t.assistant.routines._spot(self.t.day_plan, "04:00", at("06:00"))
+        start, _ = self.t.assistant.routines._spot(self.t.day_plan, {"at": "04:00"}, at("06:00"))
         self.assertEqual(start, at("07:00"))
 
     def test_a_typed_2_am_in_an_evening_part_is_late_that_night(self):
@@ -84,3 +84,23 @@ class TestCalendarAfterMidnight(LateNightCase):
         plan, _ = sched.build_day_plan(DAY)
         self.assertIn(FILM, [r.title for r in sections(plan, at("12:12"))["next"]])
         self.assertNotIn(FILM, [s.title for s in missed_items(plan, at("12:12"))])
+
+    def test_look_and_context_mark_after_midnight_items_clearly_at_noon(self):
+        from thirties_core.verbs import run as run_verb
+        from thirties_core.verbs.envelope import VerbContext
+
+        set_debug_time(at("12:12"))
+        film = event("film", "02:00", "03:30", FILM)
+        film.start_dt, film.end_dt = at("02:00", 1), at("03:30", 1)
+        sched = DeterministicScheduler(config=self.sched.config, state_db=self.sched.state_db,
+                                       calendar_engine=MockCalendarEngine([film]))
+        plan, _ = sched.build_day_plan(DAY)
+        ctx = VerbContext(scheduler=sched, origin="assistant", brain="test")
+        unmarked = run_verb("look", {"scope": "unmarked"}, ctx)
+        self.assertTrue(unmarked["ok"])
+        self.assertNotIn(FILM, [i["title"] for i in unmarked["data"]["items"]])
+        whole = run_verb("look", {"scope": "plan"}, ctx)
+        self.assertTrue(whole["ok"])
+        row = next(i for i in whole["data"]["items"] if i["title"] == FILM)
+        self.assertTrue(row.get("after_midnight"))
+        self.assertEqual(row.get("date"), (DAY + timedelta(days=1)).isoformat())

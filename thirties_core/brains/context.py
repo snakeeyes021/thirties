@@ -251,7 +251,8 @@ def _day_row(span: Any, plan: Any, fx: Any, shares: Dict[str, List[str]], tasks_
     if past:
         marks += " " + _STATUS_MARK.get(span.status.value, f"[{span.status.value}]")
     line = f" → l:{span.task_id}" if span.task_id and HEX16.match(span.task_id) else ""
-    return (f"p:{span.id} {fmt_hhmm(span.start_dt)}–{fmt_hhmm(span.end_dt)} {span.title} {marks}"
+    overnight = " (after midnight)" if span.start_dt.date() > plan.target_date else ""
+    return (f"p:{span.id} {fmt_hhmm(span.start_dt)}–{fmt_hhmm(span.end_dt)}{overnight} {span.title} {marks}"
             f"{_fact_text(view, span, due_today)}{line}")
 
 
