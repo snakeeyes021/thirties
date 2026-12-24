@@ -191,6 +191,13 @@ class FreeTimeFollowsWhatHappened(Case):
         self.log(work_ended="7:20 PM")
         self.assertEqual(self.t.open_windows(after=at("18:30"))[0][0], at("19:30"))
 
+    def test_on_site_work_window_follows_early_finish(self):
+        from thirties_core.on_site import works
+        self.finish_early()
+        spans = works(self.t.day_plan)
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].end_dt, at("16:00"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -103,8 +103,10 @@ def _stored_plan(ctx: VerbContext, day: date):
     """The day's clock plus the spans already stored for it. Unlike building the day, this writes nothing (it does
     not lay down the day's default Work/Sleep), so the report lists only what the verb itself changed."""
     plan = _bounds(ctx, day)
-    from thirties_core.day_edges import load_spans
-    load_spans(ctx.scheduler.state_db, plan)
+    from thirties_core.day_edges import canvas_start, load_spans
+    gen = ctx.scheduler.config.general
+    next_start = canvas_start(gen, day + timedelta(days=1))[0]
+    load_spans(ctx.scheduler.state_db, plan, next_start, opens=canvas_start(gen, day)[1])
     return plan
 
 

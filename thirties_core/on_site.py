@@ -104,9 +104,9 @@ def _db(pt: "PlanTools"):
 
 
 def works(plan: "DayPlan") -> List["EventSpan"]:
-    """The day's work, as planned (not skipped)."""
+    """The day's work, as it happened or is planned (not skipped)."""
     from thirties_core.models import SpanCategory, SpanStatus
-    return sorted((s for s in plan.spans if s.category == SpanCategory.WORK and s.status != SpanStatus.SKIPPED),
+    return sorted((s for s in plan.as_happened().spans if s.category == SpanCategory.WORK and s.status != SpanStatus.SKIPPED),
                   key=lambda s: s.start_dt)
 
 
