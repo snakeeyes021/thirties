@@ -408,6 +408,12 @@ class AgendaLaneTests(unittest.TestCase):
         work = next(s for s in tools.day_plan.spans if s.category == SpanCategory.WORK)
         self.assertEqual(work.actual_end, at("16:20"))
 
+    def test_agenda_section_names_stand_alone(self) -> None:
+        self.view.refresh_plan(self.plan)  # 5:10 PM: the lunch is past with nothing said
+        groups = self.view.agenda.groups
+        self.assertEqual(groups["behind"].get_title(), "Not marked yet")
+        self.assertEqual({k: g.get_description() or "" for k, g in groups.items()}, {k: "" for k in groups})
+
     def test_the_agenda_has_no_energy_row(self) -> None:
         self.view.refresh_plan(self.plan)
         self.assertFalse(hasattr(self.view.agenda, "energy_row"))
@@ -602,6 +608,7 @@ class DaysAheadTests(unittest.TestCase):
         planned = [r.get_title() for r in _rows(agenda.groups["plan"])]
         self.assertNotIn("Shed clear-out", planned)  # never a planned item
         self.assertEqual(agenda.groups["drafts"].get_title(), "Pencilled in")
+        self.assertEqual(agenda.groups["drafts"].get_description() or "", "")
 
     def test_and_on_the_timeline_as_marks_not_cards(self) -> None:
         self.view.refresh_plan(self.plan)

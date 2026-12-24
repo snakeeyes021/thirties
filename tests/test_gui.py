@@ -806,8 +806,7 @@ class DayViewTests(unittest.TestCase):
         view.before.rows_provider = lambda: {"keep": [], "drop": [], "archive": [], "restore": ["Old thing", "Kite"]}
         view.refresh_plan(self.plan)
         group = view.before.groups["restore"]
-        self.assertEqual((group.get_title(), group.get_description()),
-                         ("Taken off your lists earlier", "Put any of these back on their lists?"))
+        self.assertEqual((group.get_title(), group.get_description() or ""), ("Taken off your lists earlier", ""))
         view.before.buttons[("restore", "Old thing", "put_back")].emit("clicked")
         view.before.buttons[("restore", "Kite", "leave")].emit("clicked")
         view.before.buttons[("restore", "leave_all")].emit("clicked")
@@ -823,6 +822,7 @@ class DayViewTests(unittest.TestCase):
                                              "ask": [{"title": "Re-pot the fern", "why": "missed 3 days running"}]}
         view.refresh_plan(self.plan)
         self.assertIn("ask", view.before.groups)
+        self.assertEqual(view.before.groups["ask"].get_description() or "", "")
         labels = [view.before.buttons[("still", "Re-pot the fern", c)].get_label() for c in ("keep", "park", "drop")]
         self.assertEqual(labels, ["Keep for this week", "Park for later", "Drop"])
         view.before.buttons[("still", "Re-pot the fern", "park")].emit("clicked")
@@ -1546,6 +1546,9 @@ class ProfileDialogTests(unittest.TestCase):
                                      load_lists=lambda: (notes, tasks))
         page = dialog.lists_page
         page.reload()
+        groups = _rows_of_type(page.page, Adw.PreferencesGroup)
+        self.assertEqual([g.get_title() for g in groups], ["Tasks"])  # no blurb above the notebooks
+        self.assertEqual([g.get_description() or "" for g in groups], [""])
         errands = page.note_rows["n1"]
         self.assertEqual(errands.get_subtitle(), "List · guessed · 2 items")
         self.assertEqual(page.note_rows["n2"].get_subtitle(), "Not sorted yet")
@@ -1569,6 +1572,9 @@ class ProfileDialogTests(unittest.TestCase):
         dialog = ProfileMemoryDialog(None, None, on_changed=lambda: changes.append(1), routines=lambda: routines)
         page = dialog.routines_page
         page.reload()
+        groups = _rows_of_type(page.page, Adw.PreferencesGroup)
+        self.assertEqual([(g.get_title(), g.get_description() or "") for g in groups],
+                         [("Routines", ""), ("Daily anchors", "")])
         morning = page.routine_rows["Studio opening"]
         self.assertEqual(morning.get_subtitle(), "Every day · 9:00 AM and 3:00 PM")
         self.assertEqual(morning.part_rows[1]["steps"].get_text(), ", ".join(SECOND))

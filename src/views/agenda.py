@@ -35,7 +35,6 @@ IF_TIME_WEEK = "Later this week"
 IF_TIME_SKIP = "Skip"
 # The days ahead, pencilled in (week_draft.py): a draft, not the plan
 DRAFT_TITLE = "Pencilled in"
-DRAFT_TEXT = "A draft for this day. It firms up that morning, and takes no time until then."
 # Not yours today (not_yours.py)
 NOT_YOURS_TITLE = "Not yours today"
 NOT_YOURS_HIDE = "Hide for today"
@@ -62,7 +61,6 @@ def _takes_time(span: EventSpan) -> bool:
 
 
 BEHIND_TITLE = "Not marked yet"
-BEHIND_TEXT = "Past their time with nothing said: not assumed done."
 REPLAN_DIRECTIVE = (
     "UI action: Replan today starting from the current block. Review every open entry — "
     "both unmarked earlier items (unfinished routine steps or tasks still worth doing) and "
@@ -364,8 +362,8 @@ class AgendaPage(Gtk.ScrolledWindow):
         if out and self.on_notice:
             self.on_notice(out)
 
-    def _group(self, key: str, title: str, description: str = "") -> Adw.PreferencesGroup:
-        group = Adw.PreferencesGroup(title=title, description=description)
+    def _group(self, key: str, title: str) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title=title)
         self.page.add(group)
         self.groups[key] = group
         return group
@@ -453,7 +451,7 @@ class AgendaPage(Gtk.ScrolledWindow):
             self._fill(self._group("plan", "The plan"), [s for s in spans if s.status == SpanStatus.PLANNED], now)
             self._fill_drafts(plan)
             if unreported:  # still to sort out, there too
-                self._fill(self._group("behind", BEHIND_TITLE, BEHIND_TEXT), unreported, now, behind=True)
+                self._fill(self._group("behind", BEHIND_TITLE), unreported, now, behind=True)
             self._fill_done(spans)
             self._fill_not_yours(theirs, today=False)
             return
@@ -463,7 +461,7 @@ class AgendaPage(Gtk.ScrolledWindow):
         # a calendar event too: past its time with nothing said, it waits here rather than vanish from the day
         behind = [s for s in unmarked_spans(spans, block) if _markable(s)]
         if behind:  # first: being behind is common, and these are what to sort out
-            self._fill(self._group("behind", BEHIND_TITLE, BEHIND_TEXT), behind, now, behind=True)
+            self._fill(self._group("behind", BEHIND_TITLE), behind, now, behind=True)
         current = [s for s in spans if thirty_of(s.start_dt) <= block < _block_end(s) and s.status == SpanStatus.PLANNED
                    and not (s.is_envelope and not s.start_dt <= now < s.end_dt)]
         group = self._group("now", "Now")
@@ -675,7 +673,7 @@ class AgendaPage(Gtk.ScrolledWindow):
             row.add_css_class("pencilled")
             entries.append((thirty_of(start), row))
         if entries:
-            group = self._group("drafts", DRAFT_TITLE, DRAFT_TEXT)
+            group = self._group("drafts", DRAFT_TITLE)
             self._add_blocks(group, entries)
             for box in _children(group):
                 if hasattr(box, "when_text"):

@@ -59,11 +59,6 @@ class ListsPage(Gtk.Stack):
         if not notes:
             self.set_visible_child_name("empty")
             return
-        intro = Adw.PreferencesGroup(description=(
-            "What each note is for, and how pressing each item is. Thirties guesses (marked “guessed”); what you "
-            "choose here sticks. Nothing is written into your notes."))
-        self.page.add(intro)
-        self._groups.append(intro)
         roles, urgencies = self.catalog.roles(), self.catalog.urgencies()
         by_note: Dict[str, List[TaskItem]] = {}
         for t in tasks:

@@ -24,16 +24,13 @@ from thirties.views.agenda import GUTTER, assistant_available, short_clock
 KEEP_TITLE, KEEP_HINT = "Keep", ""
 DROP_TITLE, DROP_HINT = "Drop", "Proposed. Applied by itself after today unless you say otherwise."
 RESTORE_TITLE = "Taken off your lists earlier"
-RESTORE_HINT = "Put any of these back on their lists?"
 RESTORE_PUT_BACK, RESTORE_LEAVE, RESTORE_LEAVE_ALL = "Put back", "Leave off", "Leave all off"
 ARCHIVE_TITLE, ARCHIVE_HINT = "Archive", ""
 EMPTY = "Nothing left from before."
 ASK_TITLE = "Still want these?"
-ASK_HINT = "Missed several days running, so Thirties stopped offering them. Asked once."
 ASK_LABELS = {"keep": "Keep for this week", "park": "Park for later", "drop": "Drop", "break": "Break It Down"}
 # put off several times (break_down.py): break it into smaller pieces, or keep it as it is
 OFFER_TITLE = "Put off several times"
-OFFER_HINT = "Smaller pieces can be easier to start."
 OFFER_LABELS = {"break": "Break It Down", "keep": "Keep as It Is"}
 BROKEN_NOTE = "{title} stays off the plan until it has pieces. Send the message in the chat for a few first steps."
 BREAK_ASK = "Help me break {title} into a few small first steps."  # written in the chat box, for the user to send
@@ -201,7 +198,7 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
             offers = []
         choices = ("keep", "park", "drop") + (("break",) if self.offers_provider is not None else ())
         if ask:  # the one question about what's been missed several days running (backoff.py)
-            group = self._group("ask", ASK_TITLE, ASK_HINT)
+            group = self._group("ask", ASK_TITLE)
             for r in ask:  # the title and why on top, the choices on a line of their own under them
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=10, margin_bottom=8,
                               margin_start=12, margin_end=12)
@@ -225,7 +222,7 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
                 card.append(Gtk.ListBoxRow(child=box, activatable=False))
                 group.add(card)
         if offers:  # put off several times: break it down, or keep it as it is (each asked once)
-            group = self._group("offers", OFFER_TITLE, OFFER_HINT)
+            group = self._group("offers", OFFER_TITLE)
             for o in offers:
                 row = Adw.ActionRow(title=GLib.markup_escape_text(title_of(o["title"])))
                 buttons = []
@@ -238,7 +235,7 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
                 line = self._with_buttons(row, buttons)
                 group.add(row if line is None else self._card(row, line))
         if restore:  # shown once: items taken off their lists earlier, each can go back
-            group = self._group("restore", RESTORE_TITLE, RESTORE_HINT)
+            group = self._group("restore", RESTORE_TITLE)
             for title in restore:
                 row = Adw.ActionRow(title=GLib.markup_escape_text(title_of(title)))
                 buttons = []

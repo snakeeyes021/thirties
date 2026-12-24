@@ -75,9 +75,7 @@ class RoutinesPage(Gtk.Stack):
             self.set_visible_child_name("empty")
             return
         routines = rp.routine_rows(tools)
-        group = Adw.PreferencesGroup(title="Routines", description=(
-            "Each morning Thirties puts the day's routines on the plan by itself. Mark a note as a routine in "
-            "Lists; set here how often it repeats and where its parts go."))
+        group = Adw.PreferencesGroup(title="Routines")
         if not routines:
             group.add(Adw.ActionRow(title="No routines yet", subtitle="Mark a note of steps as a routine in Lists."))
         for row in routines:
@@ -202,9 +200,7 @@ class RoutinesPage(Gtk.Stack):
     # --- anchors ---
 
     def _anchors_group(self, tools) -> Adw.PreferencesGroup:
-        group = Adw.PreferencesGroup(title="Daily anchors", description=(
-            "Things on no list that happen at about the same time (meals, feeding a pet). They go on the plan by "
-            "themselves."))
+        group = Adw.PreferencesGroup(title="Daily anchors")
         offer = Gtk.Button(label="Offer the defaults again", valign=Gtk.Align.CENTER)
         offer.add_css_class("flat")
         group.set_header_suffix(offer)
