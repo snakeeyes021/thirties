@@ -9,12 +9,12 @@ Python keeps the facts; the model decides what they mean for each item:
 - **An away period** (``set_away``, ``end_away``): start and end (the last day away), an optional time back on
   that last day, the place and a note, both in the user's own words. Python never reads the user's message to make
   one: the model records it with the tool.
-- **What pauses** (``pause_while_away``): the model names the routines, daily anchors and items that can't happen
+- **What pauses** (``pause_while_away``): the model names the routines and items that can't happen
   while the user is away; things they can do anywhere stay. A pause lasts exactly as long as its period: ending the
   period early ends the pauses with it, and the first morning back everything plans as usual again.
 - **The facts** (``prompt_section``, ``morning_facts``): while a day is inside a period (or one starts within the
   week), the turn and the morning are told so plainly, with what's paused and what isn't yet.
-- **Never planned while paused**: the morning set-up leaves paused routines and anchors off (routines.py), the
+- **Never planned while paused**: the morning set-up leaves paused routines off (routines.py), the
   morning proposal leaves paused items out (day_proposal.py), and no bell or check-in goes out for them
   (background.py).
 - **Said once**: the first morning inside a period says, in one plain line, that the user is away until when
@@ -64,11 +64,11 @@ AWAY_TOOL_SPECS: List[Dict[str, Any]] = [
     },
     {
         "name": "pause_while_away",
-        "description": "Pause routines, daily anchors (meals and the like) or items for the user's time away: "
+        "description": "Pause routines (meals and the like too) or items for the user's time away: "
                        "they aren't planned, rung or asked about on those days, and come back by themselves the "
                        "first day back. Only what can't happen away from home; what the user can do anywhere "
                        "stays. keep: names to take off the paused list (they said they'll still do it).",
-        "parameters": {"names": "A list of routines, anchors or items to pause, by their names.",
+        "parameters": {"names": "A list of routines or items to pause, by their names.",
                        "keep": "A list of paused names that should go on after all."},
         "required": [],
     },
@@ -118,7 +118,7 @@ def _norm(text: str) -> str:
 
 
 def paused_on(db, name: str, day: date) -> bool:
-    """``name`` (a routine, an anchor, an item, or one of a paused routine's steps) is paused on ``day``."""
+    """``name`` (a routine, an item, or one of a paused routine's steps) is paused on ``day``."""
     p = on(db, day)
     if p is None or not name:
         return False
@@ -211,17 +211,13 @@ def mark_said(db, day: date) -> None:
 
 
 def _candidates(assistant, p: Dict[str, Any], day: date) -> List[str]:
-    """Names the model can still pause: routine notes, daily anchors and the day's planned items."""
+    """Names the model can still pause: routines and the day's planned items."""
     paused = {_norm(x.get("name", "")) for x in p.get("paused") or []}
     out: List[str] = []
     try:
-        out += [n["title"] for n in assistant._routines()]
+        out += [n["title"] for n in assistant.routines.everything()]
     except Exception as e:
         logger.warning("Couldn't list the routines: %s", e)
-    try:
-        out += [a.title for a in assistant.routines.book().anchors()]
-    except Exception as e:
-        logger.warning("Couldn't list the anchors: %s", e)
     try:
         daily = assistant.routines.daily_titles()
         from thirties_core.models import SpanStatus
@@ -260,7 +256,7 @@ def facts(assistant, day: Optional[date] = None) -> str:
         lines.append("Free time on a day away gets only what suits where they are: nothing that needs home (house "
                      "errands, shopping for home, chores), and while visiting or on holiday, none of their lists' "
                      "items or projects unless they ask. An empty day away is a good day. A list item kept off "
-                     "today simply stays where it is; pausing covers routines and anchors only.")
+                     "today simply stays where it is; pausing covers routines only.")
     return "AWAY FROM HOME\n" + "\n".join(lines)
 
 
@@ -389,7 +385,7 @@ def end_away(pt, cancel: Any = None, **_: Any) -> str:
 
 
 def _back_on_today(pt) -> List[str]:
-    """Today's routines and anchors that were left off for the time away, put on now where there's still time."""
+    """Today's routines that were left off for the time away, put on now where there's still time."""
     assistant = getattr(pt, "assistant", None)
     if assistant is None or pt.scheduler is None or not pt.is_current(pt.day_plan):
         return []
@@ -401,7 +397,6 @@ def _back_on_today(pt) -> List[str]:
     saved, r.placing = pt.day_plan, True
     try:
         r._place_routines(plan, pt._now(), state)
-        r._place_anchors(plan, pt._now(), state)
     except Exception as e:
         logger.warning("Couldn't put today's routines back: %s", e)
     finally:
@@ -410,10 +405,10 @@ def _back_on_today(pt) -> List[str]:
 
 
 def _resolve(pt, name: str) -> Dict[str, Any]:
-    """A name the model gave, as a paused entry: a routine (with its steps), an anchor, or an item."""
+    """A name the model gave, as a paused entry: a routine (with its steps, if it has any), or an item."""
     assistant = pt.assistant
     from thirties_core.step_times import key as step_key
-    for note in assistant._routines():
+    for note in assistant.routines.everything():
         if step_key(note["title"]) == step_key(name):
             book = assistant.routines.book()
             rec = book.get(note["id"], note["title"])
@@ -424,15 +419,12 @@ def _resolve(pt, name: str) -> Dict[str, Any]:
         for step in assistant.routines.steps(note):
             if step_key(step) == step_key(name):
                 return {"kind": "step", "name": step, "keys": [step_key(step)]}
-    for a in assistant.routines.book().anchors():
-        if a.key == name.strip().lower():
-            return {"kind": "anchor", "name": a.title, "keys": [step_key(a.title)]}
     task = assistant._exact_task(name)
     if task is not None:
         return {"kind": "item", "name": task.title, "keys": [step_key(task.title)]}
     if any(step_key(s.title) == step_key(name) for s in pt.day_plan.spans if not s.is_envelope):
         return {"kind": "item", "name": name.strip(), "keys": [step_key(name)]}
-    raise _err(f"No routine, anchor or item is called {name!r}.")
+    raise _err(f"No routine or item is called {name!r}.")
 
 
 def _as_list(value: Any) -> List[str]:

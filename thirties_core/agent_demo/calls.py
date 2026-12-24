@@ -70,7 +70,8 @@ QUERY_VALUE_BYTES = 8_000_000  # sqlite's own cap on one value, so a made-up gia
 # (settings.py "secret:" keys) and where the shield keeps its list of private lines (backlog.PRIVATE_KEY)
 # Closed to query_state: the device's own settings, and the tables that keep old copies of list text by no note id
 # (the write queue's operations, item facts, the plan's change log), which a filter by note couldn't clean
-HIDDEN_TABLES = frozenset({"local_settings", "joplin_outbox", "item_facts", "plan_changes"})
+HIDDEN_TABLES = frozenset({"local_settings", "joplin_outbox", "item_facts", "plan_changes",
+                           "daily_anchors"})  # daily_anchors: read once into routine_plans, out of date since
 # What a query may read besides the app's own tables: the schema, and sqlite's JSON helpers for the JSON columns.
 # Nothing else, so none of sqlite's built-in views of the raw file (sqlite_dbpage) reads round the hidden tables.
 SQLITE_READABLE = frozenset({"sqlite_master", "sqlite_schema", "sqlite_temp_master", "json_each", "json_tree"})

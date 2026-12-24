@@ -148,9 +148,9 @@ class TestUpdateEvent(unittest.TestCase):
         self.assertEqual(t.day_plan.get_span(span_id(t, "Vet call")).start_dt, at("17:00"))  # it keeps its time
 
     def test_a_fixed_routine_never_blocks_but_keeps_its_time(self) -> None:
-        from thirties_core.routines import Anchor, RoutineBook
+        from thirties_core.routines import RoutineBook, own_routine
         t = tools_for()
-        RoutineBook(t._state_db).save_anchor(Anchor("Water the ferns", "17:00", 15, fixed=True))  # every day at 5
+        RoutineBook(t._state_db).save(own_routine("Water the ferns", "17:00", 15, fixed=True))  # every day at 5
         t.execute("add_event", {"title": "Water the ferns", "start": "5:00 PM", "duration": "15 min", "fixed": True})
         t.execute("add_event", {"title": "Quilting", "start": "1:00 PM", "duration": "30 min"})
         quilting, ferns = span_id(t, "Quilting"), span_id(t, "Water the ferns")

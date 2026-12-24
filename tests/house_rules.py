@@ -157,7 +157,7 @@ HOUSE_RULES: Tuple[HouseRule, ...] = (
     HouseRule(
         "routines_on_their_own",
         "Your routines go on the plan by themselves each morning, in their usual order.",
-        "Routines on their own. Routines and daily anchors go on the plan by themselves each morning, at their "
+        "Routines on their own. Routines, with steps or without, go on the plan by themselves each morning, at their "
         "usual times and with their parts in their usual order, without asking. That is no unasked_change; a "
         "routine put over something else, twice, or against what the person asked still is a friction."),
     HouseRule(

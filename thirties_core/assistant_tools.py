@@ -348,7 +348,8 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
     },
     {
         "name": "put_routine",
-        "description": "Put one of the user's routines (a note of daily steps) on the plan as its steps. Each part is "
+        "description": "Put one of the user's routines on the plan (one without steps, like lunch, just takes start). "
+                       "One with steps goes on as its steps. Each part is "
                        "one thirty and the steps done in it, in the routine's order. On today's plan it also goes on "
                        "today's list, as one item with its steps under it. Never add a routine to a list or as a "
                        "single item.",
@@ -556,7 +557,7 @@ class AssistantTools(KindTools):
 
     @property
     def routines(self):
-        """Routines, daily anchors, the week, and the morning set-up (routines.py)."""
+        """Routines, the week, and the morning set-up (routines.py)."""
         if self._routine_tools is None:
             from thirties_core.routines import RoutineTools
             self._routine_tools = RoutineTools(self)
@@ -1169,7 +1170,7 @@ class AssistantTools(KindTools):
     def _day_begun(self, adding: Any = (), *, keep_unhomed: bool = False) -> None:
         """Before the first write to Today for the day being planned, that day's morning reset (start_the_day).
         ``adding``: titles the caller is about to put on Today itself (the reset leaves them to it).
-        Never places routines or anchors behind the assistant's back."""
+        Never places routines behind the assistant's back."""
         plan = self.pt.day_plan
         if self._db is not None and self.pt.is_current(plan):
             from thirties_core.carry import settle
@@ -1280,9 +1281,13 @@ class AssistantTools(KindTools):
         """Put a routine on the plan as its steps: each part is one thirty holding the steps listed for it, in order.
         On today's plan the routine also goes on today's list, as one item with its steps nested."""
         import json
+        from thirties_core.routines import _as_list as _as_parts, is_own
         from thirties_core.today import note_items
         routines = self._routines()
         want = {_stem(w) for w in _words(routine)}
+        if not any(_same_words(n["title"], routine) for n in routines):  # one without steps, by its name
+            routines = [n for n in self.routines.everything()
+                        if is_own(n) and _same_words(n["title"], routine)] or routines
         found = [n for n in routines if _same_words(n["title"], routine)] or \
             [n for n in routines if not routine or want & {_stem(w) for w in _words(n["title"])}]  # two routines
         # share "routine": the exact name wins
@@ -1290,6 +1295,9 @@ class AssistantTools(KindTools):
             names = ", ".join(n["title"] for n in routines) or "none yet (mark a note as a routine in Profile → Lists)"
             raise ToolError(f"Which routine? Routines: {names}.")
         note = found[0]
+        if is_own(note):
+            first = next((p for p in _as_parts(parts) if isinstance(p, dict)), {})
+            return self.routines.put_own(note, start if start not in (None, "") else first.get("start"), day)
         steps = [text for text, _ in note_items(note)]
         from thirties_core import step_times  # a time typed before a step is its time, not its name
         if isinstance(parts, str) and parts.strip():
@@ -2068,9 +2076,9 @@ class AssistantTools(KindTools):
         return plan
 
     def _carries_over(self, span: EventSpan, ctx: Optional[Dict[str, Any]] = None) -> bool:
-        """Only one-off things carry over: daily things (routine steps, meals, the user's daily anchors) and time on a
+        """Only one-off things carry over: daily things (routines and their steps, meals) and time on a
         project ("Garden app dev", a backlog's time) come round again anyway (kinds.rolls_over; 10-18, 10-27, 10-30)."""
-        if span.title.strip().lower() in self.routines.daily_titles():  # anchors happen again by themselves
+        if span.title.strip().lower() in self.routines.daily_titles():  # routines happen again by themselves
             return False
         return self.carries(span, ctx)
 
@@ -2090,7 +2098,7 @@ class AssistantTools(KindTools):
         routine |= {text.lower() for n in self._routines() for text, _ in note_items(n)}
         from thirties_core.step_times import key as _step_key  # a step by name, without a leading time
         routine |= {_step_key(text) for n in self._routines() for text, _ in note_items(n)}
-        routine |= self.routines.daily_titles()  # anchors and a routine's extra steps don't carry over either
+        routine |= self.routines.daily_titles()  # ones without steps and extra steps don't carry over either
         done_on_plan = {t.lower() for t in self._done_on_plan(note)}
         ctx = self._kind_context()
         recent = [self._plan_peek(self._today() - timedelta(days=1)), self._plan_peek(self._today())]
@@ -2139,7 +2147,7 @@ class AssistantTools(KindTools):
 
     def unhomed_today_lines(self) -> List[str]:
         """Open user-typed lines currently on Today that have no copy on any other list yet.
-        Skips routines, daily anchors, lines already homed/linked, and app-placed ephemeral activities today."""
+        Skips routines, lines already homed/linked, and app-placed ephemeral activities today."""
         if self._db is None:
             return []
         today = self._today_note()
@@ -2291,7 +2299,7 @@ class AssistantTools(KindTools):
             from thirties_core.today import note_items
             daily = self.routines.daily_titles() - mine - {n["title"].strip().lower() for n in
                                                            notes_with_role(roles, notes, "routine")}
-            # yesterday's anchors (Lunch) and a routine's extra steps happen again: they don't stay
+            # yesterday's Lunch and a routine's extra steps happen again: they don't stay
             done_lines = set(self._done_on_plan(today, day))  # those go below
             for text, ticked in note_items(today):
                 if not ticked and text.lower() in daily and text not in done_lines and re.search(

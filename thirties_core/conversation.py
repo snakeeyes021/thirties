@@ -607,7 +607,7 @@ class ConversationManager:
 
     def _morning_in_turn(self) -> bool:
         """The user's first message of the day (the morning not done yet): run the morning reset and hand due
-        routines, anchors, and read-only morning facts to the model so it plans the day while answering."""
+        routines and read-only morning facts to the model so it plans the day while answering."""
         from thirties_core import morning
         db = self.scheduler.state_db if self.scheduler is not None else None
         if db is None or not self.tools.is_current(self.day_plan) or morning.is_done(db, self.day_plan.target_date):

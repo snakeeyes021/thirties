@@ -331,11 +331,15 @@ VERB_SPECS: List[Dict[str, Any]] = [
     {
         "name": "routine",
         "read_only": False,
-        "description": "Routines, daily anchors, and usual work/sleep week: set, skip, place, anchor, or week.",
+        "description": "Routines: anything that repeats, with steps or without (lunch, feeding a pet, a walk every other day, a morning routine). set makes or changes one in a single call; one without steps needs no note. Also list, place, skip, remove, and week for the usual work/sleep hours.",
         "schema": _write_schema({
-            "op": {"type": "string", "enum": ["set", "skip", "place", "anchor", "week"]},
-            "name": {"type": "string"},
-            "repeat": {"type": "string"},
+            "op": {"type": "string", "enum": ["set", "list", "place", "skip", "remove", "week", "anchor"], "description": "anchor is an older form of set."},
+            "name": {"type": "string", "description": "Which routine. With set, a name that isn't one yet makes a new one without steps."},
+            "repeat": {"type": "string", "description": "How often: 'every day', 'every other day', 'every 12 days', 'weekdays', 'work days', 'days off', 'Mon and Thu', 'on request'. Every N days counts from the last time it was done."},
+            "at": {"type": "string", "description": "Its usual time (set), or the time to put it at (place): 24-hour HH:MM, or 'wake' with set."},
+            "after": {"type": "string", "description": "With set, instead of at: what it comes right after, by name (e.g. 'Lunch'). Add at only if that has no usual time."},
+            "minutes": _MIN,
+            "fixed": {"type": "boolean", "description": "Whether its time is fixed (it never slides) or can move."},
             "last_done": _DAY,
             "confirm": {"type": "boolean"},
             "fallback": {"type": "string"},
@@ -348,6 +352,7 @@ VERB_SPECS: List[Dict[str, Any]] = [
                     "type": "object",
                     "properties": {
                         "start": _TIME,
+                        "after": {"type": "string"},
                         "steps": {"type": "array", "items": {"type": "string"}},
                     },
                 },

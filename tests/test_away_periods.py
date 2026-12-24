@@ -116,7 +116,7 @@ class TestMorningsAway(AwayCase):
         self.assertIn("Free time on a day away gets only what suits where they are", facts)
         self.assertIn("nothing that needs home", facts)
         self.assertIn("none of their lists' items or projects unless they ask", facts)
-        self.assertIn("pausing covers routines and anchors only", facts)
+        self.assertIn("pausing covers routines only", facts)
         # the day before the trip only hears what's coming, not how to plan a day away
         self.assertNotIn("Free time on a day away", away_periods.facts(self.t.assistant, DAY))
 

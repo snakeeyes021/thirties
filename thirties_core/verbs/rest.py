@@ -10,7 +10,8 @@ Every one of them does exactly what its arguments say and nothing else:
   explicit arguments or separate calls.
 
 Handlers are `v_<verb>(args, ctx, *, undo_id, dry_run)`. Reads (`period` with op `show` or `candidates`) return
-`{"data": {...}}`; writes return `{"notes": [...], "extra_conflicts": [...], "not_done": [...]}`. The report's
+`{"data": {...}}`, and so does `routine` with op `list`; writes
+return `{"notes": [...], "extra_conflicts": [...], "not_done": [...]}`. The report's
 `changed` list is built by the scope from what was actually written.
 """
 
@@ -315,28 +316,37 @@ class _RoutineRun:
     # --- routines and their notes ---
 
     def routine_note(self, name: str) -> Dict[str, Any]:
-        roles = self.lists.roles()
-        notes = [n for n in self.lists._all_notes() if (roles.get(str(n.get("id"))) or {}).get("role") == "routine"]
+        from thirties_core.routines import is_own
+        notes = self.routine_notes()
         found = [n for n in notes if str(n.get("title") or "").strip().lower() == str(name).strip().lower()]
-        if len(found) == 1:
-            return found[0]
-        raise VerbError(ERR_UNKNOWN_ID, f"No routine called {name!r}.",
-                        candidates=[{"id": f"n:{n['id']}", "title": n.get("title", "")} for n in notes[:5]])
+        if len([n for n in found if not is_own(n)]) == 1 or len(found) == 1:
+            return found[0]  # one with steps first
+        raise VerbError(ERR_UNKNOWN_ID, f"No routine called {name!r}.", candidates=self._named(notes))
+
+    @staticmethod
+    def _named(notes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        from thirties_core.routines import is_own
+        return [{**({} if is_own(n) else {"id": f"n:{n['id']}"}), "title": n.get("title", "")} for n in notes[:10]]
 
     def routine_notes(self) -> List[Dict[str, Any]]:
+        """Every routine: the notes of the ones with steps, then the ones without, each as a note with no lines."""
+        from thirties_core.routines import note_of
         roles = self.lists.roles()
-        return [n for n in self.lists._all_notes() if (roles.get(str(n.get("id"))) or {}).get("role") == "routine"]
+        return ([n for n in self.lists._all_notes() if (roles.get(str(n.get("id"))) or {}).get("role") == "routine"]
+                + [note_of(r) for r in self.book().own()])
 
     def place_note(self) -> Dict[str, Any]:
-        """The routine `place` names; with no name, the only routine there is (more than one needs a name)."""
+        """The routine `place` names; with no name, the only one with steps (more than one needs a name)."""
+        from thirties_core.routines import is_own
         name = str(self.a.get("name") or "").strip()
         if name:
             return self.routine_note(name)
         notes = self.routine_notes()
-        if len(notes) == 1:
-            return notes[0]
+        with_steps = [n for n in notes if not is_own(n)]
+        if len(with_steps) == 1:
+            return with_steps[0]
         raise VerbError(ERR_BAD_ARGS, "routine(op='place') needs 'name'.",
-                        candidates=[{"id": f"n:{n['id']}", "title": n.get("title", "")} for n in notes[:5]])
+                        candidates=self._named(notes))
 
     @staticmethod
     def steps(note: Dict[str, Any]) -> List[str]:
@@ -353,48 +363,84 @@ class _RoutineRun:
         return RoutineBook(self.db)
 
     def normalize_parts(self, note: Dict[str, Any], parts: List[Dict[str, Any]], plan: Any) -> List[Dict[str, Any]]:
+        from thirties_core.routines import follow, part_of
         from thirties_core.step_times import clean_title, key as step_key
         by_text = {s.lower(): s for s in self.steps(note)}
         out: List[Dict[str, Any]] = []
         for part in parts:
             names = part.get("steps") or part.get("items") or list(by_text.values())
             items = [by_text.get(step_key(str(n)), clean_title(str(n))) for n in names if str(n).strip()]
-            start = str(part.get("start") or "").strip()
-            if not items or not start:
-                raise _bad("Each part needs 'start' (HH:MM) and its steps.")
+            start, after = str(part.get("start") or "").strip(), str(part.get("after") or "").strip()
+            if not items or not (start or after):
+                raise _bad("Each part needs 'start' (HH:MM) or 'after', and its steps.")
             if start.startswith("wake") and _STEP_AT_RE.match(start):
                 at = start
             else:
-                at = _floor30(_parse_at(start, plan))
-            out.append({"items": items, "at": at, "fallback": str(part.get("fallback") or "")})
+                at = _floor30(_parse_at(start, plan)) if start else ""
+            if after:
+                after, at = _call(follow, self.book(), plan, after, at)
+            out.append(part_of(items, at, str(part.get("fallback") or ""), after))
         return out
 
     # --- set ---
 
     def op_set(self) -> None:
-        from thirties_core.routines import describe_repeat, parse_repeat
+        from thirties_core.routines import note_of, own_routine, parse_repeat
         a = self.a
-        note = self.routine_note(a["name"])
+        name = str(_need(a, "name", "routine(op='set')")).strip()
+        repeat = _call(parse_repeat, a["repeat"], self.gen) if a.get("repeat") else None
+        try:
+            note = self.routine_note(name)
+        except VerbError:
+            if not (repeat or a.get("at") or a.get("after")):  # nothing says how it goes: not a new one
+                raise
+            note = note_of(own_routine(name))
+            others = [n["title"] for n in self.routine_notes()]
+            self.notes.append(f"{name} is a new routine, without steps."
+                              + (f" The others: {', '.join(others)}." if others else ""))
+        self._set(note, repeat)
+
+    def _set(self, note: Dict[str, Any], repeat: Optional[Dict[str, Any]]) -> None:
+        from thirties_core.routines import describe_repeat, time_text
+        from thirties_core.step_times import key as step_key
+        a = self.a
         book = self.book()
         r = book.get(str(note["id"]), str(note.get("title") or ""))
         today = _today(self.ctx)
         plan = _bounds(self.ctx, today)
         said = []
-        if a.get("repeat") not in (None, ""):
-            r.repeat = _call(parse_repeat, a["repeat"], self.gen)
+        if r.own:
+            r.removed = False
+            r.repeat = r.repeat or {"every": "day"}
+        if repeat:
+            r.repeat = repeat
             said.append(f"it repeats {describe_repeat(r.repeat)}")
         if a.get("last_done") not in (None, ""):
             r.last_done = _day(self.ctx, a["last_done"]).isoformat()
             said.append(f"last done {r.last_done}")
         if a.get("parts"):
-            r.parts, r.placement_source = self.normalize_parts(note, a["parts"], plan), "user"
+            new = self.normalize_parts(note, a["parts"], plan)
+            if r.own and (len(new) > 1 or {step_key(i) for i in new[0]["items"]} != {step_key(r.title)}):
+                raise _bad(f"{r.title} has no steps. One with steps needs a note with them, given the routine role.")
+            r.parts, r.placement_source = new, "user"
             said.append("its usual placement")
+        elif a.get("at") or a.get("after"):
+            r.parts, r.placement_source = [self._timed_part(note, r, plan)], "user"
+            said.append(f"its usual time, {time_text(r.parts[0])}")
         elif a.get("confirm"):
             r.parts, r.placement_source = self._from_plan(note, r, _stored_plan(self.ctx, today)), "user"
             if not r.parts:
                 raise _bad(f"{note['title']} isn't on {today.isoformat()}'s plan, so there's no placement to keep. "
                            "Give parts.")
             said.append("today's placement as the usual one")
+        if a.get("minutes"):
+            if not r.own:
+                raise _bad(f"{r.title} has steps: each part of it is one half hour.")
+            r.minutes = parse_minutes(a["minutes"])
+            said.append(f"it takes {r.minutes} min")
+        if a.get("fixed") is not None:
+            r.fixed = bool(a["fixed"])
+            said.append("its time is fixed" if r.fixed else "its time can move")
         if a.get("fallback") not in (None, ""):
             fb = a["fallback"] if isinstance(a["fallback"], list) else [a["fallback"]]
             if not r.parts:
@@ -403,9 +449,27 @@ class _RoutineRun:
                 p["fallback"] = str(fb[k] if k < len(fb) else fb[-1]).strip()
             said.append("where a missed part goes")
         if not said:
-            raise _bad("Say what to record: repeat, last_done, parts, confirm or fallback.")
+            raise _bad("Say what to record: repeat, at, after, minutes, fixed, last_done, parts, confirm or fallback.")
         book.save(r)
-        self.notes.append(f"Stored for {note['title']}: " + ", ".join(said) + ". Nothing on the plan changed.")
+        self.notes.append(f"Stored for {note['title']}: " + ", ".join(said) + ". Nothing on the plan changed."
+                          + ("" if r.parts or r.schedule.get("every") == "asked" else " It has no usual time yet."))
+
+    def _timed_part(self, note: Dict[str, Any], r: Any, plan: Any) -> Dict[str, Any]:
+        """The one part of a routine whose usual time is given by itself ('at', 'after')."""
+        from thirties_core.routines import follow, part_of
+        from thirties_core.step_times import key as step_key
+        if len(r.parts) > 1:
+            raise _bad(f"{r.title} has {len(r.parts)} parts: give parts, each with its start.")
+        old = r.parts[0] if r.parts else part_of(self.steps(note), "")
+        at, after = str(self.a.get("at") or "").strip(), str(self.a.get("after") or "").strip()
+        if at and not (at.startswith("wake") and _STEP_AT_RE.match(at)):
+            start = _parse_at(at, plan)
+            at = start.strftime("%H:%M") if r.own else _floor30(start)
+        if after:
+            if step_key(after) == step_key(r.title):
+                raise _bad(f"{r.title} can't come after itself.")
+            after, at = _call(follow, self.book(), plan, after, at)
+        return part_of(old["items"], at, old.get("fallback", ""), after)
 
     def _from_plan(self, note: Dict[str, Any], r: Any, plan: Any) -> List[Dict[str, Any]]:
         from thirties_core.step_times import key as step_key
@@ -423,7 +487,7 @@ class _RoutineRun:
     # --- skip ---
 
     def op_skip(self) -> None:
-        from thirties_core.routines import next_due
+        from thirties_core.routines import last_done_on, next_due
         from thirties_core.step_times import key as step_key
         a = self.a
         note = self.routine_note(a["name"])
@@ -456,7 +520,7 @@ class _RoutineRun:
         self.notes.append(f"Marked {len(steps)} planned step(s) of {note['title']} skipped on {day.isoformat()}.")
         upcoming = None
         try:
-            upcoming = next_due(r, day, self.gen, None)
+            upcoming = next_due(r, day, self.gen, last_done_on(self.db, note, r, self.gen))
         except Exception:
             upcoming = None
         if upcoming:
@@ -477,9 +541,12 @@ class _RoutineRun:
     def op_place(self) -> None:
         from thirties_core import step_times
         from thirties_core.item_ids import line_id, line_ids
-        from thirties_core.routines import RoutineTools
+        from thirties_core.routines import RoutineTools, is_own
         a = self.a
         note = self.place_note()
+        if is_own(note):
+            self._place_own(note)
+            return
         day = _day(self.ctx, a.get("day"))
         plan = _stored_plan(self.ctx, day)
         parts_in = a.get("parts")
@@ -538,7 +605,10 @@ class _RoutineRun:
         plan.spans.sort(key=lambda s: s.start_dt)
         if not placed:
             self.notes.append(f"{note['title']} is already on the plan; nothing was placed.")
+        fixed = self.book().get(str(note["id"])).fixed
         for sp in placed:
+            if fixed:
+                self._fix(sp)
             self._overlap(plan, sp, overlap)
         from thirties_core import half_hours
         self.notes.extend(half_hours.notes([s for s in placed if s.id not in at_own_time], lambda s: True))
@@ -553,7 +623,7 @@ class _RoutineRun:
         if a.get("learn"):
             book = self.book()
             r = book.get(str(note["id"]), str(note.get("title") or ""))
-            if r.placement_source == "user":
+            if r.placement_source == "user" or (r.fixed and r.parts):
                 self.notes.append("User-confirmed usual placement kept unchanged.")
             else:
                 new = self.normalize_parts(note, [{"start": p["start"], "steps": p["items"]} for p in parts], plan)
@@ -562,6 +632,48 @@ class _RoutineRun:
                 self.notes.append("Stored placement as default.")
         if moving:
             self.notes.append(f"Moved {len(moving)} step(s) of {note['title']} that were already planned.")
+
+    def _fix(self, sp: EventSpan) -> None:
+        from thirties_core.verbs import plan as v_plan
+        v_plan.set_fixed(self.ctx, sp, True, v_plan.Facts(self.ctx))
+
+    def _place_own(self, note: Dict[str, Any]) -> None:
+        """A routine without steps goes on as one item, at the time given, else at its usual one. Placing it again
+        moves it."""
+        from thirties_core.routines import part_of, part_start
+        from thirties_core.step_times import key as step_key
+        from thirties_core.verbs import plan as v_plan
+        a, book = self.a, self.book()
+        r = book.get(note["id"], note["title"])
+        day = _day(self.ctx, a.get("day"))
+        plan = _stored_plan(self.ctx, day)
+        given = (a.get("parts") or [{}])[0]
+        at = a.get("at") or given.get("start") or ""
+        start = _parse_at(at, plan) if at else part_start(book, plan, r.parts[0]) if r.parts else None
+        if start is None:
+            raise _bad(f"{r.title} has no usual time yet: give 'at' (HH:MM).")
+        there = [s for s in plan.spans if step_key(s.title) == step_key(r.title) and not s.is_envelope
+                 and s.source != "calendar"]
+        if any(s.status == SpanStatus.DONE for s in there):
+            self.notes.append(f"{r.title} is already done on {day.isoformat()}; nothing was placed.")
+            return
+        moving = [s for s in there if s.status == SpanStatus.PLANNED]
+        for s in moving:
+            self.db.delete_span(s.id, updated_at=_now_iso(self.ctx))
+        out = v_plan.v_place({"title": r.title, "day": day.isoformat(), "start": start.strftime("%H:%M"),
+                              "minutes": a.get("minutes") or r.minutes, "fixed": r.fixed, "category": "activity",
+                              "overlap": a.get("overlap") or "leave"}, self.ctx, undo_id=self.undo_id,
+                             dry_run=self.dry_run)
+        self.notes += out.get("notes") or []
+        if moving:
+            self.notes.append(f"Moved {r.title}, which was already planned.")
+        if a.get("learn"):
+            if r.placement_source == "user" or (r.fixed and r.parts):
+                self.notes.append("User-confirmed usual placement kept unchanged.")
+            else:
+                r.parts, r.placement_source = [part_of([r.title], start.strftime("%H:%M"))], "learned"
+                book.save(r)
+                self.notes.append("Stored placement as default.")
 
     def _widen(self, note: Dict[str, Any], plan: Any, parts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """routine_parts.widen: naming a whole part brings the part's other steps along. Reported when it does."""
@@ -624,44 +736,70 @@ class _RoutineRun:
                                               is_checkbox_item=True, parent_note_id=str(note["id"]),
                                               parent_note_title=title, list_role="routine"))
 
-    # --- anchor ---
+    # --- remove, list, and the older name for one without steps ---
+
+    def op_remove(self) -> None:
+        self._remove(self.routine_note(_need(self.a, "name", "routine(op='remove')")))
+
+    def _remove(self, note: Dict[str, Any]) -> None:
+        from thirties_core.routines import is_own
+        if not is_own(note):
+            raise _bad(f"{note['title']}'s steps are a note: it stops being a routine when that note's role changes "
+                       "(lists).")
+        book = self.book()
+        r = book.get(note["id"], note["title"])
+        r.removed = True
+        book.save(r)
+        self.notes.append(f"{r.title} is no longer a routine. Nothing on the plan changed.")
+
+    def listed(self) -> Dict[str, Any]:
+        """Every routine with its settings, for op 'list'."""
+        from thirties_core.routines import (describe_repeat, is_due, is_own, last_done_on, next_due, part_start,
+                                            time_text)
+        book, day = self.book(), _day(self.ctx, self.a.get("day"))
+        plan = _stored_plan(self.ctx, day)
+        out = []
+        for note in self.routine_notes():
+            r = book.get(str(note["id"]), str(note.get("title") or ""))
+            done = last_done_on(self.db, note, r, self.gen)
+            entry: Dict[str, Any] = {"name": r.title, "repeat": describe_repeat(r.schedule), "fixed": r.fixed}
+            if is_own(note):
+                entry["minutes"] = r.minutes
+            else:
+                entry["steps"] = self.steps(note)
+            times = []
+            for p in r.parts:
+                start = part_start(book, plan, p)
+                times.append({"at": time_text(p), **({"start": fmt_hhmm(start)} if start else {}),
+                              **({} if r.own else {"steps": p["items"]}),
+                              **({"fallback": p["fallback"]} if p.get("fallback") else {})})
+            due = is_due(r, day, self.gen, done)
+            upcoming = None if due else next_due(r, day, self.gen, done)
+            entry.update({"usual": times, "due": due, "last_done": done.isoformat() if done else None,
+                          **({"next": upcoming.isoformat()} if upcoming else {})})
+            out.append(entry)
+        return {"day": day.isoformat(), "routines": out}
 
     def op_anchor(self) -> None:
-        from thirties_core.clock import parse_duration_minutes
-        from thirties_core.routines import Anchor
-        from thirties_core.week import parse_days
-        a = self.a
-        spec = a.get("anchor") or {}
+        from thirties_core.routines import note_of, own_id, repeat_on
+        spec = self.a.get("anchor") or {}
         action = spec.get("action") or "add"
         self.db.set_sync_meta("anchors_offered", "answered")
         if action == "decline":
-            self.notes.append("Noted: no daily anchors for now.")
+            self.notes.append("Noted: nothing goes on every day by itself for now.")
             return
-        title = str(a["name"]).strip()
-        book = self.book()
-        current = next((x for x in book.anchors(include_removed=True) if x.key == title.lower()), None)
+        title = str(_need(self.a, "name", "routine(op='anchor')")).strip()
+        r = self.book().get(own_id(title), title)
         if action == "remove":
-            if current is None or current.removed:
-                raise VerbError(ERR_UNKNOWN_ID, f"There's no daily anchor {title!r}.")
-            current.removed = True
-            book.save_anchor(current)
-            self.notes.append(f"{current.title} won't be placed by itself any more.")
+            if not r.updated_at or r.removed:
+                raise VerbError(ERR_UNKNOWN_ID, f"There's no routine called {title!r}.")
+            self._remove(note_of(r))
             return
-        anchor = current or Anchor(title, "")
-        anchor.removed = False
-        if spec.get("at"):
-            anchor.at = parse_time(str(spec["at"]), _bounds(self.ctx, _today(self.ctx)).day_start).strftime("%H:%M")
-        if not anchor.at:
+        if not spec.get("at") and not r.parts:
             raise _bad(f"What time is {title} usually? Give anchor.at.")
-        if spec.get("minutes"):
-            anchor.minutes = parse_minutes(spec["minutes"], field_name="anchor.minutes")
-        if spec.get("days"):
-            found = _call(parse_days, spec["days"], self.gen)
-            anchor.days = [] if len(found) == 7 else found
-        book.save_anchor(anchor)
-        self.notes.append(f"{anchor.title}: usual time {anchor.at}, {anchor.minutes} min, "
-                          f"{', '.join(anchor.days) if anchor.days else 'every day'}. Stored only; it was not placed "
-                          "on today.")
+        repeat = _call(repeat_on, spec["days"], self.gen) if spec.get("days") else None
+        self.a = {"name": title, "at": spec.get("at"), "minutes": spec.get("minutes")}
+        self._set(note_of(r), repeat)
 
     # --- week ---
 
@@ -767,6 +905,8 @@ class _RoutineRun:
 def v_routine(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bool) -> Dict[str, Any]:
     with _config_guard(ctx, dry_run):
         run = _RoutineRun(args, ctx, undo_id, dry_run)
+        if args["op"] == "list":
+            return {"data": run.listed()}
         getattr(run, f"op_{args['op']}")()
     return {"notes": run.notes, "extra_conflicts": run.extra, "not_done": []}
 
@@ -862,7 +1002,7 @@ def v_time_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
     elif op in ("pause", "unpause"):
         names = [str(n).strip() for n in (args.get("what") or []) if str(n).strip()]
         if not names:
-            raise _bad(f"time_off(op={op!r}) needs 'what' (routine/anchor/item names).")
+            raise _bad(f"time_off(op={op!r}) needs 'what' (routine/item names).")
         p = away_periods.current_or_next(db, today)
         if p is None:
             raise _bad("No away period is stored: use time_off(op='away') first.")
@@ -891,7 +1031,7 @@ def v_time_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
 
 
 def _pause_entry(ctx: VerbContext, name: str) -> Dict[str, Any]:
-    """What a pause names: a routine (with its steps), an anchor, or otherwise the item by its name."""
+    """What a pause names: a routine (with its steps, if it has any), or otherwise the item by its name."""
     from thirties_core.routines import RoutineBook
     from thirties_core.step_times import key as step_key
     run = _RoutineRun({}, ctx, "", False)
@@ -902,9 +1042,6 @@ def _pause_entry(ctx: VerbContext, name: str) -> Dict[str, Any]:
         return {"kind": "routine", "name": str(note["title"]), "keys": sorted(k for k in keys if k)}
     except VerbError:
         pass
-    anchor = next((a for a in RoutineBook(run.db).anchors() if a.key == name.strip().lower()), None)
-    if anchor is not None:
-        return {"kind": "anchor", "name": anchor.title, "keys": [step_key(anchor.title)]}
     return {"kind": "item", "name": name.strip(), "keys": [step_key(name)]}
 
 

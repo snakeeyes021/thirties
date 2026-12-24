@@ -3,7 +3,7 @@
 
 The app is the display; the agent is the crew behind it. A turn is the person's message, the agent's reply and
 whatever it changed, with no rules of the app's between them. The only things added to what the person said are what
-the app itself did in their name since the last turn (messages it sent, changes to their lists), what is due before the day is built (routines and anchors, as facts to place), the
+the app itself did in their name since the last turn (messages it sent, changes to their lists), what is due before the day is built (routines, as facts to place), the
 recent undos and any unread dropbox items. It calls the
 app through its verbs (verbs/), every change journaled, so the person's /agent-undo (or the agent's own `undo`)
 takes the last one back. When the agent can't answer (no program, no account folder, its usage limit, an error) the
@@ -116,7 +116,7 @@ def _profile(manager: Any) -> str:
 
 def _since_last_turn(manager: Any, set_up: str, waiting: int) -> str:
     """What changed without the agent since its last reply, as plain lines ('' when nothing): what's due today
-    before the day is built (``set_up``: routines and anchors, as facts to place), what the app did in the person's
+    before the day is built (``set_up``: routines, as facts to place), what the app did in the person's
     name (its own placements, messages it sent) and what they did by hand in their lists."""
     lines: List[str] = []
     if set_up:
@@ -152,7 +152,7 @@ def _since_last_turn(manager: Any, set_up: str, waiting: int) -> str:
 
 
 def _app_placements(db: Any, since: str, limit: int = 8) -> List[str]:
-    """Changes recorded by the app since ``since`` (journal origin 'app': routines and anchors placed)."""
+    """Changes recorded by the app since ``since`` (journal origin 'app': routines placed)."""
     try:
         from thirties_core.verbs.journal import ensure_schema
         ensure_schema(db)

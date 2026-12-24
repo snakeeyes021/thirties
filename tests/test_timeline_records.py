@@ -40,9 +40,9 @@ class TestRecordsOfWhatHappened(unittest.TestCase):
         self.assertEqual(next(s.status for s in stored.spans if s.title == "Fixed the bike chain"), SpanStatus.DONE)
 
     def test_a_minute_time_is_kept_and_a_fixed_routine_never_blocks_a_record(self) -> None:
-        from thirties_core.routines import Anchor, RoutineBook
+        from thirties_core.routines import RoutineBook, own_routine
         t = tools_at("18:00")
-        RoutineBook(t._state_db).save_anchor(Anchor("Water the ferns", "14:00", 15, fixed=True))
+        RoutineBook(t._state_db).save(own_routine("Water the ferns", "14:00", 15, fixed=True))
         t.execute("add_event", {"title": "Water the ferns", "start": "2:00 PM", "duration": "15 min", "fixed": True})
         out = t.execute("add_event", {"title": "Phone call with the landlord", "start": "1:50 PM", "end": "2:20 PM",
                                       "happened": True})

@@ -7,7 +7,7 @@ that can't see what was done has to find out, once.
 The rules, applied once a day when the day is built (after the user's first reply, wake.py):
 
 1. Unmarked means unknown: not "not done", and not "do it today".
-2. Some things never roll. Once their day is over they end, unasked: routine steps, meals and daily anchors,
+2. Some things never roll. Once their day is over they end, unasked: routines and their steps, meals,
    time on a project and other ongoing activities, calendar events and anything fixed to a time, and anything
    gone moot. Nothing is "on no list": what Thirties plans lands on the Today note at least, so its type decides.
 3. Each one-off left over is in one morning proposal, after the user is up, and never again: keep it at a

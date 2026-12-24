@@ -80,6 +80,8 @@ class StateDatabase:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
         self.migrate_legacy_snapshots()
+        from thirties_core.routines import bring_in_anchors
+        bring_in_anchors(self)
 
     @contextmanager
     def _get_connection(self) -> Iterator[sqlite3.Connection]:

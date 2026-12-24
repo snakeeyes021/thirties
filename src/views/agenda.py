@@ -205,7 +205,7 @@ def request_replan(
 
 
 PLAN_TODAY_DIRECTIVE = (
-    "UI action: Build today's schedule now using the morning facts (due routines, daily anchors, "
+    "UI action: Build today's schedule now using the morning facts (due routines, "
     "calendar events, urgent tasks, and yesterday's leftovers). Skip meals, past one-time events, and "
     "evergreen free-time items when triaging leftovers; place what belongs today directly on the plan and "
     "file remaining tasks onto Before today with a concrete timeframe and short reason. "

@@ -13,7 +13,7 @@
 Python reads the kind (AGENTS.md §7, "obvious cases get defaults"): the item's
 stored kind if the user said one (``item_facts``), else its list's role (routine →
 daily, backlog → ongoing, the rest → once), else the obvious cases by wording
-(meals and daily anchors → daily; "X dev", "X session", "work on X" → ongoing),
+(meals and daily routines → daily; "X dev", "X session", "work on X" → ongoing),
 else once. The model only says "done", "worked on it" or "finished for good".
 
 **Moot** (HISTORY B4, 0.2 item 9): each item gets a point after which there's no
@@ -57,7 +57,7 @@ FIXED_MOOT_AFTER = timedelta(hours=2)
 MEAL_RE = re.compile(r"\b(breakfast|brunch|lunch|dinner|supper)\b", re.IGNORECASE)
 _MEAL_WITH_RE = re.compile(r"\b(breakfast|brunch|lunch|dinner|supper)\s+(with|at|out)\b|\b(date|reservation)\b",
                            re.IGNORECASE)
-# Things done every day, obvious from the wording alone (the user's daily anchors, 10-20 to 10-30: fish,
+# Things done every day, obvious from the wording alone (the user's daily routines, 10-20 to 10-30: fish,
 # make coffee, water, breakfast, make bed, shower, Journal, brush teeth, lunch, dinner, fish food).
 DAILY_RE = re.compile(
     r"\b(breakfast|brunch|lunch|dinner|supper|snack|"

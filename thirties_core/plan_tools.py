@@ -549,8 +549,9 @@ class PlanTools:
             return False
 
     def _is_routine(self, span: EventSpan) -> bool:
-        """A fixed routine: something at its own time every day (a daily anchor, or an item that's always at one
-        time). It keeps its time, but it never stops anything being set across it, by the user or the assistant:
+        """A fixed routine: something at its own time by itself (one without steps, a step of a fixed one, or an
+        item that's always at one time). It keeps its time, but it never stops anything being set across it, by the
+        user or the assistant:
         the two share the time, and whether to plan around it is the assistant's judgement."""
         if span.source == "calendar" or span.is_firm or span.is_envelope or self._state_db is None:
             return False
@@ -559,7 +560,8 @@ class PlanTools:
         if any(self._lasting().for_item(name).fixed_at for name in [span.title] + self._lasting_aliases(span.task_id)):
             return True
         from thirties_core.routines import RoutineBook
-        return span.title.strip().lower() in {a.key for a in RoutineBook(self._state_db).anchors()}
+        from thirties_core.step_times import key as step_key
+        return step_key(span.title) in RoutineBook(self._state_db).own_time_titles()
 
     def _blocks(self, span: EventSpan) -> bool:
         """Fixed, and not a routine: something new may not overlap it without alongside."""

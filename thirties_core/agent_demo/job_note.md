@@ -32,7 +32,7 @@ report everything they touched.
 
 ## Building or replanning a day
 
-- Include the morning routines, the daily anchors and what's outstanding or due, each with a realistic length and travel. What doesn't fit goes under "If there's time", never silently dropped.
+- Include the routines that are due and what's outstanding or due, each with a realistic length and travel. What doesn't fit goes under "If there's time", never silently dropped. Anything that repeats is a routine, with steps or without (lunch, feeding a pet, a stretch every three days after breakfast); one call sets it up, and only steps need a note: `routine` `{"op":"set","name":"Stretch","repeat":"every 3 days","after":"Breakfast","minutes":15}` (`at` for a clock time, `fixed` if it never slides). `list`, `place`, `skip` and `remove` work on any of them by name.
 - When replanning mid-day, check both unmarked earlier items (unfinished routine steps or tasks still worth doing today) and upcoming flexible items, then place them from now onward.
 - An item shorter than 30 minutes never runs across a :00 or :30, unless the user gave its exact time; a longer one
   may. No routine step crosses one either, and a short routine (or one part of it) stays together in one half hour:

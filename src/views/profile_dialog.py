@@ -1,5 +1,5 @@
-"""Dialog showing what the assistant has learned: the user profile, its memory notes, your lists, and your routines
-and daily anchors."""
+"""Dialog showing what the assistant has learned: the user profile, its memory notes, your lists, and your
+routines."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class ProfileMemoryDialog(Adw.Dialog):
     def __init__(self, profile, memory, on_changed: Optional[Callable[[], None]] = None, lists=None,
                  load_lists=None, routines=None) -> None:
         """``lists`` is a ``ListCatalog`` and ``load_lists`` returns (notes, tasks) from the task backend;
-        ``routines`` returns the assistant's RoutineTools (routines and daily anchors), or None."""
+        ``routines`` returns the assistant's RoutineTools, or None."""
         super().__init__()
         self.profile = profile
         self.memory = memory

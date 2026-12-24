@@ -39,10 +39,18 @@ class TestRoutineProfile(RoutineCase):
         self.assertEqual(self.row("Deep Clean")["repeat"]["text"], "every 12 days")
         rp.save_repeat(self.r(), "Deep Clean", "weekdays", days=["sat", "mon"])
         self.assertEqual(self.row("Deep Clean")["repeat"]["days"], ["mon", "sat"])
+        self.assertEqual(rp.summary(self.row("Deep Clean"))[:11], "On Mon, Sat")
         rp.save_repeat(self.r(), "Deep Clean", "asked")
         self.assertEqual(self.row("Deep Clean")["repeat"]["kind"], "asked")
         with self.assertRaises(ValueError):
             rp.repeat_text("weekdays", days=[])
+
+    def test_how_fixed_its_time_is_goes_for_one_with_steps_too(self):
+        rp.save_placement(self.r(), "Studio opening", [{"time": "9:00 AM", "items": FIRST, "fallback": ""}])
+        rp.save_fixed(self.r(), "Studio opening", True)
+        self.assertEqual(rp.summary(self.row()), "Every day · 9:00 AM · fixed")
+        rp.save_fixed(self.r(), "Studio opening", False)
+        self.assertFalse(self.row()["fixed"])
 
     def test_placement_edits_are_the_users(self):
         rp.save_placement(self.r(), "Studio opening", [
@@ -54,16 +62,22 @@ class TestRoutineProfile(RoutineCase):
         self.assertEqual(r.parts[1]["items"], ["Make bed", "Shower"])
         self.assertEqual(r.placement_source, "user")
 
-    def test_anchors_add_edit_remove_and_the_defaults_offered_again(self):
+    def test_ones_without_steps_add_edit_remove_and_the_defaults_offered_again(self):
         self.assertEqual([o["title"] for o in rp.default_offers(self.r())], ["Lunch", "Dinner"])
-        rp.save_anchor(self.r(), "Fish food", "5:00 PM", 15, True)
-        rp.save_anchor(self.r(), "Lunch", "12:30 PM", 30, False, days="weekdays")
-        rows = {a["title"]: a for a in rp.anchor_rows(self.r())}
-        self.assertEqual(rows["Fish food"]["summary"], "5:00 PM · 15 min · every day · fixed")
-        self.assertEqual(rows["Lunch"]["days_text"], "weekdays")
+        rp.add(self.r(), "Fish food", "5:00 PM", 15, True)
+        rp.add(self.r(), "Lunch", "12:30 PM", 30, False, "weekdays")
+        rp.add(self.r(), "Stretch", "after Lunch", 15, repeat=rp.repeat_text("days", 2))
+        self.assertEqual(rp.summary(self.row("Fish food")), "Every day · 5:00 PM · 15 min · fixed")
+        self.assertEqual(rp.summary(self.row("Lunch")), "On weekdays · 12:30 PM · 30 min")
+        self.assertEqual(rp.summary(self.row("Stretch")), "Every other day · after Lunch · 15 min")
+        self.assertEqual(self.row("Stretch")["steps"], [])
+        with self.assertRaises(ValueError):
+            rp.add(self.r(), "studio opening", "9:00 AM")  # one with steps has that name
         self.assertEqual([o["title"] for o in rp.default_offers(self.r())], ["Dinner"])
-        rp.remove_anchor(self.r(), "Lunch")
-        self.assertNotIn("Lunch", [a["title"] for a in rp.anchor_rows(self.r())])
+        rp.save_own(self.r(), "Fish food", fixed=False)
+        self.assertEqual(rp.summary(self.row("Fish food")), "Every day · 5:00 PM · 15 min")
+        rp.remove(self.r(), "Lunch")
+        self.assertNotIn("Lunch", [x["title"] for x in rp.routine_rows(self.r())])
         self.assertEqual([o["title"] for o in rp.default_offers(self.r())], ["Lunch", "Dinner"])
 
 

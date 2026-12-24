@@ -413,8 +413,8 @@ class TestTheMorningFacts(DemoCase):
 
     def test_the_wrapper_says_the_day_is_not_yet_set_up(self):
         manager = self.anchored()
-        text = agent_demo._wrapper(manager, "Daily anchors: Feed the fish (usually 5:00 PM, 30m, fixed).", 0)
-        self.assertIn("Day not yet set up — due today (for you to place when building the day): Daily anchors: "
+        text = agent_demo._wrapper(manager, "Routines: Feed the fish (usually 5:00 PM, 30m, fixed).", 0)
+        self.assertIn("Day not yet set up — due today (for you to place when building the day): Routines: "
                       "Feed the fish", text)
         self.assertNotIn("The app set up the day", text)
 

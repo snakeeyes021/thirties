@@ -1,10 +1,10 @@
-"""Profile → Routines: your routines and daily anchors.
+"""Profile → Routines: everything that repeats, with steps or without.
 
-Each routine (a note with the routine role) with how often it repeats, its placement (which steps go together,
-the usual time of each part, where a missed part goes), and whether it's skipped. Each daily anchor (lunch,
-dinner, the fish food) with its time, length, whether it's fixed, and its days. Everything is read and changed
-through the core (thirties_core/routine_profile.py, over the assistant's own set_routine / set_anchor), so what
-you set here is what the assistant sees, on every device.
+Each row is one routine with the same settings: how often it repeats, its usual time and whether that's fixed, and
+whether it's skipped. One with steps (a note with the routine role) also has its parts: which steps go together, the
+usual time of each part, where a missed part goes. One without (lunch, dinner, the fish food) has its length, and is
+added and removed here. Everything is read and changed through the core (thirties_core/routine_profile.py, over the
+assistant's own set_routine), so what you set here is what the assistant sees, on every device.
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ class RoutinesPage(Gtk.Stack):
         super().__init__()
         self.routines, self.on_changed, self.toast = routines, on_changed, toast
         self.routine_rows: Dict[str, Adw.ExpanderRow] = {}
-        self.anchor_rows: Dict[str, Adw.ExpanderRow] = {}
         self.offer_rows: List[Adw.ActionRow] = []
         empty = Adw.StatusPage(icon_name="alarm-symbolic", title="Nothing Here Yet",
                                description="Open a day first: routines come from your notes with the routine role.")
@@ -66,10 +65,10 @@ class RoutinesPage(Gtk.Stack):
 
     def reload(self) -> None:
         self._built = True
-        opened = {t for t, r in {**self.routine_rows, **self.anchor_rows}.items() if r.get_expanded()}
+        opened = {t for t, r in self.routine_rows.items() if r.get_expanded()}
         for group in self._groups:
             self.page.remove(group)
-        self._groups, self.routine_rows, self.anchor_rows, self.offer_rows = [], {}, {}, []
+        self._groups, self.routine_rows, self.offer_rows = [], {}, []
         tools = self._tools()
         if tools is None or tools.db is None:
             self.set_visible_child_name("empty")
@@ -80,9 +79,10 @@ class RoutinesPage(Gtk.Stack):
             group.add(Adw.ActionRow(title="No routines yet", subtitle="Mark a note of steps as a routine in Lists."))
         for row in routines:
             group.add(self._routine_row(row))
+        group.add(self._new_row())
+        self._offer(group)
         self._add(group)
-        self._add(self._anchors_group(tools))
-        for title, r in {**self.routine_rows, **self.anchor_rows}.items():
+        for title, r in self.routine_rows.items():
             r.set_expanded(title in opened)  # a change rebuilds the page: what was open stays open
         self.set_visible_child_name("routines")
 
@@ -96,47 +96,81 @@ class RoutinesPage(Gtk.Stack):
         title = row["title"]
         exp = Adw.ExpanderRow(title=title, subtitle=rp.summary(row))
         exp.routine = row
+        self._repeat_rows(exp, row["repeat"], lambda kind, n, days: self._do(
+            lambda: rp.save_own(self._tools(), title, repeat=rp.repeat_text(kind, n, days)) if row["own"]
+            else rp.save_repeat(self._tools(), title, kind, n, days)))
+        if row["own"]:
+            self._own_rows(exp, row)
+        else:
+            self._step_rows(exp, row)
+        if row["skip"]:
+            skip = Adw.ActionRow(title=row["skip"])
+            resume = Gtk.Button(label="Resume", valign=Gtk.Align.CENTER)
+            resume.connect("clicked", lambda _b: self._do(lambda: rp.resume(self._tools(), title)))
+            skip.add_suffix(resume)
+            exp.add_row(skip)
+            exp.resume_button = resume
+        if row["own"]:
+            self._remove_row(exp, title)
+        self.routine_rows[title] = exp
+        return exp
+
+    def _repeat_rows(self, exp: Adw.ExpanderRow, repeat: Dict[str, Any],
+                     save: Optional[Callable[[str, int, List[str]], Any]]) -> Callable[[], tuple]:
+        """How often it repeats: the choice, with the number of days or the weekdays under it when it takes them.
+        ``save`` gets every change (None: whoever built the rows reads them, with what this returns)."""
         kinds = [k for k, _ in rp.REPEAT_KINDS]
-        repeat = Adw.ComboRow(title="Repeats", model=Gtk.StringList.new([label for _, label in rp.REPEAT_KINDS]))
-        repeat.set_selected(kinds.index(row["repeat"]["kind"]) if row["repeat"]["kind"] in kinds else 0)
+        choice = Adw.ComboRow(title="Repeats", model=Gtk.StringList.new([label for _, label in rp.REPEAT_KINDS]))
+        choice.set_selected(kinds.index(repeat["kind"]) if repeat["kind"] in kinds else 0)
         every = Adw.SpinRow.new_with_range(2, 60, 1)
         every.set_title("Every how many days")
-        every.set_value(row["repeat"]["n"])
+        every.set_value(repeat["n"])
         days_row = Adw.ActionRow(title="On")
         day_box = Gtk.Box(valign=Gtk.Align.CENTER)
         day_box.add_css_class("linked")
         day_buttons = {}
         for d in DAYS:
-            b = Gtk.ToggleButton(label=DAY_NAMES[d], active=d in row["repeat"]["days"])
+            b = Gtk.ToggleButton(label=DAY_NAMES[d], active=d in repeat["days"])
             day_box.append(b)
             day_buttons[d] = b
         days_row.add_suffix(day_box)
 
-        def show_extras() -> None:
-            kind = kinds[repeat.get_selected()]
+        def read() -> tuple:
+            return (kinds[choice.get_selected()], int(every.get_value()),
+                    [d for d, b in day_buttons.items() if b.get_active()])
+
+        def changed(*_a) -> None:
+            kind, n, days = read()
             every.set_visible(kind == "days")
             days_row.set_visible(kind == "weekdays")
-        show_extras()
-
-        def save_repeat(*_a) -> None:
-            show_extras()
-            kind = kinds[repeat.get_selected()]
-            chosen = [d for d, b in day_buttons.items() if b.get_active()]
-            if kind == "weekdays" and not chosen:
-                return  # waits for a day to be picked
-            if (kind, int(every.get_value()), chosen) == (row["repeat"]["kind"], row["repeat"]["n"],
-                                                         row["repeat"]["days"]):
-                return
-            tools = self._tools()
-            self._do(lambda: rp.save_repeat(tools, title, kind, int(every.get_value()), chosen))
-        repeat.connect("notify::selected", save_repeat)
-        every.connect("notify::value", save_repeat)
+            if save is None or (kind == "weekdays" and not days) or (kind, n, days) == (
+                    repeat["kind"], repeat["n"], repeat["days"]):
+                return  # nothing new, or it waits for a day to be picked
+            save(kind, n, days)
+        changed()
+        choice.connect("notify::selected", changed)
+        every.connect("notify::value", changed)
         for b in day_buttons.values():
-            b.connect("toggled", save_repeat)
-        exp.repeat_row, exp.every_row, exp.day_buttons = repeat, every, day_buttons
-        for r in (repeat, every, days_row):
+            b.connect("toggled", changed)
+        exp.repeat_row, exp.every_row, exp.day_buttons = choice, every, day_buttons
+        for r in (choice, every, days_row):
             exp.add_row(r)
+        return read
 
+    @staticmethod
+    def _fixed_row(exp: Adw.ExpanderRow, row: Dict[str, Any]) -> Adw.SwitchRow:
+        fixed = Adw.SwitchRow(title="Fixed", subtitle="Keeps its exact time and never slides", active=row["fixed"])
+        exp.add_row(fixed)
+        exp.fixed_row = fixed
+        return fixed
+
+    # --- one with steps ---
+
+    def _step_rows(self, exp: Adw.ExpanderRow, row: Dict[str, Any]) -> None:
+        """How fixed its times are, and its parts: which steps go together, when, and where a missed one goes."""
+        title = row["title"]
+        self._fixed_row(exp, row).connect("notify::active", lambda r, _p: self._do(
+            lambda: rp.save_fixed(self._tools(), title, r.get_active())))
         source = Adw.ActionRow(title="Placement", subtitle=row["placement_text"])
         source.add_css_class("property")
         exp.add_row(source)
@@ -147,16 +181,6 @@ class RoutinesPage(Gtk.Stack):
         add_part = Adw.ButtonRow(title="Add a part", start_icon_name="list-add-symbolic")
         add_part.connect("activated", lambda _b: self._save_parts(exp, extra=True))
         exp.add_row(add_part)
-
-        if row["skip"]:
-            skip = Adw.ActionRow(title=row["skip"])
-            resume = Gtk.Button(label="Resume", valign=Gtk.Align.CENTER)
-            resume.connect("clicked", lambda _b: self._do(lambda: rp.resume(self._tools(), title)))
-            skip.add_suffix(resume)
-            exp.add_row(skip)
-            exp.resume_button = resume
-        self.routine_rows[title] = exp
-        return exp
 
     def _part_rows(self, exp: Adw.ExpanderRow, i: int, part: Dict[str, Any]) -> Dict[str, Adw.EntryRow]:
         """A part: its steps (together in one thirty), its usual time, and where it goes if missed."""
@@ -197,106 +221,81 @@ class RoutinesPage(Gtk.Stack):
         title = exp.routine["title"]
         self._do(lambda: rp.save_placement(self._tools(), title, parts))
 
-    # --- anchors ---
+    # --- one without steps ---
 
-    def _anchors_group(self, tools) -> Adw.PreferencesGroup:
-        group = Adw.PreferencesGroup(title="Daily anchors")
-        offer = Gtk.Button(label="Offer the defaults again", valign=Gtk.Align.CENTER)
-        offer.add_css_class("flat")
-        group.set_header_suffix(offer)
-        self.offer_button = offer
-        offers_at: List[Adw.ActionRow] = []
-
-        def show_offers(_b) -> None:
-            for r in offers_at:
-                group.remove(r)
-            offers_at.clear()
-            found = rp.default_offers(self._tools())
-            if not found:
-                self._say("Lunch and dinner are on already.")
-            for o in found:
-                r = Adw.ActionRow(title=o["title"], subtitle=f"{o['time']} · {rp.length_text(o['minutes'])} · every day")
-                add = Gtk.Button(label="Add", valign=Gtk.Align.CENTER)
-                add.add_css_class("suggested-action")
-                add.connect("clicked", lambda _b, o=o: self._do(
-                    lambda: rp.save_anchor(self._tools(), o["title"], o["time"], o["minutes"], False)))
-                r.add_suffix(add)
-                group.add(r)
-                offers_at.append(r)
-                self.offer_rows.append(r)
-        offer.connect("clicked", show_offers)
-
-        for a in rp.anchor_rows(tools):
-            group.add(self._anchor_row(a))
-        group.add(self._new_anchor_row())
-        return group
-
-    def _anchor_fields(self, exp: Adw.ExpanderRow, a: Dict[str, Any]) -> Dict[str, Any]:
-        time = Adw.EntryRow(title="Usual time", text=a.get("time", ""), show_apply_button=True)
+    def _own_fields(self, exp: Adw.ExpanderRow, row: Dict[str, Any]) -> Dict[str, Any]:
+        """Its usual time and length; how fixed its time is comes with every routine (_fixed_row)."""
+        time = Adw.EntryRow(title="Usual time (e.g. 5:00 PM or after Lunch)", show_apply_button=True,
+                            text=row["parts"][0]["time"] if row["parts"] else "")
         minutes = Adw.SpinRow.new_with_range(5, 240, 5)
         minutes.set_title("Minutes")
-        minutes.set_value(a.get("minutes", 30))
-        fixed = Adw.SwitchRow(title="Fixed", subtitle="Keeps its exact time and never slides",
-                              active=bool(a.get("fixed")))
-        days = Adw.ActionRow(title="Days", subtitle="None picked: every day")
-        box = Gtk.Box(valign=Gtk.Align.CENTER)
-        box.add_css_class("linked")
-        buttons = {}
-        for d in DAYS:
-            b = Gtk.ToggleButton(label=DAY_NAMES[d], active=d in (a.get("days") or []))
-            box.append(b)
-            buttons[d] = b
-        days.add_suffix(box)
-        for r in (time, minutes, fixed, days):
+        minutes.set_value(row["minutes"])
+        for r in (time, minutes):
             exp.add_row(r)
-        return {"time": time, "minutes": minutes, "fixed": fixed, "days": buttons}
+        return {"time": time, "minutes": minutes, "fixed": self._fixed_row(exp, row)}
 
-    @staticmethod
-    def _read(fields: Dict[str, Any]) -> Dict[str, Any]:
-        return {"time": fields["time"].get_text().strip(), "minutes": int(fields["minutes"].get_value()),
-                "fixed": fields["fixed"].get_active(),
-                "days": [d for d, b in fields["days"].items() if b.get_active()]}
+    def _own_rows(self, exp: Adw.ExpanderRow, row: Dict[str, Any]) -> None:
+        title = row["title"]
+        fields = self._own_fields(exp, row)
+        fields["time"].connect("apply", lambda r: self._do(
+            lambda: rp.save_own(self._tools(), title, time=r.get_text().strip())))
+        fields["minutes"].connect("notify::value", lambda r, _p: self._do(
+            lambda: rp.save_own(self._tools(), title, minutes=int(r.get_value()))))
+        fields["fixed"].connect("notify::active", lambda r, _p: self._do(
+            lambda: rp.save_own(self._tools(), title, fixed=r.get_active())))
+        exp.fields = fields
 
-    def _anchor_row(self, a: Dict[str, Any]) -> Adw.ExpanderRow:
-        exp = Adw.ExpanderRow(title=a["title"], subtitle=a["summary"])
-        fields = self._anchor_fields(exp, a)
-        title = a["title"]
-
-        def save(*_x) -> None:
-            v = self._read(fields)
-            if (v["time"], v["minutes"], v["fixed"], v["days"]) == (a["time"], a["minutes"], a["fixed"], a["days"]):
-                return
-            self._do(lambda: rp.save_anchor(self._tools(), title, v["time"], v["minutes"], v["fixed"], v["days"]))
-        fields["time"].connect("apply", save)
-        fields["minutes"].connect("notify::value", save)
-        fields["fixed"].connect("notify::active", save)
-        for b in fields["days"].values():
-            b.connect("toggled", save)
+    def _remove_row(self, exp: Adw.ExpanderRow, title: str) -> None:
         remove = Adw.ButtonRow(title="Remove", start_icon_name="user-trash-symbolic")
         remove.add_css_class("destructive-action")
-        remove.connect("activated", lambda _b: self._do(lambda: rp.remove_anchor(self._tools(), title)))
+        remove.connect("activated", lambda _b: self._do(lambda: rp.remove(self._tools(), title)))
         exp.add_row(remove)
-        exp.fields, exp.remove_row = fields, remove
-        self.anchor_rows[title] = exp
-        return exp
+        exp.remove_row = remove
 
-    def _new_anchor_row(self) -> Adw.ExpanderRow:
-        exp = Adw.ExpanderRow(title="Add an anchor", subtitle="Something that happens at a set time each day")
+    def _new_row(self) -> Adw.ExpanderRow:
+        exp = Adw.ExpanderRow(title="Add a routine")
         name = Adw.EntryRow(title="What it is (e.g. Fish food)")
         exp.add_row(name)
-        fields = self._anchor_fields(exp, {"time": "", "minutes": 30})
+        read = self._repeat_rows(exp, {"kind": "day", "n": 2, "days": []}, None)
+        fields = self._own_fields(exp, {"parts": [], "minutes": 30, "fixed": False})
         add = Adw.ButtonRow(title="Add", start_icon_name="list-add-symbolic")
         add.add_css_class("suggested-action")
 
         def on_add(_b) -> None:
-            v = self._read(fields)
-            if not name.get_text().strip() or not v["time"]:
+            title, time = name.get_text().strip(), fields["time"].get_text().strip()
+            kind, n, days = read()
+            if not title or (not time and kind != "asked"):
                 self._say("Give it a name and a usual time.")
                 return
-            self._do(lambda: rp.save_anchor(self._tools(), name.get_text().strip(), v["time"], v["minutes"],
-                                            v["fixed"], v["days"]))
+            self._do(lambda: rp.add(self._tools(), title, time, int(fields["minutes"].get_value()),
+                                    fields["fixed"].get_active(), rp.repeat_text(kind, n, days)))
         add.connect("activated", on_add)
         exp.add_row(add)
         exp.name_row, exp.fields, exp.add_row_button = name, fields, add
-        self.new_anchor = exp
+        self.new_routine = exp
         return exp
+
+    def _offer(self, group: Adw.PreferencesGroup) -> None:
+        """Lunch and dinner, when they aren't on, to add again."""
+        offer = Gtk.Button(label="Offer the defaults again", valign=Gtk.Align.CENTER)
+        offer.add_css_class("flat")
+        group.set_header_suffix(offer)
+        self.offer_button = offer
+
+        def show_offers(_b) -> None:
+            for r in self.offer_rows:
+                group.remove(r)
+            self.offer_rows.clear()
+            found = rp.default_offers(self._tools())
+            if not found:
+                self._say("Lunch and dinner are on already.")
+            for o in found:
+                r = Adw.ActionRow(title=o["title"], subtitle=f"Every day · {o['time']} · {rp.length_text(o['minutes'])}")
+                add = Gtk.Button(label="Add", valign=Gtk.Align.CENTER)
+                add.add_css_class("suggested-action")
+                add.connect("clicked", lambda _b, o=o: self._do(
+                    lambda: rp.add(self._tools(), o["title"], o["time"], o["minutes"])))
+                r.add_suffix(add)
+                group.add(r)
+                self.offer_rows.append(r)
+        offer.connect("clicked", show_offers)

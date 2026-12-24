@@ -104,6 +104,8 @@ def _is_read_call(name: str, args: Dict[str, Any]) -> bool:
         return True
     if name == "period" and args.get("op") in ("show", "candidates"):
         return True
+    if name == "routine" and args.get("op") == "list":
+        return True
     return False
 
 

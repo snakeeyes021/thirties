@@ -13,7 +13,7 @@ from thirties_core.astronomy import set_debug_time
 from thirties_core.item_ids import line_id
 from thirties_core.models import EventSpan, SpanCategory
 from thirties_core.plan_tools import NOT_DONE
-from thirties_core.routines import Anchor, Routine
+from thirties_core.routines import Routine, own_routine
 from thirties_core.step_times import clean_title, split_leading_time, step_start
 
 TIMED = ["7:45 Water the plants", "Make coffee", "11:30 Stretch break", "21:30 Lights out"]
@@ -112,7 +112,7 @@ class TestPlacingATimedRoutine(TimedRoutineCase):
     def test_a_daily_anchor_typed_with_its_time(self):
         out = self.t.execute("set_anchor", {"title": "18:15 Feed the cat"})
         self.assertFalse(out.startswith(NOT_DONE), out)
-        anchors = {a.title: a.at for a in self.routines.book().anchors()}
+        anchors = {a.title: a.at for a in self.routines.book().own()}
         self.assertEqual(anchors, {"Feed the cat": "18:15"})
 
 
@@ -121,7 +121,7 @@ class TestStoredTitlesAreCleaned(TimedRoutineCase):
         book = self.routines.book()
         book.save(Routine("n_routine", "Studio opening", parts=[
             {"items": ["7:45 Water the plants", "Make coffee"], "at": "07:30", "fallback": ""}]))
-        book.save_anchor(Anchor("18:15 Feed the cat", "18:15"))
+        book.save(own_routine("18:15 Feed the cat", "18:15"))
         old = EventSpan("old-water", "7:45 Water the plants", at("07:45"), at("08:00"), SpanCategory.TASK,
                         task_id=line_id(self.sched.state_db, "n_routine", "7:45 Water the plants"))
         other = EventSpan("old-call", "10:00 Call the plumber", at("10:00"), at("10:30"), SpanCategory.ACTIVITY)
@@ -135,7 +135,7 @@ class TestStoredTitlesAreCleaned(TimedRoutineCase):
         stored = {s.id: s.title for s in self.sched.state_db.get_spans_between(at("00:00"), at("23:59"))}
         self.assertEqual(stored["old-water"], "Water the plants")
         self.assertEqual(book.get("n_routine").parts[0]["items"], ["Water the plants", "Make coffee"])
-        self.assertEqual([(a.title, a.at) for a in book.anchors()], [("Feed the cat", "18:15")])
+        self.assertEqual([(a.title, a.at) for a in book.own()], [("Feed the cat", "18:15")])
         self.assertEqual(self.body("n_routine"), self.routine_body)
         self.routines._titles_cleaned.clear()  # safe to run again: nothing left to clean
         self.assertEqual(self.routines.clean_stored_titles(self.t.day_plan), 0)

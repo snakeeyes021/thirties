@@ -1,7 +1,7 @@
 """The assistant proposes the day (0.2 item 11, A6).
 
 The user shouldn't have to manage the daily items by hand, or work out what has to be scheduled to keep the goals
-on track (10-30). Each morning, once the routines and anchors are on (routines.py), the assistant offers
+on track (10-30). Each morning, once the routines are on (routines.py), the assistant offers
 one short, concrete plan for the open time: what's pressing, not the whole backlog. Python gathers the candidates
 (due dates, urgency now / soon, what's on the Today note, a little project time), every item on the free-time lists
 with what's on record for each (free_time_facts.py), and the free time; the model picks
@@ -231,7 +231,7 @@ class DayProposal:
 
     def own_candidates(self, plan: "DayPlan") -> List[Dict[str, Any]]:
         """Due within a week, 'now', on the Today note, 'soon'; time on a project; then every free-time item.
-        Never routines, anchors, someday or reference items, anything done, or what's already on the plan."""
+        Never routines, someday or reference items, anything done, or what's already on the plan."""
         from thirties_core.backlog import DONE_HIDES_DAYS
         from thirties_core.list_reading import do_now
         day = plan.target_date
@@ -707,7 +707,7 @@ def _pressing(dp: DayProposal, plan: "DayPlan", own: List[Dict[str, Any]]) -> Li
         logger.warning("Horizon candidates failed: %s", e)
         return own
     on_plan = {sp.title.strip().lower() for sp in plan.spans} | {sp.task_id for sp in plan.spans if sp.task_id}
-    on_plan |= dp.a.routines.daily_titles()  # anchors and routine steps come by themselves
+    on_plan |= dp.a.routines.daily_titles()  # routines come by themselves
     on_plan |= {c.task.id for c in bubbled if c.task is not None and c.task.list_role == "routine"}
     out, seen = [], set()
     for i, c in enumerate(bubbled):

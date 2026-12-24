@@ -1187,7 +1187,7 @@ class BackgroundService:
         self._last_morning_build = time.time()
         if self._turn_running():
             return
-        # bookkeeping reset + read-only due routines/anchors facts (never pre-placed while a model can answer)
+        # bookkeeping reset + read-only due routines facts (never pre-placed while a model can answer)
         assistant = manager.tools.assistant
         setup_summary = ""
         if assistant is not None:
@@ -1232,7 +1232,7 @@ class BackgroundService:
                 morning.mark_done(db, day, now, "precomputed")
             # else: morning_hello will combine hello_text + morning_ready into one message
         elif transport_failed:
-            # Offline morning (no model reachable): file unhomed Today lines to Drop Box only, and place routines/anchors as data alone
+            # Offline morning (no model reachable): file unhomed Today lines to Drop Box only, and place routines as data alone
             if assistant is not None:
                 try:
                     assistant.file_unhomed_to_dropbox(day)

@@ -114,7 +114,7 @@ def _table_kind(tbl: str, pk_obj: Dict[str, Any], row_obj: Dict[str, Any]) -> Tu
         key = str(pk_obj.get("id") or pk_obj.get("task_id") or pk_obj.get("title") or json.dumps(pk_obj))
         return "plan", f"{tbl}:{key}", str(row_obj.get("title") or key)
     if tbl == "routine_plans":
-        name = str(pk_obj.get("name") or pk_obj.get("id") or "")
+        name = str(row_obj.get("title") or pk_obj.get("note_id") or "")
         return "routine", f"routine:{name}", name
     if tbl == "daily_anchors":
         name = str(pk_obj.get("name") or pk_obj.get("id") or "")

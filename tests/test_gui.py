@@ -1584,7 +1584,7 @@ class ProfileDialogTests(unittest.TestCase):
         self.assertEqual((row["urgency"], row["source"]), ("whenever", "user"))
         self.assertEqual(changes, [1])
 
-    def test_routines_and_anchors(self) -> None:
+    def test_routines_with_steps_and_without(self) -> None:
         from tests.test_routines import FIRST, SECOND, RoutineCase
         from thirties_core.routines import RoutineBook
         case = RoutineCase()
@@ -1599,7 +1599,7 @@ class ProfileDialogTests(unittest.TestCase):
         page.reload()
         groups = _rows_of_type(page.page, Adw.PreferencesGroup)
         self.assertEqual([(g.get_title(), g.get_description() or "") for g in groups],
-                         [("Routines", ""), ("Daily anchors", "")])
+                         [("Routines", "")])
         morning = page.routine_rows["Studio opening"]
         self.assertEqual(morning.get_subtitle(), "Every day · 9:00 AM and 3:00 PM")
         self.assertEqual(morning.part_rows[1]["steps"].get_text(), ", ".join(SECOND))
@@ -1615,22 +1615,31 @@ class ProfileDialogTests(unittest.TestCase):
         morning.part_rows[1]["time"].emit("apply")
         parts = RoutineBook(case.sched.state_db).get("n_routine").parts
         self.assertEqual([(p["at"], p["fallback"]) for p in parts], [("09:00", ""), ("17:00", "after work")])
-        # anchors: the defaults offered again, one added, then removed
+        page.routine_rows["Studio opening"].fixed_row.set_active(True)
+        _iterate_until(lambda: "fixed" in page.routine_rows["Studio opening"].get_subtitle())
+        # ones without steps, among the others: the defaults offered again, one added, then removed
         _iterate_until(lambda: "Deep Clean" in page.routine_rows)
         page.offer_button.emit("clicked")
         self.assertEqual([r.get_title() for r in page.offer_rows], ["Lunch", "Dinner"])
         next(c for c in _walk(page.offer_rows[1]) if isinstance(c, Gtk.Button) and c.get_label() == "Add").emit("clicked")
-        _iterate_until(lambda: "Dinner" in page.anchor_rows)
-        self.assertEqual(page.anchor_rows["Dinner"].get_subtitle(), "6:00 PM · 1 hour · every day")
-        page.new_anchor.name_row.set_text("Fish food")
-        page.new_anchor.fields["time"].set_text("5:00 PM")
-        page.new_anchor.fields["fixed"].set_active(True)
-        page.new_anchor.add_row_button.emit("activated")
-        _iterate_until(lambda: "Fish food" in page.anchor_rows)
-        self.assertEqual(page.anchor_rows["Fish food"].get_subtitle(), "5:00 PM · 30 min · every day · fixed")
-        page.anchor_rows["Dinner"].remove_row.emit("activated")
-        _iterate_until(lambda: "Dinner" not in page.anchor_rows)
-        self.assertEqual([a.title for a in RoutineBook(case.sched.state_db).anchors()], ["Fish food"])
+        _iterate_until(lambda: "Dinner" in page.routine_rows)
+        self.assertEqual(page.routine_rows["Dinner"].get_subtitle(), "Every day · 6:00 PM · 1 hour")
+        page.new_routine.name_row.set_text("Stretch")
+        page.new_routine.repeat_row.set_selected(1)  # every few days: two, unless changed
+        self.assertTrue(page.new_routine.every_row.get_visible())
+        page.new_routine.fields["time"].set_text("after Dinner")
+        page.new_routine.add_row_button.emit("activated")
+        _iterate_until(lambda: "Stretch" in page.routine_rows)
+        self.assertEqual(page.routine_rows["Stretch"].get_subtitle(), "Every other day · after Dinner · 30 min")
+        page.routine_rows["Stretch"].every_row.set_value(3)
+        _iterate_until(lambda: "every 3 days" in page.routine_rows["Stretch"].get_subtitle().lower())
+        page.routine_rows["Stretch"].fields["fixed"].set_active(True)
+        _iterate_until(lambda: "fixed" in page.routine_rows["Stretch"].get_subtitle())
+        page.routine_rows["Dinner"].remove_row.emit("activated")
+        _iterate_until(lambda: "Dinner" not in page.routine_rows)
+        stored = RoutineBook(case.sched.state_db).own()
+        self.assertEqual([(r.title, r.repeat, r.at, r.fixed) for r in stored],
+                         [("Stretch", {"every": "days", "n": 3}, "19:00", True)])
         self.assertTrue(changes)
 
     def _day(self):

@@ -1001,7 +1001,7 @@ def _routine_note_titles(index: NoteIndex) -> set:
 
 
 def _is_daily_or_routine(ctx: VerbContext, index: NoteIndex, title: str) -> bool:
-    """True for routine note titles, routine steps, or daily anchors (which belong to the day, not a backlog list)."""
+    """True for routine titles (with or without steps) and routine steps (which belong to the day, not a backlog list)."""
     low = norm(title)
     if not low or low in _routine_note_titles(index):
         return True
@@ -1009,7 +1009,7 @@ def _is_daily_or_routine(ctx: VerbContext, index: NoteIndex, title: str) -> bool
         from thirties_core.routines import RoutineBook
 
         book = RoutineBook(ctx.scheduler.state_db)
-        if any(norm(a.title) == low for a in book.anchors()):
+        if any(norm(r.title) == low for r in book.own()):
             return True
         for nid, note in index.notes.items():
             if (index.roles.get(nid) or {}).get("role") != "routine":

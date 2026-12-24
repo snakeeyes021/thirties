@@ -5,7 +5,7 @@ stored in the day's conversation like any other turn, so the app and Telegram sh
 
 The app's bookkeeping runs as it does for any turn (``before_the_agent``): the "user wrote" stamp that the
 background reads (the user is up; check-ins hold off while they talk) and the morning reset. The day's due routines
-and anchors are handed over as facts (usual times, lengths, fallbacks), never placed behind the agent's back: where
+are handed over as facts (usual times, lengths, fallbacks), never placed behind the agent's back: where
 and whether they go is the agent's call. When the agent sets the plan for the day being lived, the morning counts
 as done, so no second morning is built over it.
 
@@ -60,7 +60,7 @@ def ignored_notes(manager: Any):
 def before_the_agent(manager: Any) -> str:
     """What a usual turn does before its model looks: the lists re-read, the user's message stamped (the user is
     up; check-ins hold off while they talk) and the morning reset on the first turn of the day (yesterday's routine
-    ticks cleared). Nothing is placed: the day's due routines and anchors come back as facts
+    ticks cleared). Nothing is placed: the day's due routines come back as facts
     (routines.due_setup_facts) for the agent to place when it builds the day, with meals, appointments, what's
     pressing and free-time picks. None of these steps reads the user's words. Returns those facts while the morning
     isn't done, or ''."""

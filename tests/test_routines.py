@@ -389,12 +389,10 @@ class TestDailyAnchors(RoutineCase):
 
     def test_offered_once(self):
         book = RoutineBook(self.sched.state_db)
-        for a in book.anchors():
-            a.removed = True
-            book.save_anchor(a)
         db = self.sched.state_db
         with db._get_connection() as conn:
-            conn.execute("DELETE FROM daily_anchors")
+            conn.execute("DELETE FROM routine_plans")
+        self.assertEqual(book.own(include_removed=True), [])
         db.set_sync_meta("anchors_offered", "")
         self.assertIn("OFFER ONCE", self.t.assistant.routines.prompt_section())
         line_with(self.t.assistant.routines.prompt_section(),
@@ -647,12 +645,12 @@ class TestSync(unittest.TestCase):
         book_a, book_b = RoutineBook(a), RoutineBook(b)
         book_a.save(Routine("n_routine", "Studio opening", {"every": "days", "n": 2},
                             [{"items": ["Shower"], "at": "15:00", "fallback": ""}], "user"))
-        from thirties_core.routines import Anchor
-        book_a.save_anchor(Anchor("Lunch", "12:00"))
+        from thirties_core.routines import own_routine
+        book_a.save(own_routine("Lunch", "12:00"))
         for record in book_a.all_records():
             self.assertTrue(book_b.merge_record(record))
         self.assertEqual(book_b.get("n_routine").repeat, {"every": "days", "n": 2})
-        self.assertEqual([x.title for x in book_b.anchors()], ["Lunch"])
+        self.assertEqual([x.title for x in book_b.own()], ["Lunch"])
         for record in book_a.all_records():
             self.assertFalse(book_b.merge_record(record))  # nothing newer
         from thirties_core.sync_engine import SyncEngine
