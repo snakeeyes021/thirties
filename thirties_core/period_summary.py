@@ -41,6 +41,7 @@ class Entry:
     look: str             # once / daily / ongoing / calendar (the item colours)
     start: datetime
     span_id: str
+    exact: bool = False   # the user asked to see its clock time (shown_times.marked)
 
     @property
     def done(self) -> bool:
@@ -186,7 +187,8 @@ def _same(a: str, b: str) -> bool:
 
 
 def _entry(s: EventSpan, ongoing: Ongoing) -> Entry:
-    return Entry(title_of(s.title), _STATE.get(s.status, "planned"), look_of(s, ongoing), s.start_dt, s.id)
+    return Entry(title_of(s.title), _STATE.get(s.status, "planned"), look_of(s, ongoing), s.start_dt, s.id,
+                 exact=s.exact_time)
 
 
 def _by_day(src: PeriodSource) -> Dict[date, List[EventSpan]]:

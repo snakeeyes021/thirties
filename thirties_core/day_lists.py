@@ -242,6 +242,7 @@ def planned_ahead_text(assistant, skip: Iterable[str] = ()) -> str:
     rows: List[Tuple[datetime, str]] = []  # (when, line)
     parts: Dict[Tuple[datetime, str], List[str]] = {}  # the morning's routines are part of the day's plan, by part
     from thirties_core.item_path import span_label  # a nested list item with its parents
+    from thirties_core.shown_times import block_start
     tasks = list(assistant.s.tasks)
     for s in items:
         from thirties_core.step_times import key as step_key  # a step by name, without a leading time
@@ -249,7 +250,7 @@ def planned_ahead_text(assistant, skip: Iterable[str] = ()) -> str:
         if routine is not None:
             parts.setdefault((thirty_of(s.start_dt), routine), []).append(s.title)
             continue
-        when = format_clock(s.start_dt) if pt._is_fixed(s) else format_clock(thirty_of(s.start_dt))
+        when = format_clock(s.start_dt if pt._is_fixed(s) else block_start(s))
         rows.append((s.start_dt, f"{when} {span_label(s, tasks)}"))
     rows += [(block, f"{format_clock(block)} {', '.join(titles)}") for (block, _), titles in parts.items()]
     lines = [line for _, line in sorted(rows, key=lambda r: r[0])]

@@ -21,7 +21,7 @@ from typing import Callable, Iterable, List, Optional, Sequence
 
 from thirties_core.clock import agenda_lines, format_clock, slice_lines, thirty_of
 from thirties_core.models import DayPlan, EventSpan, SpanCategory, SpanStatus
-from thirties_core.shown_times import exact_ends, shown_end, start_exact
+from thirties_core.shown_times import block_start, exact_ends, marked, shown_end, start_exact
 
 HALF = timedelta(minutes=30)
 MISSED_HEADING = "Not marked yet:"
@@ -202,6 +202,16 @@ def _titled(s: EventSpan, block_start: Optional[datetime] = None) -> str:
     return f"{s.title} at {format_clock(s.start_dt)}" if start_exact(s) and s.start_dt != start else s.title
 
 
+def _own_openings(items: Sequence[EventSpan]) -> dict:
+    """Blocks whose row opens at a clock time instead of the block's (block -> the time): all that starts in the
+    block is marked to show its clock time (shown_times.marked), and at one time."""
+    blocks: dict = {}
+    for s in items:
+        blocks.setdefault(thirty_of(s.start_dt), []).append(s)
+    return {block: here[0].start_dt for block, here in blocks.items()
+            if all(marked(s) and s.start_dt == here[0].start_dt for s in here)}
+
+
 def schedule_rows(plan: DayPlan, start: Optional[datetime] = None, planned_only: bool = False) -> List[str]:
     """The plan from ``start`` on (the whole day without one), by blocks: each item once, in the block it starts
     in, things at the same time joined with +, a long item with its end, and others with an end time only before a
@@ -211,10 +221,11 @@ def schedule_rows(plan: DayPlan, start: Optional[datetime] = None, planned_only:
     day. ``planned_only``: what's still to come (nothing skipped or unanswered either)."""
     items = [s for s in _row_items(plan) if (start is None or s.start_dt >= start) and s.status != SpanStatus.DONE
              and (not planned_only or (s.status == SpanStatus.PLANNED and not s.tentative))]  # done: never listed
-    rows = [(s.start_dt, s.end_dt, _titled(s), _note(s)) for s in sorted(items, key=lambda s: s.start_dt)]
+    opens = _own_openings(items)
+    rows = [(s.start_dt, s.end_dt, _titled(s, opens.get(thirty_of(s.start_dt))), _note(s)) for s in sorted(items, key=lambda s: s.start_dt)]
     # each item once, a long one with its end: an item lasting all morning was a row in every thirty it touched,
     # and read as several items (clock.once_lines); ends by their blocks unless the user or a calendar gave them
-    return agenda_lines(rows, once=True, exact=exact_ends(items))
+    return agenda_lines(rows, once=True, exact=exact_ends(items), opens=opens)
 
 
 def plain_rows(rows: List[str]) -> List[str]:
@@ -372,7 +383,7 @@ def carried_where(plan: DayPlan, item: dict) -> str:
                  and ((task_id and s.task_id == task_id) or s.title.strip().lower() == title)),
                 key=lambda s: s.start_dt)
     if on:
-        return f"today at {format_clock(thirty_of(on[0].start_dt))}"
+        return f"today at {format_clock(block_start(on[0]))}"
     when = str(item.get("when") or "").strip()
     if not when or when == "today":
         return "today"

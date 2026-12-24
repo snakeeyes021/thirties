@@ -228,6 +228,8 @@ def _fact_text(view: Dict[str, Any], span: Any, due_today: bool) -> str:
         bits.append(f"travel {view['travel_minutes']}m")
     if view.get("time_set_by"):
         bits.append("set by someone else")
+    if view.get("exact_time"):
+        bits.append("shown at its exact time")
     return f" {{{', '.join(bits)}}}" if bits else ""
 
 

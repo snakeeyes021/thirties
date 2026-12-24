@@ -162,7 +162,8 @@ def _live(tools: Any, sid: str) -> Any:
 
 
 def _place(tools: Any, sid: str, after: Dict[str, Any], today: Optional[str]) -> str:
-    """Where an item is now, as the schedule shows it: "at 2:10 PM" for a time the user or a calendar gave, else
+    """Where an item is now, as the schedule shows it: "at 2:10 PM" for a time the user or a calendar gave (or an item
+    marked to show its clock time, on any day), else
     "in the 6:30 AM block"; "on Friday" before it for another day."""
     from thirties_core.clock import format_clock, thirty_of
     span = _live(tools, sid)
@@ -175,6 +176,10 @@ def _place(tools: Any, sid: str, after: Dict[str, Any], today: Optional[str]) ->
     if start is None:
         return ""
     day = "" if today is None or start.date().isoformat() == today else f"on {start:%A}, "
+    db = getattr(tools, "_state_db", None)
+    kept = db.get_span(sid) if db is not None else None
+    if kept is not None and kept.exact_time and _same(kept.start_dt, after.get("start_dt")):
+        return f"{day}at {format_clock(start)}"
     return f"{day}in the {format_clock(thirty_of(start))} block"
 
 

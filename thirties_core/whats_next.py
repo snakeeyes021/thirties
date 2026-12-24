@@ -91,12 +91,13 @@ def _mine(plan: DayPlan) -> List[EventSpan]:
 
 def _moved_line(moved: List[EventSpan], plan: DayPlan, said: str) -> str:
     """"Also moved: Shower, then Journal, now 7:30 PM": by the block each now starts in, joined as the rows are,
-    unless the user gave that exact time themselves (then it's theirs, to the minute)."""
+    unless the user gave that exact time themselves, or asked to see the item's clock time (then to the minute)."""
     from thirties_core.facts import gave_time
+    from thirties_core.shown_times import block_start
     groups: Dict[str, List[EventSpan]] = {}
     for s in sorted(moved, key=lambda s: s.start_dt.timestamp()):
         exact = s.start_dt != thirty_of(s.start_dt) and gave_time(said, s.start_dt)
-        when = format_clock(s.start_dt if exact else thirty_of(s.start_dt))
+        when = format_clock(s.start_dt if exact else block_start(s))
         if s.start_dt >= plan.day_end:
             when += f" on {s.start_dt.strftime('%A')}"
         groups.setdefault(when, []).append(s)

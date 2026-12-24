@@ -151,7 +151,8 @@ def named_dates(title: str, day: date) -> List[str]:
 def gather(assistant, title: str, task_id: str, day: date, line: str = "") -> Dict[str, Any]:
     """What a leftover carries, for the morning model: {"planned_day", "planned_at", "time_by_user", "home",
     "kind", "offered", "dates"}; "planned_day" is "" when no earlier plan had it at a time."""
-    from thirties_core.clock import format_clock, thirty_of
+    from thirties_core.clock import format_clock
+    from thirties_core.shown_times import block_start
     from thirties_core.step_times import split_leading_time
     out: Dict[str, Any] = {"planned_day": "", "planned_at": "", "time_by_user": False, "home": "", "kind": "",
                            "offered": 0, "dates": [], "calendar": False, "others": "", "fixed": False,
@@ -166,7 +167,7 @@ def gather(assistant, title: str, task_id: str, day: date, line: str = "") -> Di
         if given is not None:
             out["planned_at"], out["time_by_user"] = format_clock(given), True
         else:
-            out["planned_at"] = format_clock(thirty_of(span.start_dt))
+            out["planned_at"] = format_clock(block_start(span))
         out["category"] = span.category.value
         out.update(_span_facts(assistant, span))
     for text in (line, title):

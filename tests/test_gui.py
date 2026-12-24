@@ -625,6 +625,12 @@ class DayViewTests(unittest.TestCase):
         view.refresh_plan(plan)
         self.assertEqual(_blocks(view.agenda.groups["next"])[:2], [("10:30 AM", ["Water plants"]), ("6:15 PM", ["Evening train"])])
 
+        # The mark read with the item is enough by itself
+        train.exact_time = True
+        plain = DayView()
+        plain.refresh_plan(plan)
+        self.assertEqual(_blocks(plain.agenda.groups["next"])[:2], [("10:30 AM", ["Water plants"]), ("6:15 PM", ["Evening train"])])
+
     def test_items_past_their_time_are_not_assumed_done(self) -> None:
         set_debug_time(at("21:40"))
         view = DayView(self.plan)

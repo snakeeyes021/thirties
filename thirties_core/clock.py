@@ -143,13 +143,17 @@ def _sounding(events: Sequence[Tuple[datetime, datetime, str]], t: datetime) -> 
     return any(s < t + SHORT and e > t for s, e, _ in events)
 
 
-def once_lines(events: Sequence[Tuple[datetime, datetime, str]], exact: frozenset = frozenset()) -> List[str]:
+def once_lines(events: Sequence[Tuple[datetime, datetime, str]], exact: frozenset = frozenset(),
+               opens: Optional[dict] = None) -> List[str]:
     """Each item once, in the thirty it starts in. One that runs on past that thirty says when it ends ("Export the
     print files (until 1:00 PM)"), so an item lasting all morning is one line, not a row in every thirty it
     touches. Its end is left out when the next row starts right then (10-29: an "(until 8:30)" right before the
     next item added nothing), and on the last row. The rest get an end time only before a gap, as in
     agenda_lines. An end is said by the block it ends in (the minutes under the hood are never shown), unless
-    it's one of ``exact``: an end the user or a calendar gave (shown_times)."""
+    it's one of ``exact``: an end the user or a calendar gave (shown_times). ``opens``: blocks whose row opens at a
+    clock time of its own instead of the block's (block -> that time)."""
+    opens = opens or {}
+
     def shown(end: datetime) -> datetime:
         return end if end in exact else thirty_ceil(end)
 
@@ -171,19 +175,20 @@ def once_lines(events: Sequence[Tuple[datetime, datetime, str]], exact: frozense
         lines = slice_lines([(s, e, f"{title} (until {format_clock(end)})" if end else title)
                              for (s, e, title), end in zip(starts[block], ends)])
         if len(lines) == 1:
-            out.append(f"- {format_clock(block)} – {lines[0]}{until}")
+            out.append(f"- {format_clock(opens.get(block, block))} – {lines[0]}{until}")
         else:
-            out.append(f"- {format_clock(block)} –{until}")
+            out.append(f"- {format_clock(opens.get(block, block))} –{until}")
             out += [f"  {line}" for line in lines]
     return out
 
 
 def agenda_lines(items: Sequence[Tuple[datetime, datetime, str, str]], numbered: bool = False,
-                 once: bool = False, exact: frozenset = frozenset()) -> List[str]:
+                 once: bool = False, exact: frozenset = frozenset(), opens: Optional[dict] = None) -> List[str]:
     """A plan as a reader expects it, by thirties: each row is a thirty and what's sounding in it (consecutive
     thirties with the same things are one row); an end time only before a gap. Items are (start, end, title,
     note). Numbered lists (options to choose from) keep one line per item. ``once``: each item listed once, in the
-    thirty it starts in, a long one with its end (once_lines; ``exact``: ends that may be shown to the minute)."""
+    thirty it starts in, a long one with its end (once_lines; ``exact``: ends that may be shown to the minute;
+    ``opens``: rows that open at a clock time)."""
     if numbered:
         out = []
         for i, (start, end, title, note) in enumerate(items):
@@ -197,7 +202,7 @@ def agenda_lines(items: Sequence[Tuple[datetime, datetime, str, str]], numbered:
     if not events:
         return []
     if once:
-        return once_lines(events, exact)
+        return once_lines(events, exact, opens)
     rows: List[Tuple[datetime, datetime, Tuple[int, ...]]] = []
     t, last = thirty_of(min(e[0] for e in events)), max(e[1] for e in events)
     while t < last:

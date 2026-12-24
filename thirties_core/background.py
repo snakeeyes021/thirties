@@ -255,7 +255,8 @@ class BackgroundService:
         try:  # a message a turn already stored goes out as it was stored: the phone reads what the chat shows
             now = now or self.now()
             if to_conversation:
-                spans = self.manager().day_plan.spans  # "it's 8:41" stays 8:41, and a fixed item's own time
+                spans = self.manager().day_plan.spans + self.manager().exact_elsewhere()  # marked exact, any day
+                # "it's 8:41" stays 8:41, and a fixed item's own time
                 fixed = self.manager().tools._is_fixed  # (the bell says it: "Vet at 4:45")
                 keep = real_times(*(format_clock(s.start_dt) for s in spans if not s.is_envelope and fixed(s)),
                                   spans=spans)
@@ -856,8 +857,9 @@ class BackgroundService:
         if rest:
             from thirties_core.memory import ReminderStore
             pinged = {r["span_id"] for r in ReminderStore(db).all_records() if r.get("span_id")}
-            fixed = self.manager().tools._is_fixed  # a fixed thing is told by its real time; the rest by block
-            said = [f"{self._name(s)} at {format_clock(s.start_dt)}" if s.start_dt != block and fixed(s)
+            fixed = self.manager().tools._is_fixed  # a fixed thing is told by its real time; the rest by block,
+            from thirties_core.shown_times import start_exact  # unless the user gave or asked for the clock time
+            said = [f"{self._name(s)} at {format_clock(s.start_dt)}" if s.start_dt != block and (start_exact(s) or fixed(s))
                     else self._name(s) for s in rest]
             bell = (f"🔔 {format_clock(block)}: {said[0]}" if len(said) == 1
                     else labeled_list(f"🔔 {format_clock(block)}:", said))

@@ -612,6 +612,7 @@ class DayProposal:
         except Exception as e:
             logger.warning("Couldn't keep the project's pieces together: %s", e)
             return placed
+        from thirties_core.shown_times import block_start
         out = []
 
         def shown(sp) -> set:  # the words a placed line names an item by
@@ -619,7 +620,7 @@ class DayProposal:
         for line in placed:
             title = line.split(" – ", 1)[1]
             span = next((sp for sp in plan.spans if title in shown(sp) and sp.status == SpanStatus.PLANNED), None)
-            out.append(f"- {format_clock(thirty_of(span.start_dt))} – {title}" if span is not None else line)
+            out.append(f"- {format_clock(block_start(span))} – {title}" if span is not None else line)
         return sorted(out, key=lambda l: next((sp.start_dt.timestamp() for sp in plan.spans
                                                if l.split(" – ", 1)[1] in shown(sp)), 0))
 

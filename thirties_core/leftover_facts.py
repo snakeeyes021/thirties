@@ -118,8 +118,9 @@ def summary(f: Optional[Dict[str, Any]], names: bool = True) -> str:
     user: the model gets it through ``for_model``, and a copy in a reply is rewritten, internal_text.py)."""
     if not f:
         return ""
-    from thirties_core.clock import format_clock, thirty_of
-    on = [f"{r['name']} at {format_clock(thirty_of(r['span'].start_dt))}" for r in f["on_plan"]]
+    from thirties_core.clock import format_clock
+    from thirties_core.shown_times import block_start
+    on = [f"{r['name']} at {format_clock(block_start(r['span']))}" for r in f["on_plan"]]
     off = [f"{r['name']} ({r['where']})" for r in f["keep"] if r["span"] is None]
     if not names:
         out = (f"kept {len(f['keep'])} from before; {len(on)} of them on today's plan; {len(off)} not on today's "
@@ -258,7 +259,8 @@ def _named(clause: str, f: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _clause_wrong(clause: str, f: Dict[str, Any]) -> List[str]:
-    from thirties_core.clock import format_clock, thirty_of
+    from thirties_core.clock import format_clock
+    from thirties_core.shown_times import block_start
     out: List[str] = []
     kept, on, drops = len(f["keep"]), len(f["on_plan"]), len(f["drop"])
     if ABOUT_RE.search(clause):
@@ -281,7 +283,7 @@ def _clause_wrong(clause: str, f: Dict[str, Any]) -> List[str]:
     if says_on and not says_off:
         out += [f"{r['name']} isn't on today's plan ({r['where']})" for r in named if r["span"] is None]
     elif says_off and not says_on:
-        out += [f"{r['name']} is on today's plan at {format_clock(thirty_of(r['span'].start_dt))}"
+        out += [f"{r['name']} is on today's plan at {format_clock(block_start(r['span']))}"
                 for r in named if r["span"] is not None]
     return out
 

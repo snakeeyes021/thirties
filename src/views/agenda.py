@@ -333,9 +333,10 @@ class AgendaPage(Gtk.ScrolledWindow):
         self.if_time_rows: Dict[str, tuple] = {}
         self.on_notice: Optional[Callable[[str], None]] = None
         self.ongoing: Callable[[EventSpan], bool] = lambda span: False
-        # span -> bool: external calendar events keep their clock start; everything else shows on its half-hour block
+        # span -> bool: external calendar events, and items the user asked to see at their clock time, keep their
+        # clock start; everything else shows on its half-hour block
         self.fixed: Callable[[EventSpan], bool] = lambda span: (
-            span.source == "calendar" or span.category == SpanCategory.CALENDAR
+            span.source == "calendar" or span.category == SpanCategory.CALENDAR or span.exact_time
         )
         self.read_tool: Optional[Tool] = None  # a read-only tool, run without refreshing (set by the window)
         self.paused: Callable[[], str] = lambda: ""  # "Check-ins paused until 6:30 AM" while they are (the window)
@@ -861,7 +862,8 @@ class AgendaPage(Gtk.ScrolledWindow):
         return thirty_of(end - timedelta(minutes=1))
 
     def _when(self, span: EventSpan) -> datetime:
-        """Where an item shows: an external calendar event at its own start, everything else on its half-hour block."""
+        """Where an item shows: an external calendar event, or one marked exact, at its own start; everything else on its
+        half-hour block."""
         try:
             fixed = bool(self.fixed(span))
         except Exception:

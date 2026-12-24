@@ -213,7 +213,7 @@ class StateDatabase:
         """One live span by id, on whatever day it is."""
         with self._get_connection() as conn:
             row = conn.execute("SELECT data FROM spans WHERE id = ? AND deleted = 0", (span_id,)).fetchone()
-        return EventSpan.from_dict(json.loads(row["data"])) if row else None
+            return self._marked_exact(conn, [EventSpan.from_dict(json.loads(row["data"]))])[0] if row else None
 
     def get_spans_between(self, start: datetime, end: datetime) -> List[EventSpan]:
         """Live spans overlapping [start, end)."""
@@ -222,7 +222,34 @@ class StateDatabase:
                 "SELECT data FROM spans WHERE deleted = 0 AND start_utc < ? AND end_utc > ? ORDER BY start_utc",
                 (_utc_iso(end), _utc_iso(start)),
             ).fetchall()
-        return [EventSpan.from_dict(json.loads(r["data"])) for r in rows]
+            return self._marked_exact(conn, [EventSpan.from_dict(json.loads(r["data"])) for r in rows])
+
+    @staticmethod
+    def _marked_exact(conn: sqlite3.Connection, spans: List[EventSpan]) -> List[EventSpan]:
+        """The spans with their exact-time mark read from the stored facts (facts.SpanFacts)."""
+        try:
+            ids = {r["span_id"] for r in conn.execute("SELECT span_id FROM span_facts WHERE exact_time != 0")}
+        except sqlite3.OperationalError as e:
+            if "no such" not in str(e):  # no facts kept yet (or from before the mark): nothing is marked
+                raise
+            ids = set()
+        for s in spans:
+            s.exact_time = s.id in ids
+        return spans
+
+    def get_exact_spans(self, since: datetime) -> List[EventSpan]:
+        """Live spans marked to show their clock times, on any day, ending after ``since``."""
+        with self._get_connection() as conn:
+            try:
+                rows = conn.execute(
+                    "SELECT s.data FROM spans s JOIN span_facts f ON f.span_id = s.id "
+                    "WHERE s.deleted = 0 AND f.exact_time != 0 AND s.end_utc > ? ORDER BY s.start_utc",
+                    (_utc_iso(since),)).fetchall()
+            except sqlite3.OperationalError as e:
+                if "no such" not in str(e):
+                    raise
+                rows = []
+            return self._marked_exact(conn, [EventSpan.from_dict(json.loads(r["data"])) for r in rows])
 
     def get_span_records(self) -> List[Dict[str, Any]]:
         """Every span row including deletions, for sync."""

@@ -1375,7 +1375,7 @@ class MonthPage(Adw.BreakpointBin):
             if on:
                 button.add_css_class(cls)
         when = day.day.strftime("%A, %B %-d")
-        tip = [when] + [f"{format_clock(e.start if e.look == 'calendar' else thirty_of(e.start))}  {e.title}"
+        tip = [when] + [f"{format_clock(e.start if e.look == 'calendar' or e.exact else thirty_of(e.start))}  {e.title}"
                         + ("  (done)" if e.done else "")
                         for e in day.items if e.state != "skipped"] + \
               [f"{e.title}  (planned for this day)" for e in day.pinned]

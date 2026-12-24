@@ -254,6 +254,14 @@ class ConversationManager:
         self.tools.ambiguous_events = list(pending)
         self.tools._other_days.clear()
 
+    def exact_elsewhere(self) -> list:
+        """Items on other days the user asked to see at their clock times (exact_time): a message about one says it."""
+        if self.scheduler is None:
+            return []
+        here = {s.id for s in self.day_plan.spans}
+        since = self.day_plan.day_start - timedelta(days=1)
+        return [s for s in self.scheduler.state_db.get_exact_spans(since) if s.id not in here]
+
     def refresh(self) -> None:
         """Reload the day and the current conversation from storage.
 
@@ -691,10 +699,11 @@ class ConversationManager:
         final = reply  # show_schedule's view goes under it at the end, once (_with_whats_next)
         said = [without_note(str(m.get("content") or "")) for m in self.messages if m.get("role") == "user"  # all day
                 and not m.get("hidden") and not str(m.get("content") or "").startswith("[System check")]  # not Python's
-        keep = real_times(*said, words, spans=self.day_plan.spans)  # real item times and the user's
+        shown = self.day_plan.spans + self.exact_elsewhere()  # an item marked exact on another day too
+        keep = real_times(*said, words, spans=shown)  # real item times and the user's
         now_times = real_times(now=get_current_time(self.day_plan.day_start.tzinfo))  # said as itself, never a row's
         from thirties_core.under_way import unsaid  # when an item under way began: by its block (under_way.py)
-        keep, now_times = unsaid(keep, now_times, self.day_plan.spans, words)
+        keep, now_times = unsaid(keep, now_times, shown, words)
         # else blocks; every time keeps its AM/PM (a schedule with some times trimmed and some not was hard to read)
         final = final if EXACT_ASKED_RE.search(words) else to_thirties(final, keep, now=now_times)
         final = self._no_repeat_checkins(final)

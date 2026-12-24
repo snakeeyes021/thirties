@@ -2114,6 +2114,7 @@ class PlanTools:
         for data in before["removed"]:
             if not any(s.id == data["id"] for s in self.day_plan.spans):
                 span = EventSpan.from_dict(data)
+                span.exact_time = self._facts().get(span.id).exact_time
                 self.day_plan.spans.append(span)
                 self._persist(span)
                 restored.append(span.title)
@@ -2177,6 +2178,9 @@ class PlanTools:
         def when(start: datetime, end: datetime) -> str:
             start, end = (start, end) if exact else (thirty_of(start), thirty_ceil(end))
             return f"{format_clock(start)} – {format_clock(end)}"
+
+        def item_when(x: EventSpan) -> str:  # marked to show its clock time: never by its block
+            return f"{format_clock(x.start_dt)} – {format_clock(x.end_dt)}" if x.exact_time else when(x.start_dt, x.end_dt)
         from thirties_core.under_way import real_start
 
         for s in in_view:
@@ -2186,24 +2190,24 @@ class PlanTools:
                     continue
                 lo, hi = min(x.start_dt for x in group), max(x.end_dt for x in group)
                 lines.append(f"- {when(lo, hi)}: " + " + ".join(
-                    f"{self._title(x)}" + ("" if (x.start_dt, x.end_dt) == (lo, hi) else f" ({when(x.start_dt, x.end_dt)})")
+                    f"{self._title(x)}" + ("" if (x.start_dt, x.end_dt) == (lo, hi) and not x.exact_time else f" ({item_when(x)})")
                     + f" [{', '.join(self._flags(x, upcoming_from))}] id={x.id}" for x in group)
                     + " (sharing this time: one entry)")
                 continue
             if s.duration_minutes < 30 and thirty_of(s.start_dt) == thirty_of(s.end_dt - timedelta(seconds=1)) \
-                    and not s.is_envelope and not exact and real_start(s) is None:
+                    and not s.is_envelope and not exact and not s.exact_time and real_start(s) is None:
                 block = thirty_of(s.start_dt)
                 if block in shown_blocks:
                     continue
                 shown_blocks.add(block)
                 group = [x for x in in_view if x.duration_minutes < 30 and not x.is_envelope and x.id not in shared
                          and thirty_of(x.start_dt) == block and x.end_dt <= block + timedelta(minutes=30)
-                         and real_start(x) is None]
+                         and not x.exact_time and real_start(x) is None]
                 lines.append(f"- {format_clock(block)} – {format_clock(block + timedelta(minutes=30))}: " + ", then ".join(
                     f"{self._title(x)}{' [' + x.status.value + ']' if x.status.value != 'planned' else ''} id={x.id}"
                     for x in group) + " (short items sharing this block, in this order)")
                 continue
-            lines.append(f"- {when(s.start_dt, s.end_dt)}: {self._title(s)} [{', '.join(self._flags(s, upcoming_from))}] "
+            lines.append(f"- {item_when(s)}: {self._title(s)} [{', '.join(self._flags(s, upcoming_from))}] "
                          f"id={s.id}")
         windows = self.open_windows(after=upcoming_from)
         free = "; ".join(self.describe_window(s, e) for s, e in windows) or "none"
@@ -2409,6 +2413,9 @@ class PlanTools:
         (in memory and in the database)."""
         try:
             was = {d["id"]: EventSpan.from_dict(d) for d in before}
+            exact = {s.id for s in self.day_plan.spans if s.exact_time}  # kept as a fact, not with the item
+            for span in was.values():
+                span.exact_time = span.id in exact
             for s in list(self.day_plan.spans):
                 if s.id not in was:
                     self._drop(s)

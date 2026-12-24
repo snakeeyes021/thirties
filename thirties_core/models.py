@@ -131,6 +131,10 @@ class EventSpan:
     # picks is never kept here, and once the item moves the kept time no longer matches and stops counting.
     given_start: Optional[datetime] = None
     given_end: Optional[datetime] = None
+    # The user asked to see this item's clock times: every view and message shows them as they are, wherever the item
+    # moves (shown_times.py). The mark itself is a stored fact (facts.SpanFacts), read onto the item with it
+    # (scheduler.StateDatabase) and never written with the item, so there's one copy of it.
+    exact_time: bool = False
     # Saying an item is still going only records the fact: the last time the user said it was going (a known time
     # the activity was occurring), and the end they expect when they said one (what a done-by-itself item is logged
     # at). Neither moves or stretches anything (in_progress.py).

@@ -8,7 +8,9 @@ they're never shown. A time is shown to the minute only when it's a fact the use
 - a calendar event's start and end (someone else's clock), and anything firm;
 - what the user reported for a done item ("I did it 3:10 to 3:40"), or a check-in or tracker recorded;
 - a start or end the user stated for their own item when they placed it ("put the parcel drop at 4:45"), while
-  the item is still at that time (given_times.py).
+  the item is still at that time (given_times.py);
+- both times of an item the user asked to see at its clock time (``exact_time``, a mark the assistant sets on the
+  item with place, change or facts), wherever it moves, until the mark is taken off.
 
 Anything else starts in the block it falls in and ends at the end of the block it ends in.
 """
@@ -24,11 +26,21 @@ from thirties_core.clock import format_clock, thirty_ceil, thirty_of
 TOLD = ("reported", "checkin", "tracker")
 
 
-def exact(span: Any) -> bool:
-    """Whether the item's times are facts the user or a calendar gave, so they're shown as they are."""
+def told(span: Any) -> bool:
+    """Whether the item's times are facts the user or a calendar gave."""
     if getattr(span, "source", "") == "calendar" or getattr(span, "is_firm", False):
         return True
     return getattr(span, "time_source", "") in TOLD
+
+
+def marked(span: Any) -> bool:
+    """Whether the user asked to see this item's clock times (the assistant marked it exact_time)."""
+    return bool(getattr(span, "exact_time", False))
+
+
+def exact(span: Any) -> bool:
+    """Whether both of the item's times are shown as they are: facts (told), or the user asked to see them (marked)."""
+    return told(span) or marked(span)
 
 
 def _still(given: Optional[datetime], now_at: datetime) -> bool:
@@ -74,14 +86,20 @@ def done_when(span: Any) -> datetime:
     """When a done item was done, as a list of what got done shows it: the end the user (or a calendar) gave, as
     it is; any other end by the block it falls in (a tick with no time said ends the item when it was said, so a
     walk planned at 11:00 and ticked at 11:40 is in the 11:30 block, not at its plan). Nothing known beyond the
-    plan ("planned"), or skipped: its planned block."""
+    plan ("planned"), or skipped: its planned block, or its planned time when the item is marked exact."""
     end = getattr(span, "actual_end", None)
     status = getattr(getattr(span, "status", None), "value", "")
     if end is None or status == "skipped" or getattr(span, "time_source", "") == "planned":
-        return thirty_of(getattr(span, "actual_start", None) or span.start_dt)
+        start = getattr(span, "actual_start", None) or span.start_dt
+        return start if marked(span) else thirty_of(start)
     if end_exact(span) and end.timestamp() == span.end_dt.timestamp():
         return end
     return thirty_of(end - timedelta(minutes=1))  # the block it ended in (an end on 11:30 ends the 11:00 block)
+
+
+def block_start(span: Any) -> datetime:
+    """The start to say where only a block is named: its half hour, or its clock time when the item is marked exact."""
+    return span.start_dt if marked(span) else thirty_of(span.start_dt)
 
 
 def kept_times(span: Any) -> list:
@@ -91,5 +109,5 @@ def kept_times(span: Any) -> list:
     return [dt for dt, ok in ((span.start_dt, start_exact(span)), (span.end_dt, end_exact(span))) if ok]
 
 
-__all__ = ["TOLD", "done_when", "end_exact", "exact", "exact_ends", "kept_times", "on_edge", "shown_end", "shown_start",
-           "span_when", "start_exact"]
+__all__ = ["TOLD", "block_start", "done_when", "end_exact", "exact", "exact_ends", "kept_times", "marked", "on_edge",
+           "shown_end", "shown_start", "span_when", "start_exact", "told"]

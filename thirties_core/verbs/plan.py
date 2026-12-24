@@ -286,7 +286,7 @@ def set_fixed(ctx: VerbContext, span: EventSpan, fixed: bool, fx: Facts) -> None
 
 def set_exact_time(ctx: VerbContext, span: EventSpan, exact: bool, fx: Facts) -> None:
     f = fx.span(span.id)
-    f.exact_time = bool(exact)
+    f.exact_time = span.exact_time = bool(exact)
     fx.spans.set(span.id, f)
     fx._sf.pop(span.id, None)
 

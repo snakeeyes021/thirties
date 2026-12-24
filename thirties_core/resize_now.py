@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, List, Optional
 
 from thirties_core.clock import format_clock, thirty_ceil, thirty_of
+from thirties_core.shown_times import block_start
 
 if TYPE_CHECKING:
     from thirties_core.models import EventSpan
@@ -67,11 +68,11 @@ def fact(pt: "PlanTools", span: "EventSpan") -> str:
     when it doesn't apply (it isn't the day's, or something says it started). Blocks only."""
     if not begun(pt, span):
         return ""
-    text = (f"planned from {format_clock(thirty_of(span.start_dt))}, which has begun; nothing says it started; "
+    text = (f"planned from {format_clock(block_start(span))}, which has begun; nothing says it started; "
             f"it would start at {format_clock(thirty_ceil(pt._now()))}")
     nxt = following(pt, span)
     if nxt is not None:
-        text += f"; next: {pt._title(nxt)} from {format_clock(thirty_of(nxt.start_dt))}"
+        text += f"; next: {pt._title(nxt)} from {format_clock(block_start(nxt))}"
     return text
 
 

@@ -485,7 +485,8 @@ def given_times(run: DayRun) -> set:
         calendar = [s for offset in (0, 1) for s in run.plan(offset).spans_in_view() if s.source == "calendar"]
     except Exception:
         calendar = []
-    for s in calendar:
+    marked = run.scheduler.state_db.get_exact_spans(at(script.day, "00:00")) if run.scheduler is not None else []
+    for s in calendar + marked:  # and the items they asked to see at their clock times
         given |= {s.start_dt.hour * 60 + s.start_dt.minute, s.end_dt.hour * 60 + s.end_dt.minute}
     return given
 

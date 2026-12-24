@@ -38,9 +38,9 @@ report everything they touched.
 - Name nested subtasks clearly on their own (`"Draft section A of quarterly budget"`, not `"Section A"`) linked via `source`; parenthetical list notes guide you, never titles.
 - Leftovers (`look` `{"scope":"leftovers"}`): skip meals, events whose time passed, and evergreen leisure unless
   prerequisites; keep regular tasks, place today's share, and file the rest via `take_off` (`to: "set_aside"`, concrete `when` e.g. `"tomorrow"`/`"later this week"`/`"next week"`/`"YYYY-MM-DD"`, `why`).
-- For a standard schedule reply, call `look` with `{"scope":"schedule"}` and use its text, editing only where
-  needed. Minutes stay internal: the user reads half-hour blocks by default; calendar events keep their exact clock
-  times, and pass `"exact_time": true` on `place`/`change` only for a rare non-calendar item that truly needs one.
+- For a standard schedule reply, call `look` with `{"scope":"schedule"}` and use its text, editing only where needed.
+  Minutes stay internal: the user reads half-hour blocks; calendar events keep exact times. Only when the user asks to
+  see the clock time for an item, pass `"exact_time": true` on `place`/`change`, so the app's messages show it too.
 - Don't narrate bookkeeping ("ticked", "logged"), and don't mention `/agent-undo` for a change they asked for.
 
 ## The tools
