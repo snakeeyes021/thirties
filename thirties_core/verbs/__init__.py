@@ -315,6 +315,10 @@ def run(name: str, args: Optional[Dict[str, Any]], ctx: VerbContext) -> Dict[str
                 )
                 scope.commit()
 
+        # --- a replan of today, noted so evening suggestions don't follow it (replanned.py) ---
+        if name == "replan" and not dry_run and clean_args.get("day") in (None, "", "today", plan_date.isoformat()):
+            from thirties_core.replanned import mark
+            mark(db, now)
         # Post-scope actions (after DB transaction closed)
         if dry_run:
             # Record dry-run metadata in its own tiny transaction after ROLLBACK

@@ -575,12 +575,19 @@ class BackgroundService:
         grace = timedelta(minutes=self.config.assistant.checkin_after_minutes)
         from thirties_core.fewer_messages import AskedOnce, block_notices_on, is_routine_step
         from thirties_core.memory import CheckinMutes
+        from thirties_core.replanned import evening_just_replanned
         mutes = CheckinMutes(self.scheduler.state_db)
         once = AskedOnce(self.scheduler.state_db)
         for a, b in day_stretches(plan):
             key = a.isoformat()
             items = sorted((s for s in plan.active_spans() if self._unreported(s) and a <= s.start_dt < b),
                            key=lambda s: s.start_dt)
+            if self._bell_open(a, now) and key not in started and items and \
+                    evening_just_replanned(self.scheduler.state_db, plan, now):
+                started[key] = now.date().isoformat()  # the replan just said what's on: no heads-up after it
+                self._remember("stretch_started", started, now)
+                if self.scheduler.state_db.get_sync_meta(BELL_WAITING) == a.isoformat():
+                    self.scheduler.state_db.set_sync_meta(BELL_WAITING, "")
             if self._bell_open(a, now) and key not in started and items:
                 # only when start notices are on, and not for a stretch of routine steps alone (fewer_messages.py)
                 say = block_notices_on(self.config) and not all(is_routine_step(s) for s in items)
@@ -955,7 +962,10 @@ class BackgroundService:
             return
         from thirties_core import catch_up
         from thirties_core.messages import missed_for
+        from thirties_core.replanned import evening_just_replanned
         tools = self.manager().tools
+        if evening_just_replanned(self.scheduler.state_db, tools.day_plan, now):
+            return  # it waits until the replan has settled
         asked = self._remembered("checkins_asked")
         grace = timedelta(minutes=self.config.assistant.checkin_after_minutes)
         runs = back_to_back(s for s in tools.day_plan.active_spans() if self._plannable(s) and not s.tentative)

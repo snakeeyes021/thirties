@@ -604,6 +604,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
                     promote_if_time=promote_if_time,
                     settle_leftover=settle_leftover,
                     morning_build=morning_build,
+                    **({"replanned": True} if busy and busy[0] in ("replan", "work_replan") else {}),
                 )
             except Exception as e:
                 logger.warning("Background UI directive failed: %s", e)

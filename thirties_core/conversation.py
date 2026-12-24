@@ -345,12 +345,13 @@ class ConversationManager:
             self._save()
 
     def run_directive(self, instruction: str, via: str = "app_action", *, promote_if_time: str = "",
-                      settle_leftover: str = "", morning_build: bool = False) -> tuple[bool, str]:
+                      settle_leftover: str = "", morning_build: bool = False, replanned: bool = False) -> tuple[bool, str]:
         """Run a silent UI-button directive through the active assistant in the background, leaving history untouched.
         When ``promote_if_time`` is set and lands on today's plan, moves its line out of Today's 'If there's time'
         heading via ``if_time.planned_out``. When ``settle_leftover`` is set and lands on today's plan, clears its
         matching OpenPool entry so it leaves Before today. When ``morning_build`` is True, gathers morning facts
-        on the direct brain path and marks today's morning done once complete. Returns ``(ok, reply_or_error)``."""
+        on the direct brain path and marks today's morning done once complete. ``replanned``: the button was a replan, noted once it's done
+        (replanned.py). Returns ``(ok, reply_or_error)``."""
         from thirties_core import agent_demo, morning
         from thirties_core.inference import TRANSPORT_FAILURE_PREFIXES
         with self.turn_lock:
@@ -412,6 +413,9 @@ class ConversationManager:
                         clear_from_open_pool(self.scheduler.state_db, titles=[settle_leftover])
                     except Exception as e:
                         logger.warning("Clearing %r from OpenPool failed: %s", settle_leftover, e)
+            if ok and replanned and self.scheduler is not None and self.tools.is_current(self.day_plan):
+                from thirties_core.replanned import mark  # inside the turn lock: before any waiting notice
+                mark(self.scheduler.state_db, get_current_time(self.day_plan.day_start.tzinfo))
             return ok, text
 
     def assistant_turn(self, instruction: str) -> str:

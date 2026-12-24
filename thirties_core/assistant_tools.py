@@ -1999,6 +1999,9 @@ class AssistantTools(KindTools):
         if work is not None and work_was is not None and work in changed:
             replanned = replan_after_work(self.pt, work, work_was, work_started not in (None, ""),
                                           work_ended not in (None, ""), replan=_as_flag(replan))
+            if _as_flag(replan):  # after its own lines: they're part of the replan, a later offer isn't
+                from thirties_core.replanned import mark
+                mark(self._db, self.pt._now())
         return "Recorded: " + ", ".join(said) + "." + (f" {replanned}" if replanned else "")
 
     def log_energy(self, level: Any, note: str = "", **_: Any) -> str:

@@ -56,12 +56,15 @@ def _fits(plan, minutes: int, windows, outdoors: bool) -> bool:
 
 def offer(tools, ended: datetime, once: bool = True) -> str:
     """The reply's lines for the end of work: the thirties left, and up to three things that fit. '' when it was
-    already offered today, or the day has no free time left."""
+    already offered today, the day has no free time left, or it was just replanned (replanned.py)."""
     from thirties_core.replan import outdoors
+    from thirties_core.replanned import recently
     plan = tools.day_plan
     db = tools._state_db
     key = OFFERED_KEY.format(day=plan.target_date.isoformat())
     if once and db is not None and db.get_sync_meta(key):
+        return ""
+    if recently(db, tools._now()):
         return ""
     light, dark, windows = thirties_left(tools, plan, max(ended, tools._now()))
     if not windows:
