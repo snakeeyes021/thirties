@@ -74,6 +74,11 @@ IDEAL = {
         r('CALL place {"title": "Move bookshelf and desk", "start": "09:00", "minutes": 60, "overlap": "share", "day": "tomorrow"}'),
         r('Done.'),
     ],
+    "bump_half_hour_includes_current_block": [
+        r('CALL replan {"mode": "shift", "from": "17:00", "by": 30}\n'
+          'CALL change {"item": "Pack gym bag", "start": "17:30"}'),
+        r('Shifted the current block and everything after it later by 30 minutes.'),
+    ],
 }
 
 

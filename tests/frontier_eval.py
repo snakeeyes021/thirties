@@ -271,6 +271,30 @@ SCENARIOS: List[Scenario] = [
         turns=["tomorrow morning, put 1 hour of bookshelf and desk moving at 9am"],
         checks=[no_changes(), occupied_on_day(1, "09:15", "activity", "bookshelf")],
     ),
+    Scenario(
+        "bump_half_hour_includes_current_block",
+        "Shifting the schedule later by thirty minutes mid-block moves unmarked items in the current slot and everything following it, leaving earlier unmarked items untouched.",
+        now="17:22",
+        setup=[
+            ("add_event", {"title": "Water the ferns", "start": "4:00 PM", "end": "4:30 PM"}),
+            ("add_event", {"title": "Pack gym bag", "start": "5:00 PM", "end": "5:15 PM"}),
+            ("add_event", {"title": "Stretch", "start": "5:15 PM", "end": "5:30 PM"}),
+            ("add_event", {"title": "Cook pasta", "start": "5:30 PM", "end": "6:30 PM"}),
+            ("add_event", {"title": "Read novel", "start": "6:30 PM", "end": "7:30 PM"}),
+        ],
+        turns=["please push the schedule later by 30 minutes"],
+        checks=[
+            occupied_by("16:15", "activity", "ferns"),
+            occupied_by("17:15", "open"),
+            occupied_by("17:35", "activity", "gym"),
+            occupied_by("17:50", "activity", "stretch"),
+            occupied_by("18:15", "activity", "pasta"),
+            occupied_by("18:45", "activity", "pasta"),
+            occupied_by("19:15", "activity", "novel"),
+            occupied_by("19:45", "activity", "novel"),
+            occupied_by("20:15", "open"),
+        ],
+    ),
 ]
 
 
