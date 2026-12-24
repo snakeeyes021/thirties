@@ -385,7 +385,7 @@ class JoplinEngine:
         allowed_notebooks = self.joplin_cfg.allowed_notebooks
         whitelist_notes = self.joplin_cfg.whitelist_notes
         notes: List[Dict[str, Any]] = []
-        tags = self._note_tags(path)
+        tags, changed = self._note_tags(path), self._note_changes(path)
 
         for row in rows:
             full_path = row["full_path"]
@@ -412,9 +412,18 @@ class JoplinEngine:
                 "is_todo": is_todo,
                 "todo_completed": todo_completed,
                 "tags": tags.get(row["id"], []),
+                "updated_time": changed.get(row["id"], 0),
             })
 
         return notes
+
+    def _note_changes(self, path: Path) -> Dict[str, int]:
+        """When each note last changed, in Joplin's milliseconds."""
+        try:
+            with self._open_db(path) as conn:
+                return {r[0]: int(r[1] or 0) for r in conn.execute("SELECT id, updated_time FROM notes")}
+        except sqlite3.Error:  # a test database without them
+            return {}
 
     def _note_tags(self, path: Path) -> Dict[str, List[str]]:
         """Each note's Joplin tags (a note tagged "private" never has its body sent to a cloud model)."""

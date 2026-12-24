@@ -820,6 +820,10 @@ class IfTimePromotionAndExclusion(HandsBase):
     shows a planned or Not marked yet item under If there's time."""
     clock = (11, 0)
 
+    def setUp(self):
+        super().setUp()
+        self.api.notes["note-today"]["updated_time"] = int(_dt(10, 30).timestamp() * 1000)  # typed there this morning
+
     def test_place_moves_if_time_line_out_of_heading_by_title(self):
         self.api.notes["note-today"]["body"] = "- [ ] Draft outline\n\n## If there's time\n- [ ] Tune cello\n"
         self.call("place", {"title": "Tune cello", "category": "task", "start": "14:00", "minutes": 30,

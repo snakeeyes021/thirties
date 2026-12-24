@@ -20,7 +20,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from thirties_core.astronomy import get_current_time
 from thirties_core.clock import thirty_ceil
-from thirties_core.day_edges import day_at, day_of, early_note
+from thirties_core.day_edges import day_at, day_for, day_of, early_note
 from thirties_core.joplin_engine import CHECKBOX_REGEX, DONE_CHECKBOX_REGEX, HEADING_REGEX
 from thirties_core.models import DayPlan, EventSpan, SpanCategory, SpanStatus, TaskItem, new_span_id
 from thirties_core.verbs import ops
@@ -615,6 +615,25 @@ def stage_add(ctx: VerbContext, note_id: str, title: str, *, because: str, secti
     return stage_op(ctx, {"op": "add_task", "note_id": note_id, "title": title, "section": section}, because=because)
 
 
+def if_time_day(ctx: VerbContext, today: date) -> date:
+    """The day a line put under "If there's time" now is for: today, or the coming day before its sunrise."""
+    return max(today, day_for(ctx.scheduler.state_db, gen_of(ctx), now_of(ctx)))
+
+
+def stage_if_time(ctx: VerbContext, index: NoteIndex, title: str, today: date, *, because: str) -> Tuple[bool, bool]:
+    """Put a line under the Today note's "If there's time" for today: (it's there, a line was added). One there already
+    from an earlier day becomes today's (if_time_days.py)."""
+    from thirties_core.if_time_days import IfTimeDays
+
+    nid = str(index.role_note("today")["id"])
+    _, body = note_body(ctx, nid)
+    there = norm(title) in {norm(t) for t in open_line_titles(body, section=IF_TIME_HEADING)}
+    if not there and not stage_add(ctx, nid, title, because=because, section=IF_TIME_HEADING):
+        return False, False
+    IfTimeDays(ctx.scheduler.state_db).stamp(if_time_day(ctx, today), [title], {"id": nid, "body": body})
+    return True, not there
+
+
 def has_open_line(ctx: VerbContext, note_id: str, title: str, *, section: Optional[str] = None) -> bool:
     _, body = note_body(ctx, note_id)
     want = norm(title)
@@ -689,18 +708,21 @@ def today_add_copy(ctx: VerbContext, span: EventSpan, index: NoteIndex, undo_id:
                   "section": "", "open_only": True}
         if not stage_op(ctx, op, because="today_copy"):
             notes.append("Joplin writeback disabled in Preferences; If there's time line stayed under its heading.")
-        elif home is not None and home.note_id != nid:
-            try:
-                from thirties_core.today import TodayLinks
+        else:
+            from thirties_core.if_time_days import IfTimeDays
+            IfTimeDays(ctx.scheduler.state_db).clear([if_time_line])
+            if home is not None and home.note_id != nid:
+                try:
+                    from thirties_core.today import TodayLinks
 
-                TodayLinks(ctx.scheduler.state_db).link(
-                    if_time_line,
-                    TaskItem(id=home.id, source_notebook="", title=home.text, is_checkbox_item=True,
-                             parent_note_id=home.note_id, parent_note_title=home.note_title),
-                    updated_at=stamp_of(ctx),
-                )
-            except Exception as e:
-                logger.debug("today copy link skipped: %s", e)
+                    TodayLinks(ctx.scheduler.state_db).link(
+                        if_time_line,
+                        TaskItem(id=home.id, source_notebook="", title=home.text, is_checkbox_item=True,
+                                 parent_note_id=home.note_id, parent_note_title=home.note_title),
+                        updated_at=stamp_of(ctx),
+                    )
+                except Exception as e:
+                    logger.debug("today copy link skipped: %s", e)
         return
     if home is not None and home.note_id == note["id"]:
         return
@@ -1288,19 +1310,24 @@ def _place_if_time(ctx: VerbContext, plan: DayPlan, day: date, today: date, titl
         if note is None:
             raise bad("Missing Today note for the 'If there's time' section.")
         nid = str(note["id"])
-        _, body = note_body(ctx, nid)
-        if norm(title) in {norm(t) for t in open_line_titles(body, section=IF_TIME_HEADING)}:
-            notes.append(f"{title} is already under If there's time.")
-            return {"notes": notes}
-        if not stage_add(ctx, nid, title, because="named", section=IF_TIME_HEADING):
+        db = ctx.scheduler.state_db
+        from thirties_core.if_time_days import days_of, key
+        put_for = if_time_day(ctx, today)
+        already = days_of(db, gen_of(ctx), note, today, remember=False).get(key(title)) == put_for
+        there, added = stage_if_time(ctx, index, title, today, because="named")
+        if not there:
             notes.append("Joplin changes are off in Preferences: nothing was written.")
             return {"notes": notes}
-        db = ctx.scheduler.state_db
+        if already and not added:
+            notes.append(f"{title} is already under If there's time.")
+            return {"notes": notes}
         try:
-            lid = reserve_id(db, nid, title)
-            mark_app_written(db, lid, nid, title, undo_id=undo_id or None, at=stamp_of(ctx))
+            if added:
+                lid = reserve_id(db, nid, title)
+                mark_app_written(db, lid, nid, title, undo_id=undo_id or None, at=stamp_of(ctx))
             from thirties_core.carry import note_added_today
-            note_added_today(db, today, [title])
+            for d in {today, put_for}:
+                note_added_today(db, d, [title])
             if home is not None and home.note_id != nid:
                 from thirties_core.today import TodayLinks
 
@@ -1600,10 +1627,7 @@ def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
                 return
             if span is not None and on_today:
                 today_remove_copy(ctx, span, index, notes)
-            nid = str(note["id"])
-            _, body = note_body(ctx, nid)
-            if norm(title) not in {norm(t) for t in open_line_titles(body, section=IF_TIME_HEADING)}:
-                stage_add(ctx, nid, title, because="named", section=IF_TIME_HEADING)
+            stage_if_time(ctx, index, title, today, because="named")
         elif to == "day":
             ahead.add(target_day, title, home_task)
         elif to == "set_aside":
@@ -1825,10 +1849,7 @@ def _park(ctx: VerbContext, span: EventSpan, plan: DayPlan, index: NoteIndex, da
         notes.append(f"{span.title}: no Today note for 'If there's time'; it waits on tomorrow's list.")
         return
     today_remove_copy(ctx, span, index, notes)
-    nid = str(note["id"])
-    _, body = note_body(ctx, nid)
-    if norm(span.title) not in {norm(t) for t in open_line_titles(body, section=IF_TIME_HEADING)}:
-        stage_add(ctx, nid, span.title, because="replan_range", section=IF_TIME_HEADING)
+    stage_if_time(ctx, index, span.title, today, because="replan_range")
 
 
 def _relayout(ctx: VerbContext, plan: DayPlan, fx: Facts, movable: List[EventSpan], obstacles: List[EventSpan],
@@ -1915,8 +1936,7 @@ def _replan_fill(ctx: VerbContext, plan: DayPlan, day: date, today: date, fx: Fa
                 AheadLists(ctx.scheduler.state_db).add(day + timedelta(days=1), title, _home_task(home))
                 notes.append(f"{title} didn't fit; it waits on tomorrow's list.")
             elif unplaced_mode == "if_time" and day == today and index.role_note("today") is not None:
-                nid = str(index.role_note("today")["id"])
-                stage_add(ctx, nid, title, because="named", section=IF_TIME_HEADING)
+                stage_if_time(ctx, index, title, today, because="named")
                 notes.append(f"{title} didn't fit; it is under If there's time.")
             else:
                 not_done.append({"id": home.ref if home else title, "why": "didn't fit"})

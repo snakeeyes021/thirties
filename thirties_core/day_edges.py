@@ -121,6 +121,24 @@ def day_of(db, gen: Any, span: "EventSpan") -> date:
     return local.date() if local >= (reach.earliest if span.opens_a_day else reach.begins) else day
 
 
+def day_for(db, gen: Any, when: datetime) -> date:
+    """The day something done at ``when`` is for: from 4 AM on, after sleep, a time before sunrise is the coming
+    day's, whether or not that day has begun yet (day_at)."""
+    from thirties_core.astronomy import get_diurnal_date
+    day = get_diurnal_date(when, lat=gen.latitude, lon=gen.longitude, tz_name=gen.timezone)
+    local = when.astimezone(_zone(gen.timezone))
+    if day == local.date() or local.hour < MORNING_FROM:
+        return day
+    return local.date() if local >= morning_from(db, gen, local.date()) else day
+
+
+def morning_from(db, gen: Any, day: date) -> datetime:
+    """From when on, before its sunrise, a time is ``day``'s."""
+    start, opens = canvas_start(gen, day)
+    reach = reach_of(db, start, opens)
+    return min(reach.earliest, reach.begins)
+
+
 def canvas_start(gen: Any, day: date) -> Tuple[datetime, datetime]:
     """When a day's canvas starts, and when the one before it ends (24 real hours after that one started)."""
     from thirties_core.astronomy import diurnal_day_start, get_solar_phases
@@ -251,6 +269,6 @@ def day_note(pt: "PlanTools", span: "EventSpan") -> str:
     return ""
 
 
-__all__ = ["Reach", "reach_of", "set_reach", "load_spans", "day_at", "day_of", "canvas_start", "clock_base",
-           "refuse_gone", "early_note", "refuse_off_the_day", "day_note", "next_morning", "says_doing_now",
+__all__ = ["Reach", "reach_of", "set_reach", "load_spans", "day_at", "day_of", "day_for", "morning_from",
+           "canvas_start", "clock_base", "refuse_gone", "early_note", "refuse_off_the_day", "day_note", "next_morning", "says_doing_now",
            "before_the_plan", "now_this_morning", "this_mornings"]

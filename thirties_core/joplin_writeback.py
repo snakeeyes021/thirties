@@ -165,13 +165,21 @@ def _item_end(lines: List[str], i: int) -> int:
     return end
 
 
-def remove_item(body: str, title: str, occurrence: int = 0, state: str = "any") -> Optional[str]:
+def remove_item(body: str, title: str, occurrence: int = 0, state: str = "any", top: bool = False,
+                section: str = "", outside: str = "") -> Optional[str]:
     """Take an item and anything nested under it off the list; None if it's gone. ``state`` says which copies
     count ("open", "ticked" or "any"), and ``occurrence`` which of those (a queued removal of an open line must
-    never take a copy that was ticked meanwhile)."""
+    never take a copy that was ticked meanwhile). ``top``: never a line nested in a group; ``section``: only the
+    lines under that heading, and ``outside``: never those."""
     lines = body.splitlines()
-    seen = 0
+    seen, heading = 0, ""
     for i, line in enumerate(lines):
+        h = HEADING_REGEX.match(line)
+        if h:
+            heading = h.group(1).strip().rstrip(":").lower()
+        if (top and line[:1] in (" ", "\t")) or (section and heading != section.lower()) \
+                or (outside and heading == outside.lower()):
+            continue
         if state == "open":
             m = CHECKBOX_REGEX.match(line)
         elif state == "ticked":
@@ -196,7 +204,8 @@ def today_reset(body: str, removes: List[Dict[str, Any]], clear_only: List[str])
     """The morning's whole change to Today, worked out on one fresh copy and written once (version-checked): each
     line to take off (one already gone is skipped), then the ticked lines that are safe to clear."""
     for r in removes:
-        new = remove_item(body, r["title"], int(r.get("occurrence") or 0), r.get("state") or "any")
+        new = remove_item(body, r["title"], int(r.get("occurrence") or 0), r.get("state") or "any",
+                          bool(r.get("top")), r.get("section") or "", r.get("outside") or "")
         if new is not None:
             body = new
     return clear_ticked(body, clear_only)

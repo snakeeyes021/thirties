@@ -24,6 +24,7 @@ BOOKKEEPING_TABLES = frozenset({
     "outcome_context",
     "done_filed",
     "today_links",
+    "if_time_days",
     "day_meta",
     "put_offs",
     "sync_meta",

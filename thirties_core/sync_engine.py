@@ -287,6 +287,7 @@ class SyncEngine:
         from thirties_core.outcome_context import OutcomeContextStore
         from thirties_core.day_lists import AheadLists
         from thirties_core.done_log import DoneLog
+        from thirties_core.if_time_days import IfTimeDays
         from thirties_core.placement_lists import DropBoxScopes
         from thirties_core.project_facts import ProjectFacts
         from thirties_core.people import People
@@ -304,6 +305,7 @@ class SyncEngine:
             "dropbox_scopes": DropBoxScopes(self.state_db),
             "done_filed": DoneLog(self.state_db),
             "day_list_ahead": AheadLists(self.state_db),
+            "if_time_days": IfTimeDays(self.state_db),  # the day each If there's time line was put there for
             "item_facts": LastingFacts(self.state_db),
             "calendar_outcomes": CalendarOutcomes(self.state_db),
             "calendar_own_times": CalendarOwnTimes(self.state_db),  # a calendar event's time the user gave

@@ -2224,7 +2224,10 @@ class AssistantTools(KindTools):
         dest = self._home_list_for_unhomed(roles, notes)
         if dest is None:
             return ""
-        unhomed = self.unhomed_today_lines()
+        from thirties_core import if_time
+        from thirties_core.if_time_days import key as _if_key
+        todays = if_time.for_today(self, today, day)  # under If there's time today: it stays there
+        unhomed = [t for t in self.unhomed_today_lines() if _if_key(t) not in todays]
         if not unhomed:
             return ""
         until = {"valid_until": self.valid_until(day)}
@@ -2272,6 +2275,13 @@ class AssistantTools(KindTools):
         if self._db.get_sync_meta(key) == "done":
             return ""
         from thirties_core.carry import settle
+        from thirties_core import if_time
+        from thirties_core.if_time_days import key as _if_key
+        # put under If there's time for this day already: those lines stay, a copy elsewhere on the note goes as ever
+        todays = if_time.for_today(self, self._today_note(), day)
+
+        def not_todays(text: str) -> Dict[str, Any]:
+            return {"outside": if_time.HEADING} if _if_key(text) in todays else {}
         leftovers = settle(self, day)  # before anything changes: what the morning asks about (carry.py)
         if not self._joplin_up():
             # Never queued: delivered later it would wipe ticks made since. Tried again while Joplin is closed.
@@ -2303,20 +2313,24 @@ class AssistantTools(KindTools):
         if today:
             from thirties_core.today import group_items
             mine = self.routines.on_today_for(day)  # put on for this day already (Joplin was closed till now)
+            elsewhere = {text.lower() for text, _, _, under in if_time.lines(today) if not under}
             for note in notes_with_role(roles, notes, "routine"):  # routines never carry over: yesterday's group goes
-                if group_items(today, note["title"]) is not None and note["title"].strip().lower() not in mine:
-                    removes.append({"title": note["title"].strip()})
+                if group_items(today, note["title"]) is not None and note["title"].strip().lower() not in mine and not (
+                        _if_key(note["title"]) in todays and note["title"].strip().lower() not in elsewhere):
+                    removes.append({"title": note["title"].strip(), **not_todays(note["title"])})
                     done.append(f"took yesterday's {note['title']} off {today['title']}")
-            from thirties_core.today import note_items
-            daily = self.routines.daily_titles() - mine - {n["title"].strip().lower() for n in
-                                                           notes_with_role(roles, notes, "routine")}
+            daily = self.routines.daily_titles() - mine - {
+                n["title"].strip().lower() for n in notes_with_role(roles, notes, "routine")}
             # yesterday's Lunch and a routine's extra steps happen again: they don't stay
             done_lines = set(self._done_on_plan(today, day))  # those go below
-            for text, ticked in note_items(today):
-                if not ticked and text.lower() in daily and text not in done_lines and re.search(
-                        r"^-\s*\[ \]\s*" + re.escape(text) + r"\s*$", today.get("body") or "", re.M):
-                    removes.append({"title": text, "state": "open"})
-                    self.s.tasks = [t for t in self.s.tasks if not (t.parent_note_id == today["id"] and t.title == text)]
+            for text, ticked, top, under in if_time.lines(today):
+                if top and not ticked and text.lower() in daily and text not in done_lines \
+                        and not (under and _if_key(text) in todays):
+                    removes.append({"title": text, "state": "open", "top": True,
+                                    **(if_time.SECTION if under else not_todays(text))})
+                    if _if_key(text) not in todays:
+                        self.s.tasks = [t for t in self.s.tasks
+                                        if not (t.parent_note_id == today["id"] and t.title == text)]
                     done.append(f"took yesterday's {text} off {today['title']}")
         if today:  # done on the plan is done, even where its line was never ticked
             for text in self._done_on_plan(today, day):
@@ -2333,15 +2347,23 @@ class AssistantTools(KindTools):
             from thirties_core.today import TodayLinks, note_items
             handled = {t.lower() for t in self._done_on_plan(today, day)} | self.routines.daily_titles() | {
                 n["title"].strip().lower() for n in notes_with_role(roles, notes, "routine")}
-            open_now = {t for t, ticked in note_items(today) if not ticked}
+            open_now = {t for t, ticked, _, under in if_time.lines(today)
+                        if not ticked and not (under and _if_key(t) in todays)}
             links = TodayLinks(self._db)
             unhomed = set(leftovers.get("unhomed_today", []))
             dest = None if keep_unhomed else (self._home_list_for_unhomed(roles, notes) if unhomed else None)
             dest_existing = ({t.strip().lower() for t, ticked in note_items(dest) if not ticked}
                              if dest is not None else set())
+            under_it = list(leftovers.get("under_if_time") or [])  # of these, the line under the heading, no other copy
             for text in leftovers.get("off_today", []):
                 if text.lower() in handled or text.lower() in getattr(self, "_adding", set()) or text not in open_now:
                     continue
+                taking = {"title": text, "state": "open", **not_todays(text)}
+                if text in under_it:
+                    under_it.remove(text)
+                    if _if_key(text) in todays:
+                        continue  # put there again since, for today
+                    taking.update(top=True, **if_time.SECTION)
                 if text in unhomed:
                     if keep_unhomed or dest is None:
                         continue  # online turn: assistant sees it first; offline without Drop Box: never drop or guess a list
@@ -2357,14 +2379,18 @@ class AssistantTools(KindTools):
                             parent_note_id=dest["id"], parent_note_title=str(dest.get("title") or "Drop Box"),
                             list_role="dropbox",
                         ))
-                    removes.append({"title": text, "state": "open"})
-                    self.s.tasks = [t for t in self.s.tasks if not (t.parent_note_id == today["id"] and t.title == text)]
-                    links.unlink(text)
+                    removes.append(taking)
+                    if _if_key(text) not in todays:
+                        self.s.tasks = [t for t in self.s.tasks
+                                        if not (t.parent_note_id == today["id"] and t.title == text)]
+                        links.unlink(text)
                     done.append(f"moved {text} from {today['title']} to {dest['title']}")
                     continue
-                removes.append({"title": text, "state": "open"})
-                self.s.tasks = [t for t in self.s.tasks if not (t.parent_note_id == today["id"] and t.title == text)]
-                links.unlink(text)
+                removes.append(taking)
+                if _if_key(text) not in todays:
+                    self.s.tasks = [t for t in self.s.tasks
+                                    if not (t.parent_note_id == today["id"] and t.title == text)]
+                    links.unlink(text)
                 done.append(f"took {text} off {today['title']} (left from before)")
         if today:
             # what's ticked: kept on its home list (or a daily thing), it's simply cleared; only on Today, it's filed
@@ -2388,6 +2414,7 @@ class AssistantTools(KindTools):
         if today:  # what was planned ahead for this day reaches Today now, never before (O2)
             from thirties_core.day_lists import onto_today
             done += onto_today(self, day)
+            if_time.line_days(self, self._today_note(), day)  # read as the reset left it: what's gone is noted as gone
         return "; ".join(done)
 
     def valid_until(self, day: Optional[date] = None) -> str:

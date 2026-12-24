@@ -219,6 +219,36 @@ def _leftovers(ctx: VerbContext, plan: DayPlan, now: datetime, live: bool) -> Li
             if info.path:
                 entry["path"] = list(info.path)
         out.append(entry)
+    return out + _if_time_left(ctx, plan, index, seen, planned_now, planned_titles, done_ids, done_titles)
+
+
+def _if_time_left(ctx: VerbContext, plan: DayPlan, index: NoteIndex, seen: set, planned_ids: set, planned_titles: set,
+                  done_ids: Dict[str, datetime], done_titles: Dict[str, datetime]) -> List[Dict[str, Any]]:
+    """What was left under "If there's time" on those days: on no plan, so each goes by its line on a list."""
+    from thirties_core.carry import if_time_leftovers
+    from thirties_core.day_edges import canvas_start
+    from thirties_core.if_time import is_listed, line_id_of
+    from thirties_core.verbs.plan import gen_of
+
+    today = index.role_note("today")
+    gen = gen_of(ctx)
+    out: List[Dict[str, Any]] = []
+    for item in if_time_leftovers(ctx.scheduler.state_db, plan.target_date):
+        if item["again"] and is_listed(today, item["title"]):
+            item["task_id"] = ""  # its own list has it as done: the line still under the heading stands for it
+        if not item["task_id"] and today is None:
+            continue
+        low = item["title"].strip().lower()
+        info = index.line(item["task_id"] or line_id_of(ctx.scheduler.state_db, today, item["title"]))
+        item_start = canvas_start(gen, date.fromisoformat(item["day"]))[0]
+        finished = max((t for t in (done_ids.get(item["task_id"]), done_titles.get(low)) if t is not None),
+                       default=None)
+        if info is None or info.done or {info.id, low} & seen or info.id in planned_ids or low in planned_titles \
+                or (finished is not None and finished >= item_start):
+            continue
+        out.append({"id": info.ref, "title": item["title"], "from_day": item["day"], "was": "if there's time",
+                    "status": "unmarked", "source": info.ref, "note": info.note_title,
+                    **({"path": list(info.path)} if info.path else {})})
     return out
 
 
@@ -230,6 +260,13 @@ def _if_time(ctx: VerbContext, index: NoteIndex, plan: Optional[DayPlan] = None)
         return []
     body = str(note.get("body") or "")
     titles = open_line_titles(body, section=IF_TIME_HEADING)
+    if titles:  # today's only: an earlier day's are leftovers (if_time_days.py)
+        from thirties_core.if_time_days import days_of, key
+        from thirties_core.verbs.plan import gen_of
+
+        today = today_of(ctx)
+        days = days_of(ctx.scheduler.state_db, gen_of(ctx), note, today, remember=False)
+        titles = [t for t in titles if key(t) in days and days[key(t)] >= today]
     planned_titles: set = set()
     planned_ids: set = set()
     if plan is not None:

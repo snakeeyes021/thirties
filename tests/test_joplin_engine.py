@@ -269,6 +269,7 @@ class TestJoplinEngine(unittest.TestCase):
         self.assertIn("Errands/Admin", titles)
         self.assertNotIn("Archived Note", titles)
         self.assertNotIn("Secret Note", titles)
+        self.assertEqual({n["title"]: n["updated_time"] for n in notes}["Weekly Sprint"], 1000)  # when it last changed
 
 
 if __name__ == "__main__":

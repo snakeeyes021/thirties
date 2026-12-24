@@ -19,6 +19,8 @@ The rules, applied once a day when the day is built (after the user's first repl
    - someday: the user put it there (someday, a someday section, their own horizon for it); never because
      it sits on a pick-from list or was missed once;
    - this week: everything else; when unsure, this week, never today.
+   What was under "If there's time" is a leftover like any other: its day is over too, and the model reads that it
+   was there (if_time_days.py). A line put there today isn't a leftover.
    The morning model revises it (propose_leftovers): drops what has gone moot (a one-time event whose day is
    gone), moves what fits better elsewhere. Python works out the days of each horizon (resolve_when).
    The model reads what each leftover carries (past_one_offs.py): whether it was planned at a time on a past
@@ -208,6 +210,14 @@ def note_added_today(db, day: date, titles: Iterable[str]) -> None:
     db.set_sync_meta(key, json.dumps(sorted(have | {t.strip().lower() for t in titles})))
 
 
+def added_on(db, day: date) -> set:
+    """What Thirties put on the Today note on ``day``, lower case."""
+    try:
+        return set(json.loads(db.get_sync_meta(f"today_added:{day.isoformat()}") or "[]")) if db is not None else set()
+    except ValueError:
+        return set()
+
+
 def note_ephemeral_today(db, day: date, titles: Iterable[str]) -> None:
     """Ephemeral one-day activities (meals, breaks) explicitly placed without a home list: clear cleanly next morning."""
     if db is None:
@@ -315,12 +325,15 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
                    if s.status == SpanStatus.DONE}
 
     note = assistant._today_note()
-    today_lines: List[str] = []
+    today_lines: List[tuple] = []  # (its words, whether it's under If there's time)
     if note is not None:
-        open_lines = [t for t, ticked in with_done(note, done_ids, assistant._db) if not ticked]
-        children = {c.lower() for t in open_lines for c in (group_items(note, t) or [])}
-        today_lines = [t for t in open_lines if t.lower() not in children]  # a group by its name (11-05)
-    on_today = {t.lower() for t in today_lines}
+        from thirties_core import if_time as _if_time
+        open_lines = [(t, top and under) for (t, ticked), (_, _, top, under) in zip(
+            with_done(note, done_ids, assistant._db), _if_time.lines(note)) if not ticked]
+        children = {c.lower() for t, _ in open_lines for c in (group_items(note, t) or [])}
+        # a group by its name (11-05); a line under If there's time is its own, whatever a group has in it
+        today_lines = [(t, under) for t, under in open_lines if under or t.lower() not in children]
+    on_today = {t.lower() for t, _ in today_lines}
 
     ask: List[str] = []
     ended: List[str] = []
@@ -329,6 +342,7 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
     from thirties_core.project_pieces import displaced_ids
     displaced = displaced_ids(db, yesterday.target_date)  # an overrun used their time: never a miss
     off_today: List[str] = []
+    under_if_time: List[str] = []  # the ones of off_today that are under that heading
     seen = set()
     pooled_ids: set = set()  # the home items already kept: never a second record under other words
 
@@ -340,13 +354,15 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
     def home_of(title: str) -> Optional[Dict[str, str]]:
         return links.home_of(title) if links is not None else None
 
+    # the If there's time lines: today's aren't leftovers, an earlier day's are, by the same rules as the rest
     from thirties_core import if_time
-    untimed_left = {t.lower() for t in if_time.items(note)} if note is not None else set()
+    from thirties_core.if_time_days import key as line_key
+    untimed = if_time.line_days(assistant, note, day, remember=False)
 
     def rollable_item(title: str, low: str) -> Dict[str, str]:
         home = home_of(title)
         task = tasks.get((home or {}).get("home_id", "")) or listed.get(low) or home_by_label(assistant, title)
-        horizon = WEEK if low in untimed_left else choose_horizon(assistant, task, title, day)  # If there's time: this week
+        horizon = choose_horizon(assistant, task, title, day)
         return {"title": title, "task_id": (home or {}).get("home_id") or (task.id if task is not None else ""),
                 "horizon": horizon, "due": (task.due or "")[:10] if task else ""}
 
@@ -405,11 +421,13 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
 
     tz = pt.day_plan.day_start.tzinfo
 
-    added_today = set(json.loads(db.get_sync_meta(f"today_added:{day.isoformat()}") or "[]")) if db else set()
+    added_today = added_on(db, day)
 
-    def put_on_today_today(title: str) -> bool:  # put on today: today's, not a leftover (a late morning reset)
+    def put_on_today_today(title: str, under: bool) -> bool:  # today's, not a leftover (a late morning reset)
         if title.strip().lower() in added_today:
             return True
+        if under and line_key(title) in untimed:
+            return untimed[line_key(title)] >= day
         rec = home_of(title)
         try:
             return bool(rec and rec.get("updated_at")) and \
@@ -431,7 +449,7 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
             return True
         d = since + timedelta(days=1)
         while d <= day:
-            if low in set(json.loads(db.get_sync_meta(f"today_added:{d.isoformat()}") or "[]")):
+            if low in added_on(db, d):
                 return False
             d += timedelta(days=1)
         return True
@@ -445,10 +463,12 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
     ) if db is not None else set()
 
     unhomed_today: List[str] = []
-    for title in today_lines:
+    for title, under in today_lines:
         low = title.lower()
-        if put_on_today_today(title):
+        if put_on_today_today(title, under):
             continue
+        if under:
+            under_if_time.append(title)
         link = home_of(title)  # linked to an open home item on another list?
         has_home = bool(link and link.get("home_id") in tasks and tasks[link["home_id"]].list_role != "today") \
             or low in listed or home_by_label(assistant, title) is not None  # "Parent: item" on Today is that item
@@ -489,15 +509,51 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
     from thirties_core.past_one_offs import gather, offered_before
     for item in pool_items:
         try:
-            item["facts"] = gather(assistant, item["title"], item.get("task_id") or "", day, item.pop("line", ""))
+            text = item.pop("line", "")
+            item["facts"] = gather(assistant, item["title"], item.get("task_id") or "", day, text)
+            under = untimed.get(line_key(text or item["title"]))
+            if under is not None and under < day:
+                item["facts"]["if_time_day"] = under.isoformat()
         except Exception as e:
             logger.warning("Couldn't gather what %s carries: %s", item.get("title"), e)
             item.pop("line", None)
     offered = [i["title"] for i in pool_items if offered_before(db, i["title"], day)]
     # --- end what it carries ---
-    return {"ask": ask, "off_today": off_today, "unhomed_today": unhomed_today, "ended": ended,
-            "offered_before": offered, "pooled": [i["title"] for i in pool_items], "pool_items": pool_items,
+    return {"ask": ask, "off_today": off_today, "under_if_time": under_if_time, "unhomed_today": unhomed_today,
+            "ended": ended, "offered_before": offered, "pooled": [i["title"] for i in pool_items], "pool_items": pool_items,
             "ongoing_missed": ongoing_missed, "missed": missed, "done": done_items}
+
+
+def if_time_leftovers(db, day: date, left_today: Optional[Dict[str, Any]] = None, days: int = 3
+                      ) -> List[Dict[str, str]]:
+    """The one-offs left under "If there's time" in the ``days`` days before ``day``, as those mornings sorted them
+    (settle): [{"title", "task_id", "day", "again"}], the latest day of each. They were on no plan, so nothing else
+    lists them. Dropped, ended or already waiting for a day, done since, or put under the heading for a later day
+    since (whatever came of it): not one of them. ``again``: its item was done before it was put there, so that was
+    another time, and its own list may still have it as done.
+    ``left_today``: this morning's, when they aren't recorded (Joplin can't be changed). Reads only."""
+    from thirties_core.if_time_days import IfTimeDays, key
+    pool, rows = OpenPool(db).all(), IfTimeDays(db).rows()
+    out: Dict[str, Dict[str, str]] = {}
+    for back in range(days):
+        rec = _load(db, f"leftovers:{(day - timedelta(days=back)).isoformat()}") or (left_today or {} if not back else {})
+        for item in rec.get("pool_items") or []:
+            low = item["title"].strip().lower()
+            under = (item.get("facts") or {}).get("if_time_day") or ""
+            waits = pool.get(low)
+            row = rows.get(key(item["title"])) or {"day": "", "copies": 1}
+            history = db.get_task_history(item["task_id"]) if item.get("task_id") else None
+            done = ((history.completed_date if history is not None else "") or "")[:10]
+            # done earlier that same day: there's a line beside the one that was ticked
+            again = "" < done < under or (done == under and row["day"] == under and row["copies"] > 1)
+            if not under or under < (day - timedelta(days=days)).isoformat() or low in out \
+                    or (waits is not None and (waits.get("horizon") in (DROPPED, "gone") or waits.get("settled")
+                                               or not waits.get("unknown"))) \
+                    or row["day"] > under \
+                    or (done >= under and not again):
+                continue
+            out[low] = {"title": item["title"], "task_id": item.get("task_id") or "", "day": under, "again": again}
+    return list(out.values())
 
 
 def names_item(line: str, title: str) -> bool:

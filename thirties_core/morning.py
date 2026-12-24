@@ -8,7 +8,7 @@ place routines as data alone.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -132,6 +132,9 @@ def leftovers_facts(manager: Any) -> str:
                 if where:
                     meta.append("list: " + " / ".join(where))
             lines.append(f"- {s.title} ({'; '.join(meta)})")
+        under_if_time = _if_time_left(manager, plan, planned_now, planned_titles, tasks_by_id,
+                                      done_ids, done_titles, seen)
+        lines += under_if_time
         if not lines:
             return ""
         return (
@@ -140,10 +143,49 @@ def leftovers_facts(manager: Any) -> str:
             "belongs today directly with clean standalone titles, and file remaining real tasks onto Before today "
             "via take_off to=\"set_aside\" with a concrete timeframe and brief reason):\n"
             + "\n".join(lines)
+            + ("\nWhat was under If there's time had no set time that day. When it comes back is your call."
+               if under_if_time else "")
         )
     except Exception as e:
         logger.warning("Couldn't read morning leftovers facts: %s", e)
         return ""
+
+
+def _if_time_left(manager: Any, plan: Any, planned_ids: set, planned_titles: set, tasks: dict,
+                  done_ids: dict, done_titles: dict, seen: set) -> list:
+    """The one-offs left under "If there's time" on the past few days, which no plan has: a line each, like the rest
+    (``seen``: listed already)."""
+    from thirties_core.carry import if_time_leftovers, sort_leftovers
+    from thirties_core.day_edges import canvas_start
+    from thirties_core.if_time import is_listed, line_id_of
+    from thirties_core.today import note_items
+    assistant = getattr(manager.tools, "assistant", None)
+    if assistant is None:
+        return []
+    db, day, gen = manager.scheduler.state_db, plan.target_date, manager.scheduler.config.general
+    unsorted = None if db.get_sync_meta(f"leftovers:{day.isoformat()}") else sort_leftovers(assistant, day)
+    note = assistant._today_note()
+    on_today = {t.lower() for t, ticked in note_items(note) if not ticked} if note is not None else set()
+    out = []
+    for item in if_time_leftovers(db, day, unsorted):
+        if item["again"] and is_listed(note, item["title"]):
+            item["task_id"] = ""  # its own list has it as done: the line still under the heading stands for it
+        low, task = item["title"].strip().lower(), tasks.get(item["task_id"])
+        item_start = canvas_start(gen, date.fromisoformat(item["day"]))[0]
+        finished = max((t for t in (done_ids.get(item["task_id"]), done_titles.get(low)) if t is not None),
+                       default=None)
+        if {low, item["task_id"]} & seen or item["task_id"] in planned_ids or low in planned_titles \
+                or (finished is not None and finished >= item_start):
+            continue
+        if task is None and (low not in on_today if not item["task_id"] else tasks):
+            continue  # ticked or taken off its list since
+        meta = [item["day"], "under If there's time, no set time", "unmarked",
+                f"source l:{item['task_id'] or line_id_of(db, note, item['title'])}"]
+        if task is not None and getattr(task, "parent_note_title", ""):
+            meta.append("list: " + " / ".join(p for p in [task.parent_note_title, getattr(task, "section", ""),
+                                                          *(getattr(task, "path", None) or [])] if p))
+        out.append(f"- {item['title']} ({'; '.join(meta)})")
+    return out
 
 
 def gather(manager: Any, setup_summary: str = "") -> str:

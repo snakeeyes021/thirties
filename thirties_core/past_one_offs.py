@@ -5,9 +5,9 @@ model weighs them; whether an item has gone moot is never read from its wording 
 
 The facts, for each leftover in the morning proposal (``gather``): whether it was planned at a time on a past day
 and whether that time was the user's (a time they stated for it, or one typed at the start of its line), whether it
-has a home list or lives only on the Today note, its kind, how many mornings it has already been offered, and the
-dates its name gives. They go into the leftover list the morning model reads (``line``), and propose_leftovers
-answers with them.
+has a home list or lives only on the Today note, its kind, how many mornings it has already been offered, the
+dates its name gives, and whether it was under "If there's time" (carry.py adds that one). They go into the leftover
+list the morning model reads (``line``), and propose_leftovers answers with them.
 
 What follows from them:
 
@@ -258,6 +258,8 @@ def planned_over(facts: Dict[str, Any], day: date) -> bool:
         return False
     if facts.get("planned_day") and facts["planned_day"] < day.isoformat():
         return True
+    if facts.get("if_time_day") and facts["if_time_day"] < day.isoformat():
+        return True  # under If there's time that day: on its list, with no time
     return bool(facts.get("today_line"))
 
 
@@ -308,6 +310,10 @@ def line(facts: Dict[str, Any], day: date) -> List[str]:
             " (the user's own time)" if facts.get("time_by_user") else " (a slot Thirties chose)"))
         if past_time(facts, day):
             out.append("its slot has passed")
+    if facts.get("if_time_day"):
+        d = date.fromisoformat(facts["if_time_day"])
+        when = "yesterday" if (day - d).days == 1 else f"on {d.strftime('%A %b %-d')}"
+        out.append(f"under If there's time {when} (no set time)")
     out.append(f"home list {facts['home']}" if facts.get("home") else "lives only on the Today note")
     if facts.get("task_list"):
         out.append("on a list the user keeps tasks in")

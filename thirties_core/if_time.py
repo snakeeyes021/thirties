@@ -16,8 +16,12 @@ It lives in Joplin, the truth: an "If there's time" heading at the bottom of the
 it), and lines the user moves in or out of the heading by hand count. ``items`` reads it; ``open_items`` is the
 section's clean list for every view. Each item has its actions (``act``): done, schedule it (the next gap, or a time
 the user picks), not today (later this week, or tomorrow), and drop. A start or check-in notice being sent anyway,
-in a free stretch that fits one, may name it once (``gap_line``). What's left at the day's end goes to the one
-leftovers question with the rest of the day's open lines (carry.py); nothing rolls it on by itself.
+in a free stretch that fits one, may name it once (``gap_line``).
+
+Each line belongs to one day (if_time_days.py): a view shows only the lines of the day being lived, and yesterday's
+are never today's, even before the morning reset takes them off the note. What's left at the day's end follows the
+same rules as anything else unmarked (carry.py): a routine's step or a meal ends, a one-off is left over, and the
+assistant is told it was under this heading; nothing rolls it on by itself.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from thirties_core.joplin_engine import CHECKBOX_REGEX, DONE_CHECKBOX_REGEX, HEADING_REGEX
 
 HEADING = "If there's time"  # the Today note's heading for the section, at the bottom
+SECTION = {"section": HEADING}  # a removal's: only the line under it (joplin_writeback.remove_item)
 GAP_NAMED_KEY = "if_time_gap_named"  # {day: [(gap end, title)]}: one line per free stretch, each item once
 
 UNTIMED_RE = re.compile(
@@ -98,23 +103,71 @@ def _is_heading(line: str) -> bool:
     return bool(m and m.group(1).strip().rstrip(":").lower() == HEADING.lower())
 
 
-def items(note: Optional[Dict[str, Any]], ticked: bool = False) -> List[str]:
-    """The open top-level lines under the note's "If there's time" heading (``ticked``: the ticked ones)."""
+def lines(note: Optional[Dict[str, Any]]) -> List[Tuple[str, bool, bool, bool]]:
+    """Every checklist line of the note, in order: (text, ticked, at the top level, under the heading)."""
     out, inside = [], False
     for line in ((note or {}).get("body") or "").splitlines():
         if HEADING_REGEX.match(line):
             inside = _is_heading(line)
             continue
-        if not inside:
-            continue
-        m = (DONE_CHECKBOX_REGEX if ticked else CHECKBOX_REGEX).match(line)
-        if m and not m.group(1):
-            out.append(m.group(2).strip())
+        m = CHECKBOX_REGEX.match(line)
+        d = None if m else DONE_CHECKBOX_REGEX.match(line)
+        if m or d:
+            out.append(((m or d).group(2).strip(), bool(d), not (m or d).group(1), inside))
     return out
+
+
+def items(note: Optional[Dict[str, Any]]) -> List[str]:
+    """The open top-level lines under the note's "If there's time" heading."""
+    return [text for text, ticked, top, under in lines(note) if under and top and not ticked]
+
+
+def line_id_of(db, note: Dict[str, Any], title: str) -> str:
+    """The id of the line under the heading worded so, never that of a copy elsewhere on the note."""
+    from thirties_core.item_ids import ItemIds, line_id
+    try:
+        ids = ItemIds(db).ids_for(note)
+    except Exception:  # a database that can't hold them (a test double)
+        ids = []
+    low = title.strip().lower()
+    return next((i for i, (text, ticked, top, under) in zip(ids, lines(note))
+                 if under and top and not ticked and text.lower() == low), "") or line_id(db, note["id"], title)
 
 
 def is_listed(note: Optional[Dict[str, Any]], title: str) -> bool:
     return title.strip().lower() in {t.lower() for t in items(note)}
+
+
+# --- the day each line belongs to (if_time_days.py) ---
+
+def lived_day(assistant) -> date:
+    """The day the section is for: today, or the coming day once it's being planned before sunrise."""
+    plan = assistant.pt.day_plan
+    return plan.target_date if assistant.pt.is_current(plan) else assistant._today()
+
+
+def put_day(assistant) -> date:
+    """The day a line put there now is for: ``lived_day``, or the coming day before its sunrise (day_edges.day_for)."""
+    from thirties_core.day_edges import day_for
+    day, pt = lived_day(assistant), assistant.pt
+    if pt.scheduler is None:
+        return day
+    return max(day, day_for(assistant._db, pt.scheduler.config.general, pt._now()))
+
+
+def line_days(assistant, note: Optional[Dict[str, Any]], day: Optional[date] = None,
+              remember: bool = True) -> Dict[str, date]:
+    """{line, lower case: its day} for the section as it stands."""
+    from thirties_core.if_time_days import days_of
+    if assistant._db is None or assistant.pt.scheduler is None:
+        return {}
+    return days_of(assistant._db, assistant.pt.scheduler.config.general, note, day or lived_day(assistant), remember)
+
+
+def for_today(assistant, note: Optional[Dict[str, Any]], day: date) -> set:
+    """The section's lines that belong to ``day``, or were put there before sunrise for the one after it, lower
+    case."""
+    return {t for t, d in line_days(assistant, note, day).items() if d >= day}
 
 
 # --- placing something today ---
@@ -228,6 +281,7 @@ def act(assistant, item: str, action: str, time: Optional[str] = None) -> str:
     planned = on_plan_today(assistant.pt, title, task)
     if planned is not None and action in ("tomorrow", "week", "skip", "drop") and not drop_said(assistant.pt):
         _remove(writer, note, title)
+        _clear_day(assistant, title)
         return (f"{title} stays on today's plan at {format_clock(planned.start_dt)}, so it's off "
                 f"{HEADING}.")
     # --- end also on today's plan ---
@@ -247,9 +301,11 @@ def act(assistant, item: str, action: str, time: Optional[str] = None) -> str:
                 return f"There's no time left today for {title}, even alongside something else; it stays here."
             at = format_clock(spot) + (" (alongside another item)" if doubled else "")
         _move_out(writer, note, title)
+        _clear_day(assistant, title)
         return f"{title} is on the plan at {at}."
     if action == "done":
         _ticked_or_say(_tick(writer, note, title), title)
+        _clear_day(assistant, title)
         if task is not None and assistant._db is not None:
             assistant.pt.scheduler.state_db.record_task_completed(task.id, assistant._today())
         return f"Done: {title}."
@@ -262,6 +318,7 @@ def act(assistant, item: str, action: str, time: Optional[str] = None) -> str:
         from thirties_core.day_lists import AheadLists
         AheadLists(assistant._db).add(assistant._today() + timedelta(days=1), title, task)
         _remove(writer, note, title)
+        _clear_day(assistant, title)
         return f"{title} is on tomorrow's list; it goes on Today in the morning." + due
     if action == "skip":
         # Take it off today's "If there's time" section without deferring to a date or archiving as dropped.
@@ -271,12 +328,14 @@ def act(assistant, item: str, action: str, time: Optional[str] = None) -> str:
             homed = assistant._ensure_dropbox_home(title) is not None
         waits = "" if homed else _wait_if_only_here(assistant, title)
         _remove(writer, note, title)
+        _clear_day(assistant, title)
         if waits:
             return f"{title} waits for {waits}." + due
         return f"Took {title} off today's {HEADING} list." + due
     if action == "week" or not drop_said(assistant.pt):  # not today, not dropped: it waits for a later day
         when = _set_aside(assistant, title, task)
         _remove(writer, note, title)
+        _clear_day(assistant, title)
         return (f"{title} waits for {when}." if action == "week" else f"{title} is off today; it waits for {when}.") \
             + due
     from thirties_core.carry import DROPPED, WEEK, OpenPool
@@ -284,7 +343,14 @@ def act(assistant, item: str, action: str, time: Optional[str] = None) -> str:
     pool.add([{"title": title, "task_id": task.id if task is not None else "", "horizon": WEEK}], assistant._today())
     pool.place(title, DROPPED)  # drop: it stops coming back; its own list (if it has one) is untouched
     _remove(writer, note, title)
+    _clear_day(assistant, title)
     return f"Dropped {title} from today: it won't come back by itself (it's in Before today's archive)." + due
+
+
+def _clear_day(assistant, title: str) -> None:
+    if getattr(assistant, "_db", None) is not None:
+        from thirties_core.if_time_days import IfTimeDays
+        IfTimeDays(assistant._db).clear([title])
 
 
 def _set_aside(assistant, title: str, task) -> str:
@@ -507,9 +573,13 @@ def keep(assistant, names, because=None) -> str:
         if task is not None and task.parent_note_id != note["id"] and assistant._db is not None:
             TodayLinks(assistant._db).link(title, task)
         kept.append(title)
-    if kept and assistant._db is not None:  # added today, never an earlier leftover (carry.py)
+    if kept and assistant._db is not None:  # today's, never an earlier leftover (carry.py), even one there already
         from thirties_core.carry import note_added_today
-        note_added_today(assistant._db, assistant._today(), kept)
+        from thirties_core.if_time_days import IfTimeDays
+        day = put_day(assistant)
+        for d in {lived_day(assistant), day}:
+            note_added_today(assistant._db, d, kept)
+        IfTimeDays(assistant._db).stamp(day, kept, note)
     parts = []
     if kept:
         later = " (Joplin will get it when it's open)" if queued else ""
@@ -523,8 +593,8 @@ def keep(assistant, names, because=None) -> str:
 
 def open_items(assistant) -> List[str]:
     """The section's clean list, for every view that shows it: the open lines under the Today note's "If there's
-    time" heading, and the ones Thirties has put there and are still waiting to reach Joplin (``queued``), minus any
-    that have a time on today's plan by now. Nothing else, ever."""
+    time" heading, and the ones Thirties has put there and are still waiting to reach Joplin (``queued``), that belong
+    to the day being lived (if_time_days.py), minus any that have a time on today's plan by now. Nothing else, ever."""
     try:
         note = assistant._today_note()
         listed = items(note)
@@ -535,14 +605,22 @@ def open_items(assistant) -> List[str]:
         if title.lower() not in seen:
             seen.add(title.lower())
             listed.append(title)
+    if assistant._db is not None and note is not None:  # even an empty section is read: what comes next is new
+        from thirties_core.if_time_days import key
+        todays = for_today(assistant, note, lived_day(assistant))
+        listed = [t for t in listed if key(t) in todays]
     return [t for t in listed if on_plan_today(assistant.pt, t, include_past=True) is None]
 
 
 def queued(assistant, note: Optional[Dict[str, Any]]) -> List[str]:
     """Lines Thirties has written under the Today note's heading that wait in the outbox for Joplin (closed, or
     not caught up yet): they're in the section as far as the user is concerned, so every view shows them."""
+    return [title for title, _ in queued_at(getattr(assistant, "_db", None), note)]
+
+
+def queued_at(db, note: Optional[Dict[str, Any]]) -> List[Tuple[str, str]]:
+    """``queued``, each with when it was written."""
     import json
-    db = getattr(assistant, "_db", None)
     if db is None or not note:
         return []
     try:
@@ -558,7 +636,7 @@ def queued(assistant, note: Optional[Dict[str, Any]]) -> List[str]:
         target = op.get("to_note_id") if op.get("op") == "move" else op.get("note_id")
         if op.get("op") in ("add_task", "move") and target == note.get("id") and op.get("section") == HEADING \
                 and str(op.get("title") or "").strip():
-            out.append(str(op["title"]).strip())
+            out.append((str(op["title"]).strip(), str(row.get("created_at") or "")))
     return out
 
 
