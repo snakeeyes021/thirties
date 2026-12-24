@@ -162,23 +162,41 @@ def window_unasked(pt: Any, window: dict, title: str, minutes: int = 30) -> dict
     return {**window, "when": d.strftime("%A"), "start": d.isoformat(), "end": d.isoformat()}
 
 
-def ends_when_skipped(a: Any, title: str, span: Any = None) -> bool:
-    """Skipped, it simply ends: a meal, a routine or one of its steps, a daily thing, time on a project, an
-    appointment or calendar event, or anything else that comes round again by itself."""
+def comes_back(a: Any, title: str, span: Any = None) -> bool:
+    """It comes round again by itself, by what's stored about it: a meal, a stored routine (with or without steps)
+    or one of its steps, an appointment or calendar event. A title that reads as time on something isn't taken for
+    a meal ("Practice the dinner toast")."""
     from thirties_core import kinds
     from thirties_core.models import SpanCategory
     if span is not None and (span.source in ("calendar", "routine") or span.is_firm or span.is_envelope
                              or span.category not in (SpanCategory.ACTIVITY, SpanCategory.TASK)):
         return True
-    if kinds.is_meal(title) or kinds.kind_by_wording(title) == kinds.DAILY:
+    words = title.strip()
+    if kinds.is_meal(title) and not (kinds.ONGOING_RE.match(words) or kinds.PROJECT_TIME_RE.match(words)):
         return True
     if a is None:
         return False
     try:
-        low = title.strip().lower()
-        if low in a.routines.daily_titles() or a._routine_of(title) is not None \
-                or low in {n["title"].strip().lower() for n in a._routines()}:
-            return True
+        low = words.lower()
+        return low in a.routines.daily_titles() or a._routine_of(title) is not None \
+            or low in {n["title"].strip().lower() for n in a._routines()}
+    except Exception:
+        return False
+
+
+def ends_when_skipped(a: Any, title: str, span: Any = None, only_copy: bool = False) -> bool:
+    """Skipped, it simply ends: it comes back by itself (``comes_back``), or it's a daily thing or time on a project
+    by its wording or kind. ``only_copy``: no list holds it but today's, so wording and kind don't count."""
+    from thirties_core import kinds
+    if comes_back(a, title, span):
+        return True
+    if only_copy:
+        return False
+    if kinds.kind_by_wording(title) == kinds.DAILY:
+        return True
+    if a is None:
+        return False
+    try:
         return not a.carries(span if span is not None else title)
     except Exception:
         return False
@@ -274,13 +292,13 @@ def skipped_off(a: Any, title: str, line: Optional[str], span: Any = None) -> st
         pool.add([{"title": title, "task_id": getattr(task, "id", "") or "", "horizon": DROPPED}], pt.today())
         pool.place(title, DROPPED)
         return (gone + "; " if gone else "") + "dropped: it won't come back by itself"
-    if ends_when_skipped(a, title, span):
+    task = home_task(a, title, getattr(span, "task_id", None))
+    if ends_when_skipped(a, title, span, only_copy=task is None and not homed):
         if line is not None and remove_copy(a, line):
             return "off today's list; today's simply ends"
         return ""
     if line is not None and not remove_copy(a, line):
         return ""
-    task = home_task(a, title, getattr(span, "task_id", None))
     day, named = where_to(pt, title, minutes_for(a, title, task))
     try:
         set_aside(a, title, task, day, named)

@@ -94,3 +94,87 @@ class SkippingAnUnhomedLine(TodayTestCase):
     def test_the_same_for_a_plain_line_on_today(self):
         self.api.notes["n_today"]["body"] = f"- [ ] {self.TITLE}\n"
         self.assertKept(self.skip())
+
+
+WORDED = ("Work on the garden shed", "Practice piano")  # titles whose wording reads like something ongoing
+
+
+class SkippingAWordedOnlyCopy(TodayTestCase):
+    """Wording never deletes a line whose only copy is on Today; only what's stored as coming back ends on a skip."""
+
+    PATHS = ("if_time", "plain", "planned")
+
+    def start(self, title, path, scope):
+        from thirties_core.lists import ListCatalog
+        from thirties_core.placement_lists import DropBoxScopes
+        super().setUp()
+        heading = "## If there's time\n" if path == "if_time" else ""
+        self.api.notes["n_today"]["body"] = f"{heading}- [ ] {title}\n"
+        self.api.notes["n_quick"] = {"id": "n_quick", "body": "- [ ] Trim the wick\n"}
+        ListCatalog(self.sched.state_db).set_role("n_quick", "dropbox", "Quick Inbox")
+        DropBoxScopes(self.sched.state_db).set("n_quick", scope)
+
+    def skip(self, title, path):
+        self.t.by_hand = True
+        if path != "planned":
+            return self.t.execute("if_there_is_time", {"item": title, "action": "skip"})
+        self.t.execute("add_event", {"title": title, "start": "2:00 PM", "duration": "30 minutes"})
+        span = next(s for s in self.t.day_plan.spans if s.title == title)
+        return self.t.execute("log_outcome", {"event": span.id, "status": "skipped"})
+
+    def waiting(self):
+        from thirties_core.day_lists import AheadLists
+        return [r["title"] for r in AheadLists(self.sched.state_db).all_records() if r["state"] == "waiting"]
+
+    def each(self, check):
+        for title in WORDED:
+            for path in self.PATHS:
+                with self.subTest(title=title, path=path):
+                    check(title, path)
+
+    def test_with_a_notebooks_drop_box_it_is_set_aside(self):
+        def check(title, path):
+            self.start(title, path, "notebook")
+            out = self.skip(title, path)
+            self.assertIn(title, self.waiting(), out)
+            self.assertNotIn(title, self.body("n_today"))
+            self.assertNotIn(title, self.body("n_quick"))
+        self.each(check)
+
+    def test_with_the_drop_box_for_everything_it_is_never_lost(self):
+        def check(title, path):
+            self.start(title, path, "all")
+            out = self.skip(title, path)
+            self.assertNotIn(title, self.body("n_today"))
+            if path == "if_time":  # this one files it in the drop box first, so it needn't wait anywhere
+                self.assertIn(title, self.body("n_quick"), out)
+                self.assertNotIn(title, self.waiting(), out)
+            else:
+                self.assertTrue(title in self.body("n_quick") or title in self.waiting(), out)
+        self.each(check)
+
+    def assertEnded(self, title, path, out):
+        from thirties_core.carry import OpenPool
+        self.assertEqual(self.waiting(), [], out)
+        self.assertNotIn(title.lower(), OpenPool(self.sched.state_db).all(), out)
+        self.assertNotIn(f"- [ ] {title}", self.body("n_today"), out)
+        self.assertNotIn(title, self.body("n_quick"), out)
+
+    def test_a_stored_routines_step_still_ends(self):
+        from thirties_core.lists import ListCatalog
+        def check(title, path):
+            self.start(title, path, "notebook")
+            self.api.notes["n_routine"] = {"id": "n_routine", "body": f"- [ ] {title}\n"}
+            ListCatalog(self.sched.state_db).set_role("n_routine", "routine", "Studio opening")
+            if path == "planned":  # planning the step puts the routine's own group on Today
+                self.api.notes["n_today"]["body"] = ""
+            self.assertEnded(title, path, self.skip(title, path))
+        self.each(check)
+
+    def test_a_stored_daily_routine_still_ends(self):
+        from thirties_core.routines import RoutineBook, own_routine
+        def check(title, path):
+            self.start(title, path, "notebook")
+            RoutineBook(self.sched.state_db).save(own_routine(title))
+            self.assertEnded(title, path, self.skip(title, path))
+        self.each(check)

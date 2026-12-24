@@ -297,10 +297,10 @@ def _set_aside(assistant, title: str, task) -> str:
 
 
 def _wait_if_only_here(assistant, title: str) -> str:
-    """A skipped item whose only copy is its line on Today: a to-do waits for a later day, so taking the line off
-    loses nothing. The day, as the answer says it; "" when it simply ends (a meal, a routine step: not_today.py)."""
+    """A skipped item whose only copy is its line on Today: it waits for a later day, so taking the line off loses
+    nothing. The day, as the answer says it; "" when it comes back by itself (a meal, a routine: not_today.py)."""
     from thirties_core.not_today import ends_when_skipped
-    if ends_when_skipped(assistant, title):
+    if ends_when_skipped(assistant, title, only_copy=True):
         return ""
     return _set_aside(assistant, title, None)
 
