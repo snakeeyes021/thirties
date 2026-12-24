@@ -27,6 +27,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import sqlite3
 import threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -103,7 +104,8 @@ class ItemIds:
         if key not in ItemIds._ready:
             with db._get_connection() as conn:
                 conn.executescript(SCHEMA)
-            ItemIds._ready.add(key)
+                if isinstance(conn, sqlite3.Connection):
+                    ItemIds._ready.add(key)
 
     # --- lookups ---
 
