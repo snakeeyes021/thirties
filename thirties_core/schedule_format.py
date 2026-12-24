@@ -159,7 +159,8 @@ def _shown(span: EventSpan) -> bool:
 
 
 def _keeps_exact_clock(span: EventSpan, exact_ids: Iterable[str]) -> bool:
-    return span.source == "calendar" or span.category == SpanCategory.CALENDAR or span.id in exact_ids
+    return span.source == "calendar" or span.category == SpanCategory.CALENDAR or span.id in exact_ids \
+        or span.exact_time
 
 
 def _row(span: EventSpan, fmt: Mapping[str, Any], names: Mapping[str, str],

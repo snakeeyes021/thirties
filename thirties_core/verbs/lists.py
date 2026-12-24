@@ -569,6 +569,17 @@ class _Run:
             "add_line", note, lines, i, text=formed, after_index=i, after_line=i + 1,
             _anchor=lines[i] if i >= 0 else None, nested=nested, checkbox=checkbox))
         self.mark_app(item_id, str(note["id"]), plain)
+        if checkbox:
+            self.twin_link(note, item_id, plain)
+
+    def twin_link(self, note: Dict[str, Any], item_id: str, text: str) -> None:
+        """A line added to a list while the same one is open on the Today note is that item's copy: link them."""
+        today, note_id = self.today_id(), str(note["id"])
+        if not today or note_id == today or self.role_of(note_id) == "routine":
+            return
+        from thirties_core.verbs.plan import has_open_line, link_today_twin
+        if has_open_line(self.ctx, today, text):
+            link_today_twin(self.ctx, text, item_id, note_id, str(note.get("title") or ""), text)
 
     def _set_tick(self, on: bool) -> None:
         ln = self.line(self.need("line"), self.a.get("expect"))

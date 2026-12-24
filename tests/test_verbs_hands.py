@@ -1014,3 +1014,45 @@ class NewTaskListTests(HandsBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FilingWhatIsAlreadyOnToday(HandsBase):
+    """A line typed straight on Today, then filed on a list by a verb, is one item: linked, ticked together,
+    never written on Today twice."""
+
+    notes_extra = {"note-today": {"id": "note-today", "title": "Today", "parent_id": "nb1",
+                                  "body": "- [ ] Oil the hinges\n- [ ] Patch the roof\n"}}
+
+    def assertTwins(self, title: str) -> None:
+        from thirties_core.today import TodayLinks
+        link = TodayLinks(self.db).home_of(title)
+        self.assertIsNotNone(link, title)
+        self.assertEqual(link["home_note_id"], "note-errands")
+        self.assertEqual(self.lines("note-today").count(f"- [ ] {title}"), 1)
+        self.call("lists", {"op": "tick", "line": f"l:{link['home_id']}"})
+        self.assertIn(f"- [x] {title}", self.body("note-errands"))
+        self.assertIn(f"- [x] {title}", self.body("note-today"))
+
+    def test_place_with_a_list_links_the_line_already_on_today(self):
+        self.call("place", {"title": "Oil the hinges", "note": "Errands", "start": "16:00", "minutes": 30,
+                            "overlap": "leave"})
+        self.assertTwins("Oil the hinges")
+
+    def test_adding_to_a_list_links_the_line_already_on_today(self):
+        self.call("lists", {"op": "add", "note": "Errands", "text": "Patch the roof"})
+        self.assertTwins("Patch the roof")
+
+    def test_a_plain_line_or_one_added_to_today_itself_links_nothing(self):
+        from thirties_core.today import TodayLinks
+        self.call("lists", {"op": "add", "note": "Errands", "text": "Oil the hinges", "checkbox": False})
+        self.call("lists", {"op": "add", "note": "Today", "text": "Patch the roof"})
+        self.assertIsNone(TodayLinks(self.db).home_of("Oil the hinges"))
+        self.assertIsNone(TodayLinks(self.db).home_of("Patch the roof"))
+
+    def test_scheduling_it_with_no_list_says_it_has_none(self):
+        from thirties_core.verbs import plan
+        from unittest.mock import patch
+        with patch.object(plan, "joplin_allowed", return_value=True):
+            r = self.call("place", {"title": "Oil the hinges", "category": "task", "start": "16:00", "minutes": 30,
+                                    "overlap": "leave"})
+        self.assertIn("Oil the hinges has no list yet", str(r))

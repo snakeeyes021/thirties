@@ -8,7 +8,7 @@ import re
 import unittest
 from datetime import timedelta
 
-from tests.fixtures import at, make_scheduler
+from tests.fixtures import DAY, at, make_scheduler
 from tests.test_bell_every_thirty import Day
 from tests.test_verbs_hands import HandsBase, _dt
 from tests.test_whats_next import WhatsNextCase
@@ -190,3 +190,79 @@ class ThroughTheVerbs(HandsBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhatsNextSaysTheClockTime(unittest.TestCase):
+    """Where things stand, before the ferry and during its block: the clock time, never its half hour."""
+
+    def setUp(self):
+        sched = make_scheduler()
+        sched.state_db.upsert_span(ferry())
+        mark(sched.state_db)
+        self.plan, _ = sched.build_day_plan(DAY)
+
+    def test_free_until_its_clock_time(self):
+        from thirties_core import whats_next
+        out = whats_next.render(self.plan, at("18:00"), mode="rest")
+        self.assertIn("Now: free until 6:50 PM", out)
+        self.assertNotIn("free until 6:30 PM", out)
+
+    def test_the_free_stretch_before_it_ends_at_its_clock_time(self):
+        from thirties_core.whats_next import free_stretches
+        ends = [b for a, b in free_stretches(self.plan, at("17:00")) if a < at("18:50")]
+        self.assertEqual(ends, [at("18:50")])
+
+    def test_in_its_block_both_now_lines_say_it(self):
+        from thirties_core import whats_next
+        from thirties_core.messages import status_line
+        self.assertIn(f"Now: {FERRY} at 6:50 PM", whats_next.render(self.plan, at("18:35"), mode="rest"))
+        self.assertIn(f"{FERRY} at 6:50 PM (until 7:20 PM)", status_line(self.plan, at("18:35")))
+
+    def test_an_unmarked_item_keeps_its_half_hour(self):
+        from thirties_core import whats_next
+        self.plan.get_span("ferry").exact_time = False
+        self.assertIn("free until 6:30 PM", whats_next.render(self.plan, at("18:00"), mode="rest"))
+        self.assertNotIn("6:50", whats_next.render(self.plan, at("18:35"), mode="rest"))
+
+    def test_the_span_itself_is_enough_to_keep_its_clock_in_a_schedule(self):
+        from thirties_core.schedule_format import _keeps_exact_clock
+        self.assertTrue(_keeps_exact_clock(self.plan.get_span("ferry"), set()))
+
+
+class IfTimeLineBeforeAMarkedItem(HandsBase):
+
+    def test_the_free_stretch_named_ends_at_its_clock_time(self):
+        from thirties_core import if_time
+        from unittest.mock import patch
+        self.seed("ferry", FERRY, _dt(18, 50), _dt(19, 20))
+        mark(self.db)
+        self.pt.day_plan, _ = self.sched.build_day_plan(_dt(0).date())
+        self.pt.assistant.pt = self.pt
+        with patch.object(if_time, "open_items", return_value=["Sort the ink drawer"]):
+            out = if_time.gap_line(self.pt.assistant, _dt(17, 0))
+        self.assertIn("Free until 6:50 PM", out)
+
+
+class FactsUpdatesThePlanInHand(HandsBase):
+    """The mark set by the facts verb shows on the live plan at once, for the rest of the same turn."""
+
+    def setUp(self):
+        super().setUp()
+        self.seed("ferry", FERRY, _dt(18, 50), _dt(19, 20))
+        self.pt.day_plan, _ = self.sched.build_day_plan(_dt(0).date())
+
+    def live(self) -> bool:
+        return self.pt.day_plan.get_span("ferry").exact_time
+
+    def test_set_then_cleared(self):
+        self.call("facts", {"item": "p:ferry", "set": {"exact_time": True}})
+        self.assertTrue(self.live())
+        self.call("facts", {"item": "p:ferry", "set": {"exact_time": False}})
+        self.assertFalse(self.live())
+        self.call("facts", {"item": "p:ferry", "set": {"exact_time": True}})
+        self.call("facts", {"item": "p:ferry", "clear": ["exact_time"]})
+        self.assertFalse(self.live())
+
+    def test_a_dry_run_changes_nothing(self):
+        self.call("facts", {"item": "p:ferry", "set": {"exact_time": True}, "dry_run": True})
+        self.assertFalse(self.live())

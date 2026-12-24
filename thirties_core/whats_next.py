@@ -138,7 +138,9 @@ def render(plan: DayPlan, now: datetime, moved: Iterable[EventSpan] = (), mode: 
     on_top = [s for s in here if not s.is_envelope]
     here = on_top or here  # what's placed on Work is what's happening; Work alone when nothing is
     upcoming = sorted((s for s in mine if s.start_dt >= block + HALF), key=lambda s: s.start_dt.timestamp())
-    now_line = "Now: " + ", then ".join(slice_lines([(max(s.start_dt, block), s.end_dt, s.title) for s in here])) \
+    from thirties_core.messages import now_title
+    now_line = "Now: " + ", then ".join(slice_lines([(max(s.start_dt, block), s.end_dt, now_title(s, block))
+                                                     for s in here])) \
         if here else _free_now(plan, now, upcoming)
     rows = plain_rows(schedule_rows(plan, block + HALF, planned_only=True))  # the whole rest: "(until" as shown
     shown_rows = rows[:NEXT_ROWS] if mode == "few" else rows  # every row to the end of the day, none cut
@@ -167,7 +169,8 @@ def render(plan: DayPlan, now: datetime, moved: Iterable[EventSpan] = (), mode: 
 def _free_now(plan: DayPlan, now: datetime, upcoming: Sequence[EventSpan]) -> str:
     """The Now line when nothing is on in the block under way: "Now: free until 11:00 AM" (free_line's words),
     until the next thing starts, or until bedtime when nothing else is planned today."""
-    nxt = min((thirty_of(s.start_dt) for s in upcoming), default=None)
+    from thirties_core.shown_times import block_start
+    nxt = min((block_start(s) for s in upcoming), default=None)
     until = nxt if nxt is not None and nxt < bedtime(plan) else bedtime(plan)
     if until <= thirty_of(now) + HALF and nxt is None:
         return ""  # the day's waking time is ending: nothing to say about now
@@ -203,13 +206,14 @@ def free_stretches(plan: DayPlan, now: datetime, until: Optional[datetime] = Non
     more each, in whole thirties: exactly where the rows show nothing (done or skipped items free their time,
     someone else's events don't take it)."""
     end = min(until or bedtime(plan), bedtime(plan))
+    from thirties_core.shown_times import block_start
     start = thirty_of(now)
-    busy = sorted(((s.start_dt, s.end_dt) for s in _mine(plan) if s.end_dt > start and s.start_dt < end),
+    busy = sorted(((block_start(s), s.end_dt) for s in _mine(plan) if s.end_dt > start and s.start_dt < end),
                   key=lambda b: b[0])
     out, cursor = [], start
     for a, b in busy + [(end, end)]:
         if a > cursor:
-            lo, hi = thirty_ceil(cursor), thirty_of(min(a, end))
+            lo, hi = thirty_ceil(cursor), a if a < end else thirty_of(end)  # a: its half hour, or its clock time
             if hi - lo >= FREE_MIN:
                 out.append((lo, hi))
         cursor = max(cursor, b)

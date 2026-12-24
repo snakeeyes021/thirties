@@ -265,11 +265,14 @@ def act(assistant, item: str, action: str, time: Optional[str] = None) -> str:
         return f"{title} is on tomorrow's list; it goes on Today in the morning." + due
     if action == "skip":
         # Take it off today's "If there's time" section without deferring to a date or archiving as dropped.
-        if task is None and assistant._db is not None:
-            from thirties_core.today import TodayLinks
-            if not TodayLinks(assistant._db).home_of(title) and hasattr(assistant, "_ensure_dropbox_home"):
-                assistant._ensure_dropbox_home(title)
+        from thirties_core.leave_today import has_home
+        homed = assistant._db is None or has_home(assistant, title) or (task is not None and task.list_role != "today")
+        if not homed:
+            homed = assistant._ensure_dropbox_home(title) is not None
+        waits = "" if homed else _wait_if_only_here(assistant, title)
         _remove(writer, note, title)
+        if waits:
+            return f"{title} waits for {waits}." + due
         return f"Took {title} off today's {HEADING} list." + due
     if action == "week" or not drop_said(assistant.pt):  # not today, not dropped: it waits for a later day
         when = _set_aside(assistant, title, task)
@@ -291,6 +294,15 @@ def _set_aside(assistant, title: str, task) -> str:
     day, named = where_to(assistant.pt, title, minutes_for(assistant, title, task))
     set_aside(assistant, title, task, day, named)
     return when_words(assistant.pt, day, named)
+
+
+def _wait_if_only_here(assistant, title: str) -> str:
+    """A skipped item whose only copy is its line on Today: a to-do waits for a later day, so taking the line off
+    loses nothing. The day, as the answer says it; "" when it simply ends (a meal, a routine step: not_today.py)."""
+    from thirties_core.not_today import ends_when_skipped
+    if ends_when_skipped(assistant, title):
+        return ""
+    return _set_aside(assistant, title, None)
 
 
 def _due_today_note(assistant, title: str, task, action: str) -> str:
@@ -379,10 +391,13 @@ def _act_on_listed(assistant, item: str, action: str, time: Optional[str]) -> st
             AheadLists(assistant._db).add(assistant._today() + timedelta(days=1), line,
                                           task if homed else None)
             said = f"{line} is on tomorrow's list; it goes on Today in the morning."
-        elif action == "week" or (action == "drop" and not homed):  # off today without a drop word: still to do
+        elif action == "week":
             said = f"{line} waits for {_set_aside(assistant, line, task if homed else None)}."
-        else:
+        elif homed:
             said = f"Took {line} off today's list; it stays on its own list."
+        else:  # skipped, and Today is its only place
+            waits = _wait_if_only_here(assistant, line)
+            said = f"{line} waits for {waits}." if waits else f"Took {line} off today's list."
     for s in ahead:  # not today: off today's plan too
         pt._drop(s)
     if ahead:
@@ -559,6 +574,8 @@ def gap_line(assistant, now: datetime) -> str:
     import json
     from thirties_core.clock import format_clock, thirty_of
     from thirties_core.day_proposal import usual_minutes
+    from thirties_core.models import SpanStatus
+    from thirties_core.shown_times import marked
     db = assistant._db
     if db is None:
         return ""
@@ -583,7 +600,10 @@ def gap_line(assistant, now: datetime) -> str:
         if end - now < timedelta(minutes=usual_minutes(assistant, task, title) or 30):
             continue
         db.set_sync_meta(GAP_NAMED_KEY, json.dumps({day: named + [[end.isoformat(), title]]}))
-        return f"Free until {format_clock(end)}; if there's time: {title}."
+        until = next((s.start_dt for s in assistant.pt.day_plan.spans  # one shown at its clock time: that time
+                      if marked(s) and s.status == SpanStatus.PLANNED and end <= s.start_dt < end + timedelta(minutes=30)),
+                     end)
+        return f"Free until {format_clock(until)}; if there's time: {title}."
     return ""
 
 

@@ -5,6 +5,7 @@ Invented print-shop items; the day is the Today fixture's (tests/test_today.py).
 from tests.fixtures import at, morning_sent
 from tests.test_conversation import reply
 from tests.test_today import TodayTestCase
+from thirties_core.models import TaskItem
 from thirties_core.astronomy import set_debug_time
 
 KEEP = ["Recut the mat board", "Sort the ink drawer"]
@@ -51,3 +52,45 @@ class IfTimeInTheView(TodayTestCase):
         self.api.ping = lambda: False
         self.check()
         self.assertNotIn("Recut the mat board", self.body("n_today"))  # still waiting for Joplin
+
+
+class SkippingAnUnhomedLine(TodayTestCase):
+    """A line typed straight under the heading, with only a notebook's drop box (so no home list for it): Skip must
+    not delete the only copy."""
+
+    TITLE = "Order spare gaskets"
+
+    def setUp(self):
+        super().setUp()
+        from thirties_core.lists import ListCatalog
+        from thirties_core.placement_lists import DropBoxScopes
+        self.api.notes["n_today"]["body"] = f"## If there's time\n- [ ] {self.TITLE}\n"
+        self.api.notes["n_quick"] = {"id": "n_quick", "body": "- [ ] Trim the wick\n"}
+        ListCatalog(self.sched.state_db).set_role("n_quick", "dropbox", "Quick Inbox")
+        DropBoxScopes(self.sched.state_db).set("n_quick", "notebook")
+
+    def skip(self):
+        self.t.by_hand = True
+        return self.t.execute("if_there_is_time", {"item": self.TITLE, "action": "skip"})
+
+    def assertKept(self, out):
+        from thirties_core.day_lists import AheadLists
+        waiting = [r["title"] for r in AheadLists(self.sched.state_db).all_records() if r["state"] == "waiting"]
+        self.assertTrue(self.TITLE in self.body("n_today") or self.TITLE in waiting, (out, waiting))
+        self.assertIn(self.TITLE, waiting, out)
+        self.assertNotIn(self.TITLE, self.body("n_today"))
+        self.assertIn(f"{self.TITLE} waits for ", out)
+
+    def test_when_it_isnt_a_loaded_task(self):
+        self.assertFalse([t for t in self.services.tasks if t.title == self.TITLE])
+        self.assertKept(self.skip())
+
+    def test_when_it_is_loaded_as_a_today_item(self):
+        self.services.tasks.append(TaskItem(id="t_gaskets", source_notebook="1. Tasks", title=self.TITLE,
+                                            is_checkbox_item=True, parent_note_title="Today To-Do",
+                                            parent_note_id="n_today", list_role="today"))
+        self.assertKept(self.skip())
+
+    def test_the_same_for_a_plain_line_on_today(self):
+        self.api.notes["n_today"]["body"] = f"- [ ] {self.TITLE}\n"
+        self.assertKept(self.skip())

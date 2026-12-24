@@ -952,4 +952,8 @@ def v_facts(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
         fx.store.set(lasting_row)
     if sf_changed and span is not None:
         fx.spans.set(span.id, sf)
+        if not dry_run and ctx.plan_tools is not None:  # the plan in hand too: later calls this turn read it
+            live = ctx.plan_tools.day_plan.get_span(span.id)
+            if live is not None:
+                live.exact_time = sf.exact_time
     return {"notes": notes}

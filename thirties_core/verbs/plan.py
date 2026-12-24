@@ -705,6 +705,8 @@ def today_add_copy(ctx: VerbContext, span: EventSpan, index: NoteIndex, undo_id:
     if home is not None and home.note_id == note["id"]:
         return
     if has_open_line(ctx, nid, span.title):
+        if home is not None:  # typed on Today already: that line and the one on its list are one item
+            link_today_twin(ctx, span.title, home.id, home.note_id, home.note_title, home.text)
         return
     if not stage_add(ctx, nid, span.title, because="today_copy"):
         notes.append("Joplin writeback disabled in Preferences; Today twin skipped.")
@@ -723,6 +725,22 @@ def today_add_copy(ctx: VerbContext, span: EventSpan, index: NoteIndex, undo_id:
                                                     parent_note_title=home.note_title), updated_at=stamp_of(ctx))
     except Exception as e:  # the copy itself landed; its bookkeeping must not undo it
         logger.debug("today copy bookkeeping skipped: %s", e)
+
+
+def link_today_twin(ctx: VerbContext, today_title: str, home_id: str, note_id: str, note_title: str,
+                    text: str) -> None:
+    """Link a line already open on Today to its copy on a list, so ticking one ticks the other. A link the line
+    already has stays."""
+    try:
+        from thirties_core.today import TodayLinks
+
+        links = TodayLinks(ctx.scheduler.state_db)
+        if links.home_of(today_title) is None:
+            links.link(today_title, TaskItem(id=home_id, source_notebook="", title=text, is_checkbox_item=True,
+                                             parent_note_id=note_id, parent_note_title=note_title),
+                       updated_at=stamp_of(ctx))
+    except Exception as e:  # the line itself is written; its bookkeeping must not undo it
+        logger.debug("today twin link skipped: %s", e)
 
 
 def today_line_for(ctx: VerbContext, span: EventSpan, index: NoteIndex) -> Optional[str]:
@@ -1162,6 +1180,13 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
                               "belongs on; don't ask the user first. If none fits well, use that notebook's drop box "
                               "or the closest general list. A drop box takes only things from its own notebook. "
                               f"Lists: {choices}.")
+            elif not into and joplin_allowed() and not _is_daily_or_routine(ctx, index, title) \
+                    and any(i.role == "today" and norm(i.text) == norm(title) for i in index.lines):
+                choices = _placement(ctx, index).home_choices()  # typed straight on Today: still nowhere else
+                if choices:
+                    notes.append(f"{title} has no list yet: file it with lists(op='add') on the fitting list, "
+                                 f"without asking first. A drop box takes only things from its own notebook. "
+                                 f"Lists: {choices}.")
     category = SpanCategory(cat_arg)
     if norm(title) in _routine_note_titles(index):
         notes.append(f"{title} is a routine; routine(op=place) places its steps.")

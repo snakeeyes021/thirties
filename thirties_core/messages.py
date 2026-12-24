@@ -181,7 +181,8 @@ def status_line(plan: DayPlan, now: datetime, next_start: Optional[datetime] = N
 
     def said(s: EventSpan) -> str:  # its end by its block, unless the user or a calendar gave it (shown_times)
         runs_on = shown_end(s) > block + HALF and shown_end(s) != next_start
-        return f"{s.title} (until {format_clock(shown_end(s))})" if runs_on else s.title
+        title = now_title(s, block)
+        return f"{title} (until {format_clock(shown_end(s))})" if runs_on else title
     lines = slice_lines([(max(s.start_dt, block), s.end_dt, said(s)) for s in here])
     return f"You're in the {format_clock(block)} block: " + ", then ".join(lines) + "."
 
@@ -199,6 +200,12 @@ def _titled(s: EventSpan, block_start: Optional[datetime] = None) -> str:
     ("Orthodontist at 2:45 PM" in the 2:30 PM row); Thirties' own minutes are never said (shown_times)."""
     start = thirty_of(s.start_dt) if block_start is None else block_start
     return f"{s.title} at {format_clock(s.start_dt)}" if start_exact(s) and s.start_dt != start else s.title
+
+
+def now_title(s: EventSpan, block: datetime) -> str:
+    """The title on a line about what's on in ``block``: with its clock time when the user asked to see this item's
+    times and it starts inside the block."""
+    return _titled(s, block) if marked(s) and thirty_of(s.start_dt) == block else s.title
 
 
 def _own_openings(items: Sequence[EventSpan]) -> dict:
