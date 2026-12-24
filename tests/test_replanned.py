@@ -63,6 +63,20 @@ class TestEveningHeadsUp(ReplanCase):
         self.assertTrue(recently(self.db, at("09:05")))
         self.assertFalse(evening_just_replanned(self.db, plan, at("09:05")))
 
+    def test_work_finished_early_makes_it_the_evening(self):
+        gen = self.sched.config.general
+        gen.work_start_thirty, gen.work_end_thirty = 14, 29  # 7:00 AM to 3:00 PM
+        set_debug_time(at("14:00"))
+        tools = self.svc.manager().tools
+        out = tools.execute("log_day_times", {"work_ended": "2:00 PM", "replan": True})
+        self.assertIn("finished work", out)
+        mark(self.db, at("14:00"))
+        plan = self.sched.build_day_plan(DAY)[0]
+        work = next(s for s in plan.spans if s.category == SpanCategory.WORK)
+        self.assertEqual((work.end_dt, work.actual_end), (at("15:00"), at("14:00")))  # its hours stay as planned
+        self.assertTrue(evening_just_replanned(self.db, plan, at("14:02")))
+        self.assertFalse(evening_just_replanned(self.db, plan, at("13:59")))
+
 
 class TestWhatCountsAsAReplan(ReplanCase):
 

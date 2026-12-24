@@ -31,8 +31,9 @@ def recently(db: Any, now: datetime) -> bool:
 
 
 def evening_just_replanned(db: Any, plan: DayPlan, now: datetime) -> bool:
-    """It's the evening (Work is over; on a day with no Work, the sun has set) and the day was just replanned."""
-    ends = [s.end_dt for s in plan.spans if s.category == SpanCategory.WORK]
+    """It's the evening (Work is over, when it really ended if that's known; on a day with no Work, the sun has set)
+    and the day was just replanned."""
+    ends = [s.end_dt for s in plan.as_happened().spans if s.category == SpanCategory.WORK]
     begins = max(ends) if ends else plan.sunset
     return now >= begins and recently(db, now)
 
