@@ -32,16 +32,19 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import sqlite3
+import tempfile
 from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
-from zoneinfo import ZoneInfo
 
 from thirties_core.clock import (ClockError, format_clock, format_duration, parse_clock, parse_day,
                                  first_fitting_thirty, parse_duration_minutes, resolve_clock, thirty_ceil, thirty_of)
-from thirties_core.day_edges import MORNING_FROM
+from thirties_core.day_edges import MORNING_FROM, day_of
 from thirties_core.models import EventSpan, SpanCategory, SpanStatus
 from thirties_core.scheduler import StateDatabase, utc_now_iso
 from thirties_core.step_times import clean_title, has_leading_time, key as step_key, split_leading_time
@@ -72,14 +75,20 @@ CREATE TABLE IF NOT EXISTS routine_plans (
     last_done TEXT NOT NULL DEFAULT '',
     skipped_on TEXT NOT NULL DEFAULT '',
     snoozed_until TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    minutes INTEGER NOT NULL DEFAULT 30,
+    fixed INTEGER NOT NULL DEFAULT 0,
+    removed INTEGER NOT NULL DEFAULT 0
 );
 """
-# Columns added since: how long one without steps takes, whether it keeps its exact time, and whether it was stopped.
+# Columns added since (an older database lacks them): how long one without steps takes, whether it keeps its exact
+# time, and whether it was stopped.
 _NEWER = (("minutes", "INTEGER NOT NULL DEFAULT 30"), ("fixed", "INTEGER NOT NULL DEFAULT 0"),
           ("removed", "INTEGER NOT NULL DEFAULT 0"))
 _COLUMNS = {"note_id": "", "title": "", "repeat": "", "parts": "[]", "placement_source": "", "last_done": "",
             "skipped_on": "", "snoozed_until": "", "updated_at": "", "minutes": 30, "fixed": 0, "removed": 0}
+# The time of change of a stored one that has none: any real change since wins over it.
+_NO_TIME = "1970-01-01T00:00:00+00:00"
 
 # --- routines without steps ---
 
@@ -88,6 +97,41 @@ OWN_PREFIX = "own:"  # the id of a routine with no note: this and its title
 
 def own_id(title: str) -> str:
     return OWN_PREFIX + str(title).strip().lower()
+
+
+def _missing_columns(conn) -> List[Tuple[str, str]]:
+    have = {r[1] for r in conn.execute("PRAGMA table_info(routine_plans)").fetchall()}
+    return [(name, kind) for name, kind in _NEWER if have and name not in have]
+
+
+def _keep_a_copy(db_path) -> None:
+    """A copy of the database from before its routines are changed over, made once, beside it. Written to a temporary
+    file first, so the copy is either whole or not there."""
+    if str(db_path) == ":memory:":
+        return
+    target = f"{db_path}.pre-t9.bak"
+    if os.path.exists(target):
+        return
+    handle, part = tempfile.mkstemp(prefix=os.path.basename(target) + ".", dir=os.path.dirname(target) or ".")
+    os.close(handle)
+    try:
+        with closing(sqlite3.connect(db_path, timeout=5.0)) as source, closing(sqlite3.connect(part)) as copy:
+            source.backup(copy)
+        os.replace(part, target)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+
+
+def _anchor_days(text: Any) -> List[str]:
+    """The weekdays a stored daily anchor names; none (every day) when it can't be read or names all seven."""
+    try:
+        days = json.loads(text or "[]")
+    except (TypeError, ValueError):
+        logger.warning("Could not read a daily anchor's days; taking it as every day.")
+        return []
+    days = [d for d in days if d in DAYS] if isinstance(days, list) else []
+    return [] if set(days) == set(DAYS) else days
 
 
 def is_own(note: Dict[str, Any]) -> bool:
@@ -264,10 +308,17 @@ class RoutineBook:
         self.db = db
         with db._get_connection() as conn:
             conn.executescript(_SCHEMA)
-            have = {r[1] for r in conn.execute("PRAGMA table_info(routine_plans)").fetchall()}
-            for name, kind in _NEWER:
-                if name not in have:
-                    conn.execute(f"ALTER TABLE routine_plans ADD COLUMN {name} {kind}")
+            if not _missing_columns(conn):
+                return
+        with db._get_connection() as conn:
+            # The app and the bridge can open an older database at once: take the write lock, then look again. The
+            # copy is made while holding it, so it's never of a half-changed database.
+            conn.execute("BEGIN IMMEDIATE")
+            missing = _missing_columns(conn)
+            if missing:
+                _keep_a_copy(db.db_path)
+            for name, kind in missing:
+                conn.execute(f"ALTER TABLE routine_plans ADD COLUMN {name} {kind}")
 
     @staticmethod
     def _routine(row: Any, title: str = "") -> Routine:
@@ -351,8 +402,11 @@ class RoutineBook:
         rec = dict(record)
         if rec.get("kind") == "anchor":
             rec["note_id"] = OWN_PREFIX + rec["key"]
+            rec["updated_at"] = rec.get("updated_at") or _NO_TIME
+            if "minutes" in rec:
+                rec["minutes"] = int(rec["minutes"] or 30)
             if "repeat" not in rec:
-                days = json.loads(rec.get("days") or "[]")
+                days = _anchor_days(rec.get("days"))
                 rec["repeat"] = json.dumps({"every": "weekdays", "days": days} if days else {"every": "day"})
             if "parts" not in rec:
                 rec["parts"] = json.dumps([part_of([rec["title"]], rec["at"])] if rec.get("at") else [])
@@ -360,7 +414,15 @@ class RoutineBook:
         with self.db._get_connection() as conn:
             row = conn.execute("SELECT * FROM routine_plans WHERE note_id = ?", (rec["note_id"],)).fetchone()
         if row and row["updated_at"] >= rec["updated_at"]:
-            return False
+            # An older version sends a routine back without how long it takes or whether it's fixed. The stopped
+            # anchor of the same change (all_records) still has both.
+            stand_in = (record.get("kind") == "anchor" and rec.get("removed") and not row["removed"]
+                        and row["updated_at"] == rec["updated_at"])
+            kept = {c: rec[c] for c in ("minutes", "fixed") if stand_in and c in rec and rec[c] != row[c]}
+            if not kept:
+                return False
+            self._write({**dict(row), **kept})
+            return True
         known = {**_COLUMNS, **(dict(row) if row else {})}
         self._write({c: rec.get(c, known[c]) for c in _COLUMNS})
         return True
@@ -384,18 +446,14 @@ def last_done_on(db: StateDatabase, note: Dict[str, Any], r: Routine, gen) -> Op
     from thirties_core.item_ids import line_id
     days = [_day_of(r.last_done)]
     if r.own:
-        from thirties_core.astronomy import get_diurnal_date
         with db._get_connection() as conn:
             rows = conn.execute("SELECT json_extract(data, '$.title') AS title, data FROM spans WHERE deleted = 0 "
                                 "AND json_extract(data, '$.status') = ? ORDER BY start_utc DESC",
                                 (SpanStatus.DONE.value,))
             for row in rows:
                 if step_key(row["title"] or "") == step_key(r.title):
-                    start = EventSpan.from_dict(json.loads(row["data"])).start_dt
-                    if gen is not None:
-                        start = start.astimezone(ZoneInfo(gen.timezone))
-                    days.append(get_diurnal_date(start, gen.latitude, gen.longitude, gen.timezone)
-                                if gen is not None else start.date())
+                    span = EventSpan.from_dict(json.loads(row["data"]))
+                    days.append(day_of(db, gen, span) if gen is not None else span.start_dt.date())
                     break
     else:
         for step in RoutineTools.raw_steps(note):

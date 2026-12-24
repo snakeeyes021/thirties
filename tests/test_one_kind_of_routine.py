@@ -3,20 +3,23 @@ steps, if it has any. Every setting works the same with steps and without; only 
 stored before that become routines without steps, with nothing lost, and devices on both versions can still sync."""
 
 import json
+import multiprocessing
 import sqlite3
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 from tests.fixtures import DAY, at, line_with, make_scheduler
 from tests.test_routines import TOMORROW, RoutineCase
 from thirties_core.astronomy import set_debug_time
-from thirties_core.models import SpanStatus
-from thirties_core.plan_tools import NOT_DONE
-from thirties_core.routines import RoutineBook, is_due, own_id, own_routine
+from thirties_core.models import EventSpan, SpanCategory, SpanStatus
+from thirties_core.plan_tools import NOT_DONE, PlanTools
+from thirties_core.routines import RoutineBook, is_due, last_done_on, note_of, own_id, own_routine
 from thirties_core.scheduler import StateDatabase
+from thirties_core.week import DAYS
 from thirties_core.verbs import run
+from thirties_core.verbs.scope import VerbScope
 
 CADENCES = (("every day", {"every": "day"}), ("every other day", {"every": "days", "n": 2}),
             ("Thu and Sat", {"every": "weekdays", "days": ["thu", "sat"]}), ("on request", {"every": "asked"}))
@@ -172,6 +175,18 @@ class TestOnTheDay(OneKindCase):
             (self.assertIn if due else self.assertNotIn)("Stretch", facts)
             self.assertIn("Lunch", facts)
 
+    def test_done_before_sunrise_counts_for_that_morning(self):
+        """6:30 on a December morning is before sunrise (7:06), and still that day's."""
+        self.verb({"op": "set", "name": "Stretch", "repeat": "every other day", "at": "06:30"})
+        start = at("06:30", (date(2026, 12, 15) - DAY).days)
+        span = EventSpan(id="early", title="Stretch", start_dt=start, end_dt=start + timedelta(minutes=30),
+                         category=SpanCategory.TASK, status=SpanStatus.DONE)
+        self.sched.state_db.upsert_span(span)
+        r, gen = self.stored("Stretch"), self.sched.config.general
+        done = last_done_on(self.sched.state_db, note_of(r), r, gen)
+        self.assertEqual(done, date(2026, 12, 15))
+        self.assertFalse(is_due(r, date(2026, 12, 16), gen, done))
+
     def test_the_offline_morning_places_both(self):
         out = self.t.assistant.routines.set_up_current()
         line_with(out, "Lunch", "12:00 PM", "Stretch", "12:30 PM")
@@ -279,6 +294,110 @@ class TestWhatWasStoredBefore(unittest.TestCase):
         self.assertEqual(RoutineBook(db).own(), [])
 
 
+def open_in_step(paths, barrier, errors):
+    """One program opening each database at the same moment as the others."""
+    for path in paths:
+        barrier.wait(30)
+        try:
+            StateDatabase(Path(path))
+        except Exception as e:
+            errors.put(f"{type(e).__name__}: {e}")
+
+
+class TestOpeningAnOlderDatabase(unittest.TestCase):
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def old_db(self, name="state.sqlite", anchors=()):
+        path = self.dir / name
+        conn = sqlite3.connect(path)
+        conn.executescript(OLD_TABLES)
+        conn.execute("INSERT INTO routine_plans VALUES (?,?,?,?,?,?,?,?,?)",
+                     ("n_kiln", "Kiln room", "", json.dumps(PARTS), "user", "", "", "", THEN))
+        conn.executemany("INSERT INTO daily_anchors VALUES (?,?,?,?,?,?,?,?)",
+                         anchors or [("supper", "Supper", "18:40", 55, 1, "[]", 0, THEN)])
+        conn.commit()
+        conn.close()
+        return path
+
+    def columns(self, path):
+        conn = sqlite3.connect(path)
+        try:
+            return [r[1] for r in conn.execute("PRAGMA table_info(routine_plans)")]
+        finally:
+            conn.close()
+
+    def test_several_programs_opening_at_once(self):
+        paths = [str(self.old_db(f"{i}.sqlite")) for i in range(15)]
+        ctx = multiprocessing.get_context("spawn")
+        barrier, errors = ctx.Barrier(4), ctx.Queue()
+        procs = [ctx.Process(target=open_in_step, args=(paths, barrier, errors)) for _ in range(4)]
+        for p in procs:
+            p.start()
+        for p in procs:
+            p.join(120)
+        found = []
+        while not errors.empty():
+            found.append(errors.get())
+        self.assertEqual((found, [p.exitcode for p in procs]), ([], [0] * 4))
+        for path in paths:
+            book = RoutineBook(StateDatabase(Path(path)))
+            self.assertEqual([(r.title, r.minutes, r.fixed) for r in book.own()], [("Supper", 55, True)])
+            self.assertEqual(book.get("n_kiln").parts, PARTS)
+            self.assertEqual(len(self.columns(path + ".pre-t9.bak")), 9)
+
+    def test_a_copy_is_kept_from_before_the_first_change_only(self):
+        path = self.old_db()
+        backup = path.with_name("state.sqlite.pre-t9.bak")
+        StateDatabase(path)
+        self.assertEqual(len(self.columns(backup)), 9)
+        conn = sqlite3.connect(backup)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT key, at, minutes FROM daily_anchors").fetchall(), [("supper", "18:40", 55)])
+        before = backup.read_bytes()
+        book = RoutineBook(StateDatabase(path))
+        book.save(own_routine("Bath", "20:00"))
+        StateDatabase(path)
+        self.assertEqual(backup.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["state.sqlite", "state.sqlite.pre-t9.bak"])
+
+    def test_a_new_database_gets_no_copy(self):
+        path = self.dir / "new.sqlite"
+        RoutineBook(StateDatabase(path))
+        RoutineBook(StateDatabase(path))
+        self.assertEqual([p.name for p in self.dir.iterdir()], ["new.sqlite"])
+
+    def test_opening_inside_a_read_leaves_it_alone(self):
+        path = self.old_db()
+        db = StateDatabase.__new__(StateDatabase)
+        db.db_path = path
+        with VerbScope(path, is_write=False, now=at("08:00")):
+            self.assertEqual(RoutineBook(db).get("n_kiln").title, "Kiln room")
+        self.assertEqual(len(self.columns(path)), 9)
+
+    def test_odd_stored_values(self):
+        path = self.old_db(anchors=[("garden", "Garden", "07:40", 0, 0, "[mon", 0, ""),
+                                    ("piano", "Piano", "16:20", 20, 0, json.dumps(list(reversed(DAYS))), 0, THEN),
+                                    ("plants", "Plants", "08:10", 10, 0, "7", 0, THEN)])
+        sched = make_scheduler(db_path=path)
+        book = RoutineBook(sched.state_db)
+        got = {r.title: (r.repeat, r.minutes) for r in book.own()}
+        self.assertEqual(got, {"Garden": ({"every": "day"}, 30), "Piano": ({"every": "day"}, 20),
+                               "Plants": ({"every": "day"}, 10)})
+        self.assertTrue(book.get(own_id("Garden")).updated_at)
+
+    def test_one_stored_with_no_time_of_change_can_be_removed(self):
+        path = self.old_db(anchors=[("garden", "Garden", "07:40", 15, 0, "[]", 0, "")])
+        sched = make_scheduler(db_path=path)
+        plan, pending = sched.build_day_plan(DAY)
+        out = PlanTools(plan, pending, sched).execute("set_anchor", {"title": "Garden", "remove": True})
+        self.assertFalse(out.startswith(NOT_DONE), out)
+        self.assertEqual(RoutineBook(sched.state_db).own(), [])
+
+
 class TestSyncWithAnOlderVersion(unittest.TestCase):
 
     def setUp(self):
@@ -324,6 +443,23 @@ class TestSyncWithAnOlderVersion(unittest.TestCase):
         self.assertTrue(self.a.merge_record(changed))
         r = self.a.get(own_id("Stretch"))
         self.assertEqual((r.at, r.repeat, r.last_done), ("14:00", {"every": "day"}, "2026-10-12"))
+
+
+    def test_passing_through_an_older_version_keeps_length_and_fixed(self):
+        """The older version has no columns for how long or how fixed a routine is, and sends it back without them."""
+        for minutes, fixed in ((15, True), (45, False)):
+            with self.subTest(minutes=minutes):
+                self.a.save(own_routine("Water the ferns", "12:30", minutes, fixed, {"every": "days", "n": 2}))
+                records = self.a.all_records()
+                older = [{k: v for k, v in r.items() if k not in ("minutes", "fixed", "removed")}
+                         if r["kind"] == "routine" else r for r in records]
+                c = RoutineBook(make_scheduler().state_db)
+                for other in (c, self.a):
+                    self.send(None, other, older)
+                    r = other.get(own_id("Water the ferns"))
+                    self.assertEqual((r.minutes, r.fixed, r.removed, r.repeat),
+                                     (minutes, fixed, False, {"every": "days", "n": 2}))
+                self.assertFalse(any(self.send(None, c, older)))
 
 
 if __name__ == "__main__":
