@@ -328,8 +328,10 @@ def year_summary(year: Any, src: PeriodSource, today: date) -> YearSummary:
 
 def diurnal_day_of(config) -> DayOf:
     """The day a time belongs to: a day runs from its sunrise thirty to the next day's (DayPlan.day_start), so
-    something at 1 AM is the night of the day before. Cached by date; pure arithmetic."""
+    something at 1 AM is the night of the day before; from 4 AM on it's that morning's (day_edges.py). Cached
+    by date; pure arithmetic."""
     from thirties_core.astronomy import build_base_thirties
+    from thirties_core.models import MORNING_FROM
     gen = config.general
     starts: Dict[date, datetime] = {}
 
@@ -342,6 +344,8 @@ def diurnal_day_of(config) -> DayOf:
         from zoneinfo import ZoneInfo
         local = t.astimezone(ZoneInfo(gen.timezone)) if t.tzinfo else t
         d = local.date()
+        if local.hour >= MORNING_FROM:
+            return d
         return d if local.timestamp() >= start_of(d).timestamp() else d - timedelta(days=1)
     return day_of
 

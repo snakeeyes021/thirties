@@ -157,15 +157,19 @@ class TestThisMorningBeforeThePlanBegins(GivenCase):
         from thirties_core.day_edges import this_mornings
         self.assertIn("Feed the hens", [s.title for s in this_mornings(plan)])
 
-    def test_a_time_the_user_didnt_give_is_still_refused(self):
+    def test_a_time_the_user_didnt_give_is_this_morning_too(self):
         out = self.add_early({"title": "Porridge for the twins", "start": "6:40 AM", "duration": "30 min"},
                              "get the twins fed")
-        self.assertTrue(out.startswith(NOT_DONE), out)
+        self.assertFalse(out.startswith(NOT_DONE), out)
+        span = next(s for s in self.t.day_plan.spans if s.title == "Porridge for the twins")
+        self.assertEqual((span.start_dt.date(), span.given_start), (DAY, None))  # never the next morning
 
-    def test_one_already_gone_is_still_refused(self):
+    def test_one_long_gone_is_refused(self):
+        set_debug_time(at("13:00"))
         out = self.add_early({"title": "Porridge for the twins", "start": "6:00 AM", "duration": "15 min"},
                              "porridge for the twins at 6:00")
         self.assertTrue(out.startswith(NOT_DONE), out)
+        self.assertIn("has gone by", out)
 
 
 class TestATimeClaimOverARefusal(ConversationTestCase):

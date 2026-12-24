@@ -269,7 +269,7 @@ def _gather_day(g: _Gathered, tools: Any, ctx: Any, now: datetime) -> None:
 
     plan = tools.day_plan
     scheduler = tools.scheduler
-    live = plan.day_start <= now < plan.day_end
+    live = plan.holds(now)
     today = today_of(ctx, now)
     fx = Facts(ctx)
     shares = _safe({}, lambda: _shares_for(ctx, plan.target_date), "the shared times")
@@ -296,7 +296,7 @@ def _gather_day(g: _Gathered, tools: Any, ctx: Any, now: datetime) -> None:
         g.not_marked = ", ".join(f"p:{s.id}" for s in unmarked)
         lo = now.replace(second=0, microsecond=0)
     else:
-        lo = plan.day_start
+        lo = plan.begins
     hi = ops.sleep_start_of(plan)
     free = _free_view(plan, lo, hi) if hi > lo else []
     g.free = ", ".join(f"{f['start']}–{f['end']} ({f['minutes']}m"
@@ -319,7 +319,7 @@ def _gather_now(g: _Gathered, tools: Any, now: datetime) -> None:
     plan = tools.day_plan
     scheduler = tools.scheduler
     bits = [f"{now.strftime('%a')} {now.date().isoformat()} {hhmm(now)}"]
-    block = plan.block_at(now) if plan.day_start <= now < plan.day_end else None
+    block = plan.block_at(now) if plan.holds(now) else None
     if block is not None:
         bits.append(f"in the {hhmm(block.start_dt)} block")
     try:

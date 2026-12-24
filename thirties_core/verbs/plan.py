@@ -18,8 +18,9 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from thirties_core.astronomy import get_current_time, get_diurnal_date
+from thirties_core.astronomy import get_current_time
 from thirties_core.clock import thirty_ceil
+from thirties_core.day_edges import day_at, day_of, early_note
 from thirties_core.joplin_engine import CHECKBOX_REGEX, DONE_CHECKBOX_REGEX, HEADING_REGEX
 from thirties_core.models import DayPlan, EventSpan, SpanCategory, SpanStatus, TaskItem, new_span_id
 from thirties_core.verbs import ops
@@ -33,11 +34,13 @@ from thirties_core.verbs.envelope import (
     ERR_UNSUPPORTED,
     VerbContext,
     VerbError,
+    end_on,
     fmt_hhmm,
     parse_day,
     parse_minutes,
     parse_time,
     strip_prefix,
+    time_on,
 )
 from thirties_core.verbs.provenance import mark_app_written, norm, origin_of
 from thirties_core.verbs.scope import active_scope
@@ -68,8 +71,7 @@ def now_of(ctx: VerbContext) -> datetime:
 
 
 def today_of(ctx: VerbContext, now: Optional[datetime] = None) -> date:
-    g = gen_of(ctx)
-    computed = get_diurnal_date(now or now_of(ctx), lat=g.latitude, lon=g.longitude, tz_name=g.timezone)
+    computed = day_at(ctx.scheduler.state_db, gen_of(ctx), now or now_of(ctx))
     plan_tools = getattr(ctx, "plan_tools", None)
     day_plan = getattr(plan_tools, "day_plan", None)
     if day_plan is not None and day_plan.target_date == computed + timedelta(days=1):
@@ -83,8 +85,7 @@ def stamp_of(ctx: VerbContext) -> str:
 
 
 def span_day(ctx: VerbContext, span: EventSpan) -> date:
-    g = gen_of(ctx)
-    return get_diurnal_date(span.start_dt, lat=g.latitude, lon=g.longitude, tz_name=g.timezone)
+    return day_of(ctx.scheduler.state_db, gen_of(ctx), span)
 
 
 def days_for_refs(ctx: VerbContext, refs: Iterable[str], today: date) -> List[date]:
@@ -1181,8 +1182,11 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
     if when == "at":
         if not args.get("start"):
             raise bad("when='at' needs start.")
-        start_dt = parse_time(args["start"], plan.day_start)
-        end_dt = parse_time(args["end"], plan.day_start) if args.get("end") else start_dt + length
+        start_dt = time_on(args["start"], plan, now)
+        end_dt = end_on(args["end"], plan, start_dt, now) if args.get("end") else start_dt + length
+        early = early_note(plan, start_dt, now if day == today else None)
+        if early:
+            notes.append(early)
         if end_dt <= start_dt:
             raise bad("end must be after start.")
     else:  # anywhere
@@ -1190,12 +1194,12 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
             raise bad("when='anywhere' takes minutes (its length), not end.")
         sleep_start = ops.sleep_start_of(plan)
         if args.get("after"):
-            lo = parse_time(args["after"], plan.day_start)
-        elif day == today and plan.day_start <= now < plan.day_end:
-            lo = max(thirty_ceil(now), plan.day_start)
+            lo = time_on(args["after"], plan, now)
+        elif day == today and plan.holds(now):
+            lo = max(thirty_ceil(now), plan.begins)
         else:
-            lo = plan.day_start
-        hi = parse_time(args["before"], plan.day_start) if args.get("before") else sleep_start
+            lo = plan.begins
+        hi = end_on(args["before"], plan, lo, now) if args.get("before") else sleep_start
         start_dt = first_fit(plan, length, lo, hi, daylight=bool(args.get("daylight")))
         if start_dt is None:
             raise bad("Nothing fits that long in that window.",
@@ -1341,13 +1345,17 @@ def v_change(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
     length = span.end_dt - span.start_dt
     explicit_start = bool(args.get("start"))
     if args.get("start"):
-        new_start = parse_time(args["start"], plan_for_times.day_start)
+        new_start = parse_time(args["start"], plan_for_times.day_start) if span.category == SpanCategory.SLEEP \
+            else time_on(args["start"], plan_for_times, now)
+        early = early_note(plan_for_times, new_start, now if (dest_day or src_day) == today else None)
+        if early and not is_envelope(span):
+            notes.append(early)
     elif dest_day and dest_day != src_day:
-        new_start = parse_time(span.start_dt.strftime("%H:%M"), plan_for_times.day_start)
+        new_start = time_on(span.start_dt.strftime("%H:%M"), plan_for_times, now)
     else:
         new_start = span.start_dt
     if args.get("end"):
-        new_end = parse_time(args["end"], plan_for_times.day_start)
+        new_end = end_on(args["end"], plan_for_times, new_start, now)
         if new_end <= new_start and not explicit_start:
             new_end = new_end + timedelta(days=1)
     elif args.get("minutes"):
@@ -1507,8 +1515,8 @@ def v_take_off(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run:
                 taken.append((sp, pl))
     else:
         plan = plans[range_day]
-        lo = parse_time(rng["start"], plan.day_start)
-        hi = parse_time(rng["end"], plan.day_start)
+        lo = time_on(rng["start"], plan, now)
+        hi = end_on(rng["end"], plan, lo, now)
         if hi <= lo:
             raise bad("range end must be after start.")
         trim = rng.get("trim", True)
@@ -1685,10 +1693,10 @@ def v_replan(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
     fx = Facts(ctx)
     index = NoteIndex(ctx)
     notes: List[str] = []
-    live_day = day == today and plan.day_start <= now < plan.day_end
-    lo = (parse_time(args["from"], plan.day_start) if args.get("from")
-          else (max(thirty_ceil(now), plan.day_start) if live_day else plan.day_start))
-    hi = parse_time(args["until"], plan.day_start) if args.get("until") else ops.sleep_start_of(plan)
+    live_day = day == today and plan.holds(now)
+    lo = (time_on(args["from"], plan, now) if args.get("from")
+          else (max(thirty_ceil(now), plan.begins) if live_day else plan.begins))
+    hi = end_on(args["until"], plan, lo, now) if args.get("until") else ops.sleep_start_of(plan)
     if hi <= lo:
         raise bad("until must be after from.")
     keep = {strip_prefix(k)[1] for k in (args.get("keep") or [])}
@@ -1803,7 +1811,7 @@ def _relayout(ctx: VerbContext, plan: DayPlan, fx: Facts, movable: List[EventSpa
     """Lay the movable items out again inside [lo, hi): priority first, then stored fact order, then current order."""
     from thirties_core.item_facts import fact_order
 
-    facts = fx.layout_facts(plan.spans, plan.day_start)
+    facts = fx.layout_facts(plan.spans, plan.reaches_from)
     by_id = {s.id: s for s in movable}
     first = [by_id[p] for p in priority if p in by_id]
     rest = [s for s in sorted(movable, key=lambda s: s.start_dt) if s.id not in {f.id for f in first}]
@@ -1874,8 +1882,8 @@ def _replan_fill(ctx: VerbContext, plan: DayPlan, day: date, today: date, fx: Fa
                 raise bad("Each add needs a title or a line.")
         minutes = item.get("minutes") or _line_length(ctx, home, fx, title) or DEFAULT_MINUTES
         length = timedelta(minutes=parse_minutes(minutes))
-        i_lo = max(lo, parse_time(item["after"], plan.day_start)) if item.get("after") else lo
-        i_hi = min(hi, parse_time(item["before"], plan.day_start)) if item.get("before") else hi
+        i_lo = max(lo, time_on(item["after"], plan)) if item.get("after") else lo
+        i_hi = min(hi, end_on(item["before"], plan, i_lo)) if item.get("before") else hi
         start = first_fit(plan, length, i_lo, i_hi, daylight=bool(item.get("daylight")))
         if start is None:
             if unplaced_mode == "tomorrow":

@@ -51,6 +51,8 @@ class ThirtyBlock:
 
     ``index`` is the position within the diurnal day: 0 is the thirty that
     contains sunrise, 47 is the last thirty before the next day's canvas.
+    The thirties before sunrise that a day can reach back to (DayPlan.begins)
+    count down from it: -1 is the one just before.
     """
     index: int
     start_dt: datetime
@@ -59,8 +61,8 @@ class ThirtyBlock:
     is_twilight: bool = False
 
     def __post_init__(self) -> None:
-        if not (0 <= self.index <= 47):
-            raise ValueError(f"Block index must be in range [0, 47], got {self.index}")
+        if not (-47 <= self.index <= 47):
+            raise ValueError(f"Block index must be in range [-47, 47], got {self.index}")
         # Compare instants: same-zone comparison uses wall time and gets the DST fall-back hour wrong.
         if self.start_dt.timestamp() >= self.end_dt.timestamp():
             raise ValueError(f"Block start_dt ({self.start_dt}) must be before end_dt ({self.end_dt})")
@@ -275,6 +277,15 @@ class TaskItem:
         return cls(**data)
 
 
+# From this hour on, a time after midnight is the coming morning, not late the night before.
+MORNING_FROM = 4
+
+
+def four_on(day_start: datetime) -> datetime:
+    """The earliest a day that starts at ``day_start`` can reach back to: 4 AM, or its own start if that's earlier."""
+    return min(day_start, day_start.replace(hour=MORNING_FROM, minute=0, second=0, microsecond=0))
+
+
 # Which span is shown for a thirty when several overlap: the most specific wins.
 _DISPLAY_PRIORITY = {
     SpanCategory.CALENDAR: 0,
@@ -297,6 +308,13 @@ class DayPlan:
     notes: str = ""
     calendar_unread: List[str] = field(default_factory=list)  # calendars that couldn't be read ("": all of them)
     holidays: List[str] = field(default_factory=list)  # the day's holidays, by name (calendars marked "holidays")
+    # The early morning before sunrise (day_edges.py fills these in; the canvas itself always starts at sunrise)
+    early_blocks: List[ThirtyBlock] = field(default_factory=list)  # the thirties today could reach back to
+    reach: Optional[datetime] = None        # the earliest it can: 4 AM, or later when the user slept later than that
+    slept_until: Optional[datetime] = None  # when last night's sleep ends, if that's before the canvas starts
+    woke_early: bool = False                # ...and the user said they woke then
+    next_reach: Optional[datetime] = None   # the same for the day after: from here on, a time is its morning
+    next_begins: Optional[datetime] = None  # when the day after begins, if it reaches back into this canvas
 
     # --- canvas ---
 
@@ -307,6 +325,66 @@ class DayPlan:
     @property
     def day_end(self) -> datetime:
         return self.blocks[-1].end_dt
+
+    # --- the early morning: a day can reach back before sunrise ---
+
+    @property
+    def reaches_from(self) -> datetime:
+        """The earliest this day can reach back to. A clock time from here to sunrise is this day's own early
+        morning, never the next day's (day_edges.py)."""
+        return self.reach or four_on(self.day_start)
+
+    def is_early(self, span: EventSpan) -> bool:
+        """The user's own item this morning before the canvas starts (never Work, Sleep or a calendar event): the
+        day reaches back to hold it."""
+        return (not span.is_envelope and span.source != "calendar" and span.category != SpanCategory.CALENDAR
+                and self.reaches_from.timestamp() <= span.start_dt.timestamp() < self.day_start.timestamp())
+
+    @property
+    def begins(self) -> datetime:
+        """Where the day begins: at sunrise (``day_start``), or earlier when the user woke or has something of their
+        own before it. Then it begins when they woke, or with the first of those things if that's sooner."""
+        early = [s.start_dt for s in self.spans if self.is_early(s) and s.status != SpanStatus.SKIPPED]
+        if not early and not self.woke_early:
+            return self.day_start
+        first = min(early + ([self.slept_until] if self.slept_until else []), key=lambda t: t.timestamp(),
+                    default=self.day_start)
+        return first.replace(minute=0 if first.minute < 30 else 30, second=0, microsecond=0)
+
+    @property
+    def ends(self) -> datetime:
+        """Where the day ends: the next sunrise thirty, or sooner when the next day reaches back before it."""
+        return self.next_begins or self.day_end
+
+    def holds(self, t: datetime) -> bool:
+        """``t`` is on this day, from where it begins to where it ends."""
+        return self.begins.timestamp() <= t.timestamp() < self.ends.timestamp()
+
+    @property
+    def thirties(self) -> List[ThirtyBlock]:
+        """The day's thirties from where it begins to where it ends: the canvas, with any before sunrise it reaches
+        back to, without any the next day has claimed."""
+        lo, hi = self.begins.timestamp(), self.ends.timestamp()
+        return [b for b in self.early_blocks if b.start_dt.timestamp() >= lo] + \
+            [b for b in self.blocks if b.start_dt.timestamp() < hi]
+
+    def owns(self, span: EventSpan) -> bool:
+        """The item is this day's, by when it starts. What the user has in the early morning is the day's that
+        morning opens, never the end of the night before; Work and calendar events go with whichever day has begun."""
+        start = span.start_dt.timestamp()
+        if span.is_envelope or span.source == "calendar" or span.category == SpanCategory.CALENDAR:
+            return self.begins.timestamp() <= start < self.ends.timestamp()
+        end = self.next_reach or four_on(self.day_end)
+        return self.reaches_from.timestamp() <= start < end.timestamp()
+
+    def shows(self, span: EventSpan) -> bool:
+        """The item is on this day's schedule: its own, or one still going from the night before when it began."""
+        if self.owns(span):
+            return True
+        if span.category == SpanCategory.SLEEP:
+            return span.overlaps(self.day_start, self.day_end)
+        began_before = span.start_dt.timestamp() < self.begins.timestamp()
+        return began_before and span.end_dt.timestamp() > self.day_start.timestamp()
 
     def get_block(self, index: int) -> ThirtyBlock:
         if not (0 <= index < len(self.blocks)):
@@ -336,8 +414,8 @@ class DayPlan:
         return sorted((s for s in pool if s.overlaps(start, end)), key=lambda s: s.start_dt.timestamp())
 
     def spans_in_view(self) -> List[EventSpan]:
-        """All spans touching this day's canvas, in start order."""
-        return self.spans_overlapping(self.day_start, self.day_end, include_tentative=True)
+        """All spans on this day (``shows``), in start order."""
+        return sorted((s for s in self.spans if self.shows(s)), key=lambda s: s.start_dt.timestamp())
 
     def display_span(self, block: ThirtyBlock) -> Optional[EventSpan]:
         """The single span to show for a thirty: activities and appointments sit on top of work and sleep."""
@@ -380,7 +458,7 @@ class DayPlan:
         "Daylight 1/5" means one open daylight thirty among the five still ahead.
         """
         counts = {"daylight_open": 0, "daylight_total": 0, "dark_open": 0, "dark_total": 0}
-        for b in self.blocks:
+        for b in self.thirties:
             if now is not None and b.end_dt.timestamp() <= now.timestamp():
                 continue
             if self._in_envelope(b):

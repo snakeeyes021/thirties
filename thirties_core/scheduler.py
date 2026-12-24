@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from thirties_core.astronomy import build_base_thirties, get_solar_phases
+from thirties_core.astronomy import build_base_thirties, diurnal_day_start, early_thirties, get_solar_phases
 from thirties_core.calendar_engine import (
     CalendarEngine,
     CalendarEvent,
@@ -719,7 +719,7 @@ class DeterministicScheduler:
                 fetched, failed, read = [], [("", "")], []
             fetched += self._last_good(d, fetched, read, failed, unread)
             for e in fetched:
-                if e.overlaps_interval(plan.day_start, plan.day_end):
+                if e.overlaps_interval(plan.begins, plan.day_end):
                     events[(e.calendar_id, e.id)] = e
         return list(events.values()), list(dict.fromkeys(unread))
 
@@ -769,15 +769,17 @@ class DeterministicScheduler:
         # The previous night's sleep can reach into this morning's canvas.
         self.ensure_routines(target_date - timedelta(days=1))
         self.ensure_routines(target_date)
-        plan.spans = self.state_db.get_spans_between(plan.day_start, plan.day_end)
-        from thirties_core.day_edges import load_this_mornings  # what the user did or is doing before the plan begins
-        load_this_mornings(self.state_db, plan)
+        # the day's own spans, its early morning before sunrise too, and not the next morning's (day_edges.py)
+        from thirties_core.day_edges import load_spans
+        plan.early_blocks = early_thirties(gen.latitude, gen.longitude, target_date, tz)
+        tomorrow = get_solar_phases(gen.latitude, gen.longitude, target_date + timedelta(days=1), tz)
+        load_spans(self.state_db, plan, diurnal_day_start(tomorrow["sunrise"]))
 
         if events is None:
             events, plan.calendar_unread = self.read_calendars(plan)
         calendar_spans, pending = events_to_spans(events, self.state_db.get_event_decisions(),
                                                   getattr(self.config.calendar, "modes", None))
-        calendar_spans = [s for s in calendar_spans if s.overlaps(plan.day_start, plan.day_end)]
+        calendar_spans = [s for s in calendar_spans if plan.shows(s)]
         from thirties_core.calendar_engine import holidays_on  # nothing is placed there by itself (holidays.py)
         plan.holidays = holidays_on(events, target_date, getattr(self.config.calendar, "modes", None))
         self._holiday_off(plan, events)
@@ -834,7 +836,7 @@ class DeterministicScheduler:
         if notes:
             plan.notes = notes
         for span in plan.spans:
-            if span.task_id and span.overlaps(plan.day_start, plan.day_end):
+            if span.task_id and plan.shows(span):
                 self.state_db.record_task_allocation(
                     task_id=span.task_id,
                     plan_date=plan.target_date,

@@ -60,13 +60,15 @@ class TestPlacedAfterMidnight(LateNightCase):
         self.assertEqual(span.start_dt, at("02:00", 2))
         self.assertNotIn(STEP, [x.title for x in missed_items(t.day_plan, at("12:12", 1))])
 
-    def test_a_usual_time_just_before_sunrise_still_starts_the_day(self):
+    def test_a_usual_time_just_before_sunrise_stays_on_this_morning(self):
         start, _ = self.t.assistant.routines._spot(self.t.day_plan, {"at": "06:30"}, at("06:00"))
-        self.assertEqual(start, at("07:00"))
+        self.assertEqual(start, at("06:30"))
 
-    def test_from_4_am_it_is_the_morning(self):
-        start, _ = self.t.assistant.routines._spot(self.t.day_plan, {"at": "04:00"}, at("06:00"))
-        self.assertEqual(start, at("07:00"))
+    def test_from_4_am_it_is_this_morning_not_tonight(self):
+        start, _ = self.t.assistant.routines._spot(self.t.day_plan, {"at": "04:00"}, at("03:50"))
+        self.assertEqual(start, at("04:00"))
+        passed, _ = self.t.assistant.routines._spot(self.t.day_plan, {"at": "04:00"}, at("06:00"))
+        self.assertIsNone(passed)
 
     def test_a_typed_2_am_in_an_evening_part_is_late_that_night(self):
         self.assertEqual(step_start("2:00 am " + FILM, at("22:00")), at("02:00", 1))

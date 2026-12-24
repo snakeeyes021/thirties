@@ -41,7 +41,7 @@ def missed_items(plan: DayPlan, now: datetime, skip: Optional[Callable[[EventSpa
     out: List[EventSpan] = []
     seen: dict = {}  # title -> the list items listed under it (two list lines with the same words are two items)
     for s in unmarked_spans(plan.active_spans(), thirty_of(now)):
-        if s.category not in (SpanCategory.ACTIVITY, SpanCategory.TASK) or s.start_dt < plan.day_start:  # today's
+        if s.category not in (SpanCategory.ACTIVITY, SpanCategory.TASK) or not plan.owns(s):  # today's
             continue
         if skip is not None and skip(s):
             continue
@@ -144,8 +144,7 @@ class MissedTracker:
 def _row_items(plan: DayPlan) -> List[EventSpan]:
     """What the user's schedule lists: their own things. Someone else's events (show-only calendars) are for the
     Agenda's quiet "not yours" note, never the text schedule sent in chat or Telegram."""
-    from thirties_core.day_edges import this_mornings  # done or begun this morning, before the plan begins
-    return [s for s in this_mornings(plan) + plan.spans_in_view() if s.category != SpanCategory.SLEEP
+    return [s for s in plan.spans_in_view() if s.category != SpanCategory.SLEEP
             and not s.shown_only and s.status not in (SpanStatus.SKIPPED,) and s.end_dt > s.start_dt]
 
 
@@ -314,7 +313,7 @@ def render_schedule(plan: DayPlan, now: Optional[datetime], whole_day: bool = Fa
     """The schedule as the user reads it, in plain lines (no bullets). For the day being lived (``now`` given):
     the status line, what's not marked yet right after it, then the rest of the day by blocks (or, asked for, the
     whole day as a record: whole_day_lines). For another day: the day."""
-    if now is None or not (plan.day_start <= now < plan.day_end):
+    if now is None or not plan.holds(now):
         rows = whole_day_lines(plan) if whole_day else plain_rows(schedule_rows(plan))
         head = f"Here's {label or plan.target_date.strftime('%A, %B %-d')}:"
         return "\n".join([head] + rows) if rows else f"Nothing is planned for {label or 'that day'} yet."
@@ -347,7 +346,7 @@ def now_section(tools) -> str:
     keeps track of what it already said."""
     plan = tools.day_plan
     now = tools._now()
-    if not (plan.day_start <= now < plan.day_end):
+    if not plan.holds(now):
         return ""
     missed = missed_for(tools, now, muted_too=True)  # where things stand, muted or not
     askable = {s.id for s in missed_for(tools, now)}

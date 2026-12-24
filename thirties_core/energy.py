@@ -49,10 +49,10 @@ def level_from(value: Any) -> Optional[int]:
 def today(assistant, plan) -> Optional[int]:
     """The latest energy the user gave today, or None."""
     try:
-        entries = assistant.s.energy.entries(since=plan.day_start)
+        entries = assistant.s.energy.entries(since=plan.begins)
     except Exception:
         return None
-    entries = [e for e in entries if e["at"] < plan.day_end]
+    entries = [e for e in entries if e["at"] < plan.ends]
     return int(entries[-1]["level"]) if entries else None
 
 

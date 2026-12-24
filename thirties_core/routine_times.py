@@ -134,11 +134,14 @@ def _on_day(plan: Any, hour: int, minute: int, half: str, near: datetime) -> Opt
         hours = [hour % 12]
     else:
         hours = [hour % 12, hour % 12 + 12]
+    # before sunrise only when they said so ("am"), or the item goes there: "5:20" near 8 AM is this evening's
+    early = half == "am" or near < plan.day_start
+    lo, hi = (plan.reaches_from, plan.reaches_from + timedelta(days=1)) if early else (plan.day_start, plan.day_end)
     found = []
     for h in hours:
         for days in (0, 1):  # a canvas runs past midnight
             dt = base + timedelta(days=days, hours=h, minutes=minute)
-            if plan.day_start <= dt < plan.day_end:
+            if lo <= dt < hi:
                 found.append(dt)
     return min(found, key=lambda dt: abs(dt - near)) if found else None
 

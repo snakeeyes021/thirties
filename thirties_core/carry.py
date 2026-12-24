@@ -310,7 +310,7 @@ def sort_leftovers(assistant, day: date) -> Dict[str, Any]:
 
     yesterday = pt.plan_for(day - timedelta(days=1))
     now = pt._now()
-    unmarked = unreviewed_spans(yesterday.spans, now, yesterday.day_start)
+    unmarked = unreviewed_spans(yesterday.spans, now, yesterday.reaches_from)
     done_titles = {s.title.strip().lower() for p in (yesterday, pt.plan_for(day)) for s in p.spans
                    if s.status == SpanStatus.DONE}
 

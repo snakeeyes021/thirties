@@ -110,9 +110,8 @@ def find_span_any_day(ctx: VerbContext, ref: str, preferred_day: date) -> Tuple[
         if prefix == "p" or raw:
             db_sp = ctx.scheduler.state_db.get_span(raw)
             if db_sp is not None:
-                from thirties_core.astronomy import get_diurnal_date
-                gen = ctx.scheduler.config.general
-                d = get_diurnal_date(db_sp.start_dt, lat=gen.latitude, lon=gen.longitude, tz_name=gen.timezone)
+                from thirties_core.day_edges import day_of
+                d = day_of(ctx.scheduler.state_db, ctx.scheduler.config.general, db_sp)
                 p2, _ = ctx.scheduler.build_day_plan(d)
                 sp2 = next((s for s in p2.spans if s.id == db_sp.id), db_sp)
                 return p2, sp2

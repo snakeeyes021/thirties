@@ -99,7 +99,7 @@ def leftovers_facts(manager: Any) -> str:
                         tasks_by_id[t.id] = t
         lines = []
         seen: set = set()
-        for s in sorted(db.get_spans_between(plan.day_start - timedelta(days=3), plan.day_start),
+        for s in sorted(db.get_spans_between(plan.day_start - timedelta(days=3), plan.reaches_from),
                         key=lambda x: x.start_dt):
             if s.is_envelope or s.category == SpanCategory.CALENDAR or s.shown_only or s.source == "calendar":
                 continue

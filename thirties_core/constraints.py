@@ -75,7 +75,7 @@ def _rules(pt, title: str, span_id: Optional[str]) -> Dict[str, Any]:
         out["before"] += said.get("before", [])
         out["after"] += said.get("after", [])
         for key in ("not_before", "done_by"):
-            t = _at(plan.day_start, said.get(key, "")) if said.get(key) else None
+            t = _at(plan.reaches_from, said.get(key, "")) if said.get(key) else None
             if t is not None and (out[key] is None or (t > out[key] if key == "not_before" else t < out[key])):
                 out[key] = t
     return out

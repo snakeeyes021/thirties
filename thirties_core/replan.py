@@ -40,7 +40,7 @@ def _free_minutes(pt, plan, minutes: int, daylight: bool = False) -> bool:
     need = timedelta(minutes=minutes)
     now = pt._now()
     for a, b in pt.open_windows_for(plan):
-        if plan.day_start <= now < plan.day_end:
+        if plan.holds(now):
             a = max(a, now)  # today: only the free time still ahead
         b = min(b, end)
         if daylight:

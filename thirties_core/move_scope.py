@@ -143,7 +143,7 @@ def stretches(text: str, day_start: datetime) -> List[Tuple[datetime, datetime]]
 
 def windows(pt: "PlanTools", message: str) -> List[Tuple[datetime, datetime]]:
     """The stretches of the day the user's words clear ("clear 1:40 to 3:10")."""
-    day_start = pt.day_plan.day_start
+    day_start = pt.day_plan.reaches_from
     return [w for text in _texts(pt, message) for sentence in _SENTENCE_RE.split(text)
             if _CLEAR_RE.search(sentence) for w in stretches(sentence, day_start)]
 

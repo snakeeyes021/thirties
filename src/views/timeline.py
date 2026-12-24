@@ -37,7 +37,7 @@ from typing import Any, Callable, Dict, List, Optional
 from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango, PangoCairo
 
 from thirties_core.astronomy import get_current_time
-from thirties_core.clock import format_clock, thirty_of
+from thirties_core.clock import clock_arg, format_clock, thirty_of
 from thirties_core.shown_times import span_when
 from thirties_core.plan_tools import NOT_DONE
 from thirties_core.timeline_layout import (DEFAULT_UNITS, Card, DayLayout, FreeStretch, WeekLayout, amount_text,
@@ -1770,7 +1770,8 @@ class TimelinePage(Gtk.Box):
         moving one item never moves another)."""
         if self.run_tool is None:
             return False
-        self.run_tool("update_event", {"event": span_id, "start": format_clock(start), "alongside": True})
+        self.run_tool("update_event", {"event": span_id, "start": clock_arg(start, self.plan.reaches_from),
+                                       "alongside": True})
         return True
 
     def _effort_editor(self, card: Card) -> Optional[Gtk.Widget]:
@@ -1807,7 +1808,7 @@ class TimelinePage(Gtk.Box):
             return
         span = card.span
         if self.toast is not None:
-            self.toast(f"Removed {span.title}", lambda: self.run_tool(*restore_call(span)))
+            self.toast(f"Removed {span.title}", lambda: self.run_tool(*restore_call(span, self.plan)))
 
     # --- planning something into a free stretch ---
 
@@ -2083,9 +2084,9 @@ class PlanHerePopover(Gtk.Popover):
         slot = self.chosen()
         if self.stretch.kind == "past":  # a record of what happened then: done, at those times
             self.popdown()
-            self.page.run_tool(*record_call(title, slot.start, int(self.blocks.get_value()) * 30))
+            self.page.run_tool(*record_call(title, slot.start, int(self.blocks.get_value()) * 30, self.page.plan))
             return
-        args = {"title": title, "start": format_clock(slot.start),
+        args = {"title": title, "start": clock_arg(slot.start, self.page.plan.reaches_from),
                 "duration": f"{int(self.blocks.get_value()) * 30} minutes"}
         if self.task_id:
             args.update(category="task", task_id=self.task_id)

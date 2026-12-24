@@ -101,13 +101,13 @@ class TestPlacingATimedRoutine(TimedRoutineCase):
         self.assertFalse(any(i[:1].isdigit() for i in items), items)
         self.assertEqual(parts[0]["at"], "08:00")  # learned where the part was placed; the step keeps its own time
 
-    def test_a_time_before_the_day_starts_never_moves_it_to_the_next_morning(self):
-        self.api.notes["n_routine"]["body"] = "- [ ] 6:20 Water the plants\n- [ ] Make coffee\n"
+    def test_a_time_before_sunrise_is_this_morning_never_the_next(self):
+        self.api.notes["n_routine"]["body"] = "- [ ] 6:15 Water the plants\n- [ ] Make coffee\n"
         out = self.t.execute("put_routine", {"routine": "Studio opening", "parts": [
-            {"start": "7:00 AM", "items": ["6:20 Water the plants", "Make coffee"]}]})
+            {"start": "7:00 AM", "items": ["6:15 Water the plants", "Make coffee"]}]})
         self.assertFalse(out.startswith(NOT_DONE), out)
         water = self.spans(self.t, "Water the plants")
-        self.assertEqual(water[0].start_dt, at("07:00"))  # today's canvas starts at 7:00; tomorrow's 6:20 is wrong
+        self.assertEqual(water[0].start_dt, at("06:15"))  # before sunrise, on today; tomorrow's 6:15 is wrong
 
     def test_a_daily_anchor_typed_with_its_time(self):
         out = self.t.execute("set_anchor", {"title": "18:15 Feed the cat"})

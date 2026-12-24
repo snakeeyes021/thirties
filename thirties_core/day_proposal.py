@@ -196,16 +196,16 @@ class DayProposal:
         its first hours after waking are left for them."""
         plan = plan or self.pt.day_plan
         now = self.pt._now()
-        start = max(now, plan.day_start)
+        start = max(now, plan.begins)
         wake = max((s.end_dt for s in plan.spans if s.category == SpanCategory.SLEEP
-                    and s.end_dt <= plan.day_start + timedelta(hours=12)), default=plan.day_start)
+                    and s.end_dt <= plan.day_start + timedelta(hours=12)), default=plan.begins)
         start = max(start, wake + (MORNING_ROOM if ahead else timedelta(0)))
         bed = self._bedtime(plan)
         if until is not None:
             bed = min(bed, until)
         saved, self.pt.day_plan = self.pt.day_plan, plan
         try:
-            windows = self.pt.open_windows(after=start if start > plan.day_start else None, before=bed)
+            windows = self.pt.open_windows(after=start if start > plan.begins else None, before=bed)
             from thirties_core.breathing import clip  # room after work: not where Thirties puts things
             windows = clip(plan, windows)
         finally:

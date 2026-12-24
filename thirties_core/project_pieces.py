@@ -477,7 +477,7 @@ def keep_together(pt, plan=None) -> List[str]:
     if not notes:
         return []
     now = pt._now()
-    from_t = thirty_ceil(now) if plan.day_start <= now < plan.day_end else plan.day_start
+    from_t = thirty_ceil(now) if plan.holds(now) else plan.day_start
     try:
         steps = step_ids(pt, plan)
     except Exception as e:  # unsure which items are a routine's steps: leave the day as it was

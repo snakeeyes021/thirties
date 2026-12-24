@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from thirties_core.clock import format_clock, thirty_of
+from thirties_core.clock import clock_arg, format_clock, thirty_of
 from thirties_core.day_layout import WORKED_ON
 from thirties_core.kinds import DAILY, ONGOING, kind_by_wording
 from thirties_core.models import DayPlan, EventSpan, SpanCategory, SpanStatus
@@ -75,7 +75,7 @@ def normalise_units(value: Any) -> str:
 class Slot:
     """One thirty of the waking day, as a row of the page."""
     row: int
-    index: int            # the block's index on the plan's canvas
+    index: int            # the block's index on the plan's canvas (below 0 before sunrise)
     start: datetime
     end: datetime
     work: bool = False    # Work overlaps it
@@ -273,16 +273,30 @@ def _shown_as_note(span: EventSpan) -> bool:
     return span.shown_only or span.tentative
 
 
-def _awake_range(plan: DayPlan, items: List[EventSpan]) -> Tuple[int, int]:
-    """The waking day: the longest run of thirties Sleep doesn't cover, widened to take in anything planned outside
-    it (a late movie past bedtime is shown, in the dark, rather than hidden). With no Sleep, the whole canvas.
+def _block_no(blocks: Sequence[Any], t: datetime) -> Optional[int]:
+    """Which of the blocks a time falls in, by its place among them."""
+    at = t.timestamp()
+    return next((i for i, b in enumerate(blocks) if b.start_dt.timestamp() <= at < b.end_dt.timestamp()), None)
 
-    A wake-up before the sunrise thirty falls at the end of the previous diurnal day's canvas (the canvas starts at
-    sunrise); that early stretch is then the bottom of the day before, not shown here unless something is in it."""
+
+def _reach_of(blocks: Sequence[Any], span: EventSpan) -> Optional[Tuple[int, int]]:
+    """The first and last of the blocks the span is in, clipped to them; None when it's in none."""
+    if not blocks or not span.overlaps(blocks[0].start_dt, blocks[-1].end_dt):
+        return None
+    first = _block_no(blocks, max(span.start_dt, blocks[0].start_dt, key=lambda t: t.timestamp()))
+    last = _block_no(blocks, min(span.end_dt, blocks[-1].end_dt, key=lambda t: t.timestamp()) - timedelta(microseconds=1))
+    return None if first is None or last is None else (first, last)
+
+
+def _awake_range(plan: DayPlan, blocks: Sequence[Any], items: List[EventSpan]) -> Tuple[int, int]:
+    """The waking day: the longest run of thirties Sleep doesn't cover, widened to take in anything planned outside
+    it (a late movie past bedtime is shown, in the dark, rather than hidden). With no Sleep, the whole day.
+    ``blocks`` are the day's thirties (DayPlan.thirties): from before sunrise when the day began there, and only as
+    far as the next day's beginning. The two numbers are places among them."""
     sleeps = [s for s in plan.active_spans() if s.category == SpanCategory.SLEEP and s.status != SpanStatus.SKIPPED]
     asleep = [any(s.start_dt.timestamp() <= b.start_dt.timestamp() and b.end_dt.timestamp() <= s.end_dt.timestamp()
-                  for s in sleeps) for b in plan.blocks]
-    best, run_start = (0, len(plan.blocks) - 1), None
+                  for s in sleeps) for b in blocks]
+    best, run_start = (0, len(blocks) - 1), None
     best_len = 0
     for i, sleeping in enumerate(asleep + [True]):
         if not sleeping and run_start is None:
@@ -292,15 +306,12 @@ def _awake_range(plan: DayPlan, items: List[EventSpan]) -> Tuple[int, int]:
                 best, best_len = (run_start, i - 1), i - run_start
             run_start = None
     if best_len == 0 and any(asleep):
-        best = (0, len(plan.blocks) - 1)
+        best = (0, len(blocks) - 1)
     lo, hi = best
     for s in items:
-        first = plan.block_at(max(s.start_dt, plan.day_start))
-        last = plan.block_at(min(s.end_dt, plan.day_end) - timedelta(microseconds=1))
-        if first is not None:
-            lo = min(lo, first.index)
-        if last is not None:
-            hi = max(hi, last.index)
+        there = _reach_of(blocks, s)
+        if there is not None:
+            lo, hi = min(lo, there[0]), max(hi, there[1])
     return lo, hi
 
 
@@ -376,18 +387,19 @@ def day_layout(plan: DayPlan, now: Optional[datetime] = None, ongoing: Optional[
     ongoing = ongoing or _default_ongoing
     in_view = [s for s in plan.spans_in_view() if not s.is_envelope]
     items = [s for s in in_view if not _shown_as_note(s)]
-    lo, hi = _awake_range(plan, items)
+    day = plan.thirties  # from before sunrise when the day began there (day_edges.py)
+    lo, hi = _awake_range(plan, day, items)
     sleeps = [s for s in plan.active_spans() if s.category == SpanCategory.SLEEP and s.status != SpanStatus.SKIPPED]
     night_last = hi
-    while night_last + 1 < len(plan.blocks) and any(
-            s.start_dt.timestamp() <= plan.blocks[night_last + 1].start_dt.timestamp()
-            and plan.blocks[night_last + 1].end_dt.timestamp() <= s.end_dt.timestamp() for s in sleeps):
+    while night_last + 1 < len(day) and any(
+            s.start_dt.timestamp() <= day[night_last + 1].start_dt.timestamp()
+            and day[night_last + 1].end_dt.timestamp() <= s.end_dt.timestamp() for s in sleeps):
         night_last += 1
-    night = NightStrip(plan.blocks[hi + 1].start_dt, plan.blocks[night_last].end_dt, night_open) \
+    night = NightStrip(day[hi + 1].start_dt, day[night_last].end_dt, night_open) \
         if night_last > hi else None
     if night is not None and night_open:
         hi = night_last
-    blocks = plan.blocks[lo:hi + 1]
+    blocks = day[lo:hi + 1]
     busy = [s for s in plan.active_spans() if s.status != SpanStatus.SKIPPED]
     now_ts = now.timestamp() if now is not None else None
 
@@ -441,18 +453,15 @@ def day_layout(plan: DayPlan, now: Optional[datetime] = None, ongoing: Optional[
         elif bottom > top:
             sky.append(Band(top, bottom, daylight))
 
-    by_index = {s.index: s for s in slots}
     cards: List[Card] = []
     for s in items:
-        first = plan.block_at(max(s.start_dt, plan.day_start, key=lambda t: t.timestamp()))
-        last = plan.block_at(min(s.end_dt, plan.day_end, key=lambda t: t.timestamp()) - timedelta(microseconds=1))
-        if first is None or last is None or first.index not in by_index or last.index not in by_index:
+        there = _reach_of(blocks, s)
+        if there is None:
             continue
-        row = by_index[first.index].row
-        rows = by_index[last.index].row - row + 1
+        row, rows = there[0], there[1] - there[0] + 1
         current = now_ts is not None and s.covers(now)
         cards.append(Card(
-            span=s, row=row, rows=rows, pips=last.index - first.index + 1, look=look_of(s, ongoing),
+            span=s, row=row, rows=rows, pips=rows, look=look_of(s, ongoing),
             state=_STATE.get(s.status, "planned"), status=_status(s, ongoing), current=current,
             tickable=tickable(s),
             finishes_now=current and s.category in (SpanCategory.ACTIVITY, SpanCategory.TASK)))
@@ -461,13 +470,11 @@ def day_layout(plan: DayPlan, now: Optional[datetime] = None, ongoing: Optional[
     # Work: one card for its whole time, under what's placed during it (10-30: one card, not a block per thirty)
     work: List[Card] = []
     for s in sorted((s for s in busy if s.category == SpanCategory.WORK), key=lambda s: s.start_dt.timestamp()):
-        first = plan.block_at(max(s.start_dt, start, key=lambda t: t.timestamp()))
-        last = plan.block_at(min(s.end_dt, end, key=lambda t: t.timestamp()) - timedelta(microseconds=1))
-        if first is None or last is None or first.index not in by_index or last.index not in by_index:
+        there = _reach_of(blocks, s)
+        if there is None:
             continue
-        row = by_index[first.index].row
-        work.append(Card(span=s, row=row, rows=by_index[last.index].row - row + 1, pips=last.index - first.index + 1,
-                         look="work"))
+        rows = there[1] - there[0] + 1
+        work.append(Card(span=s, row=there[0], rows=rows, pips=rows, look="work"))
 
     # someone else's events and invites: a note on the card where they start, else on the slot
     notes: List[SlotNote] = []
@@ -476,10 +483,10 @@ def day_layout(plan: DayPlan, now: Optional[datetime] = None, ongoing: Optional[
             continue
         from thirties_core.others_events import short_whose  # whose calendar, faintly (others_events.py)
         text = f"{s.title} ({(short_whose(s.whose) if s.whose else 'not yours') if s.shown_only else 'invite, not answered'})"
-        at = plan.block_at(max(s.start_dt, start, key=lambda t: t.timestamp()))
-        if at is None or at.index not in by_index:
+        there = _reach_of(blocks, s)
+        if there is None:
             continue
-        row = by_index[at.index].row
+        row = there[0]
         host = next((c for c in sorted(cards, key=lambda c: c.lane) if c.row <= row < c.row + c.rows), None)
         if host is not None:
             host.notes.append(f"{text}, {format_clock(s.start_dt)} – {format_clock(s.end_dt)}")
@@ -607,7 +614,7 @@ def stretch_options(tools, plan: DayPlan, stretch: FreeStretch, minutes: int = 3
     """Where in a free stretch something could go: placement.candidate_slots (the slot_options tool's own
     reasoning: right after what precedes it, in the middle, right before what follows), bounded to the stretch."""
     from thirties_core.placement import candidate_slots
-    live = now if now is not None and plan.day_start <= now < plan.day_end else None
+    live = now if now is not None and plan.holds(now) else None
     return candidate_slots(tools, plan, minutes, live, after=stretch.start, before=stretch.end)
 
 
@@ -647,6 +654,12 @@ def move_target(layout: DayLayout, card: Card, grab_row: int, drop_rows: float) 
     return max(0, min(n - 1, snap_row(drop_rows, n) - grab_row))
 
 
+def _said(plan: Optional[DayPlan], t: datetime) -> str:
+    """A time on the page as a tool call's time (clock.clock_arg): the night's last hours carry their date, since
+    the clock time alone is this morning's."""
+    return clock_arg(t, plan.reaches_from) if plan is not None else format_clock(t)
+
+
 def move_call(layout: DayLayout, card: Card, grab_row: int, drop_rows: float, push: bool = False
               ) -> Optional[Tuple[str, Dict[str, Any]]]:
     """A drag: update_event to the thirty it was dropped on, keeping its length. Dropped onto another item, the two
@@ -657,7 +670,7 @@ def move_call(layout: DayLayout, card: Card, grab_row: int, drop_rows: float, pu
     row = move_target(layout, card, grab_row, drop_rows)
     if row == card.row:
         return None
-    args: Dict[str, Any] = {"event": card.span.id, "start": format_clock(layout.slots[row].start)}
+    args: Dict[str, Any] = {"event": card.span.id, "start": _said(layout.plan, layout.slots[row].start)}
     args["push_later" if push else "alongside"] = True
     return "update_event", args
 
@@ -685,7 +698,7 @@ def resize_call(layout: DayLayout, card: Card, edge: str, rows: float) -> Option
     if edge == "top":
         if first == card.row:
             return None
-        return "update_event", {"event": span.id, "start": format_clock(layout.slots[first].start),
+        return "update_event", {"event": span.id, "start": _said(layout.plan, layout.slots[first].start),
                                 "end": format_clock(span.end_dt), "alongside": True}
     if count == card.rows:
         return None
@@ -693,9 +706,9 @@ def resize_call(layout: DayLayout, card: Card, edge: str, rows: float) -> Option
                             "alongside": True}
 
 
-def record_call(title: str, start: datetime, minutes: int) -> Tuple[str, Dict[str, Any]]:
+def record_call(title: str, start: datetime, minutes: int, plan: Optional[DayPlan] = None) -> Tuple[str, Dict[str, Any]]:
     """Filled in afterwards: a record of what happened in that stretch (done, at exactly those times)."""
-    return "add_event", {"title": title.strip(), "start": format_clock(start), "duration": f"{int(minutes)} minutes",
+    return "add_event", {"title": title.strip(), "start": _said(plan, start), "duration": f"{int(minutes)} minutes",
                          "happened": True}
 
 
@@ -703,9 +716,9 @@ def delete_call(span: EventSpan) -> Optional[Tuple[str, Dict[str, Any]]]:
     return ("remove_event", {"event": span.id}) if movable(span) else None
 
 
-def restore_call(span: EventSpan) -> Tuple[str, Dict[str, Any]]:
+def restore_call(span: EventSpan, plan: Optional[DayPlan] = None) -> Tuple[str, Dict[str, Any]]:
     """Undo for a removal: the same item back at its own times (a new id; alongside, so nothing is pushed)."""
-    args: Dict[str, Any] = {"title": span.title, "start": format_clock(span.start_dt),
+    args: Dict[str, Any] = {"title": span.title, "start": _said(plan, span.start_dt),
                             "end": format_clock(span.end_dt), "alongside": True}
     if span.task_id:
         args.update(category="task", task_id=span.task_id)

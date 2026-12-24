@@ -1,91 +1,193 @@
-"""Times at the edges of a day's plan: an early-morning time never lands on the wrong day without saying so.
+"""The edges of a day's plan: which day an early-morning time belongs to.
 
-A day's plan runs from the thirty its sunrise falls in to the same time the next morning. A user who is up before
-that (out with the dog at 6:15 when the plan starts at 7:00) names a time that is this morning, before the plan
-begins; read on the plan, that clock time is the next morning's, at the plan's very end. Moving an item there
-moved it to tomorrow while the tool said "6:15 AM", and shifting it to before the plan's start took it off the day
-altogether: the item vanished from the schedule but was still "already planned" when added again.
+A day's canvas runs from the thirty its sunrise falls in to the same time the next morning. In winter that starts
+after many people are up: the dog is out at 6:15 and the morning routine starts at 6:30 while the canvas starts at
+7:00. Read on the canvas alone, 6:30 is its very end, the next morning, so an early routine showed up as part of
+the coming night, or nowhere.
 
-Now:
+So a day can reach back before sunrise:
 
-- an early-morning time while that morning is now (within a few hours) is refused with the facts: this morning
-  is before the plan begins, and on the plan it would be tomorrow; unless the user's words say tomorrow;
-- a change that would leave the day's plan altogether is refused;
-- a result that does land on the next morning says so ("tomorrow morning, Thursday").
+- **By default it starts at sunrise.** Late hours before sleep (2 AM) are the night of the day before.
+- **From 4 AM on, after sleep, a time before sunrise is that morning's** (``reach_of``, ``DayPlan.reaches_from``). A
+  time given for a day is read on it that way (``clock_base``): 6:30 AM on Thursday is Thursday's morning, whether
+  Thursday is today or still ahead, and whatever the time is now.
+- **The day begins when the user woke or with what they have there** (``DayPlan.begins``), and the day before ends
+  where it begins (``DayPlan.ends``), so an item is on exactly one of them. From then on it's "today" everywhere
+  (``day_at``).
+- Work and calendar events don't pull a day back by themselves; they go with whichever day has begun.
 
-Something under way at this moment is never refused for being early. Up at 5:50 and out feeding the hens while the
-plan starts at 7:00, it's recorded on today in the block it's happening in (the 5:30 AM block), started now; the
-plan's first block stays where it is. Such a record of this morning, before the plan begins, is part of the day:
-it's loaded with the day's plan and listed first in its record by blocks (``this_mornings``).
+A result that does land on the next morning (the user said tomorrow, or put it there by hand) says so.
 """
 
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Optional
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING, Any, List, Optional
 
-from thirties_core.clock import format_clock
+from thirties_core.clock import format_clock, thirty_of
+from thirties_core.models import MORNING_FROM, SpanCategory, SpanStatus, four_on
 
 if TYPE_CHECKING:
-    from thirties_core.models import EventSpan
+    from thirties_core.models import DayPlan, EventSpan
     from thirties_core.plan_tools import PlanTools
 
-# how near "now" this morning's time must be for "6:15" to mean this morning
+# how long after an early-morning time it can still be planned there: later than this it has plainly gone by
 NEAR_NOW = timedelta(hours=3)
-# from this hour on, a time after midnight is the next morning, not late tonight
-MORNING_FROM = 4
 TOMORROW_RE = re.compile(r"\b(?:tomorrow|tmrw|tmr|tomorow|next morning)\b", re.IGNORECASE)
 
 
-def next_morning(pt: "PlanTools", dt: datetime) -> bool:
-    """dt is on the next calendar morning, in the plan's last hours (after MORNING_FROM, before its sunrise)."""
-    start = pt.day_plan.day_start
-    local = dt.astimezone(start.tzinfo)
-    return local.date() > start.date() and MORNING_FROM <= local.hour and local < pt.day_plan.day_end
+# --- how far back a day reaches ---
+
+@dataclass
+class Reach:
+    """What a day's early morning looks like, from what's stored: how far back it can reach, and where it begins."""
+    earliest: datetime
+    begins: datetime
+    slept_until: Optional[datetime] = None
+    woke_early: bool = False
 
 
-def this_morning_meant(pt: "PlanTools", dt: datetime) -> Optional[datetime]:
-    """The same clock time this morning, when that's what the user means: the plan is the day being lived, its
-    morning is now, and the user's words don't say tomorrow. None otherwise."""
-    if not next_morning(pt, dt):
-        return None
+def _own(span: "EventSpan") -> bool:
+    """An item of the user's own: never Work, Sleep or a calendar event."""
+    return not span.is_envelope and span.source != "calendar" and span.category != SpanCategory.CALENDAR
+
+
+def reach_of(db, day_start: datetime) -> Reach:
+    """How the day that starts at ``day_start`` reaches back, by the sleep and the items stored for its morning."""
+    four = four_on(day_start)
+    if db is None or four >= day_start:
+        return Reach(four, day_start)
+    stored = db.get_spans_between(four, day_start)
+    sleeps = [s for s in stored if s.category == SpanCategory.SLEEP and s.status != SpanStatus.SKIPPED]
+    # to bed after 4 AM: what came before that sleep is still the night of the day before
+    earliest = max([four] + [min(s.end_dt, day_start) for s in sleeps if s.start_dt >= four])
+    woke = max((s for s in sleeps if s.end_dt < day_start), key=lambda s: s.end_dt, default=None)
+    slept_until = woke.end_dt if woke is not None else None
+    woke_early = woke is not None and woke.actual_end is not None
+    firsts = [s.start_dt for s in stored if _own(s) and s.status != SpanStatus.SKIPPED and s.start_dt >= earliest]
+    begins = day_start
+    if firsts or woke_early:
+        begins = thirty_of(min(firsts + ([slept_until] if slept_until else [])))
+    return Reach(earliest, begins, slept_until, woke_early)
+
+
+def set_reach(db, plan: "DayPlan", next_start: Optional[datetime] = None) -> None:
+    """Note on the plan how its own morning and the next one reach back. ``next_start``: when the next day's canvas
+    starts (its sunrise can fall in another thirty than this one's); else where this one ends."""
+    mine, after = reach_of(db, plan.day_start), reach_of(db, next_start or plan.day_end)
+    plan.reach, plan.slept_until, plan.woke_early = mine.earliest, mine.slept_until, mine.woke_early
+    plan.next_reach = min(after.earliest, plan.day_end)
+    plan.next_begins = after.begins if after.begins < plan.day_end else None
+
+
+def load_spans(db, plan: "DayPlan", next_start: Optional[datetime] = None) -> None:
+    """The stored spans on this day, and how far back it reaches (build_day_plan)."""
+    set_reach(db, plan, next_start)
+    plan.spans = db.get_spans_between(plan.reaches_from, plan.day_end)
+    plan.spans = plan.spans_in_view()
+
+
+def day_at(db, gen: Any, now: datetime) -> date:
+    """The day being lived at ``now``: it turns over at sunrise, or as soon as the coming day has begun (the user is
+    up, or what they have there starts)."""
+    from thirties_core.astronomy import diurnal_day_start, get_diurnal_date, get_solar_phases
+    lat, lon, tz = gen.latitude, gen.longitude, gen.timezone
+    day = get_diurnal_date(now, lat=lat, lon=lon, tz_name=tz)
+    local = now.astimezone(_zone(tz))
+    if db is None or day == local.date() or local.hour < MORNING_FROM:
+        return day
     try:
-        if not pt.is_current(pt.day_plan):
-            return None
-        now = pt._now()
+        start = diurnal_day_start(get_solar_phases(lat, lon, local.date(), _zone(tz))["sunrise"])
+        begins = reach_of(db, start).begins
+    except Exception:
+        return day
+    return local.date() if begins < start and begins <= now else day
+
+
+def day_of(db, gen: Any, span: "EventSpan") -> date:
+    """The day an item is on, by when it starts: an early-morning one of the user's own is that morning's."""
+    from thirties_core.astronomy import diurnal_day_start, get_diurnal_date, get_solar_phases
+    tz = _zone(gen.timezone)
+    day = get_diurnal_date(span.start_dt, lat=gen.latitude, lon=gen.longitude, tz_name=gen.timezone)
+    local = span.start_dt.astimezone(tz)
+    if day == local.date() or local.hour < MORNING_FROM or span.category == SpanCategory.SLEEP:
+        return day
+    reach = reach_of(db, diurnal_day_start(get_solar_phases(gen.latitude, gen.longitude, local.date(), tz)["sunrise"]))
+    return local.date() if local >= (reach.earliest if _own(span) else reach.begins) else day
+
+
+def _zone(tz):
+    from zoneinfo import ZoneInfo
+    return ZoneInfo(tz) if isinstance(tz, str) else tz
+
+
+# --- reading a clock time on a day ---
+
+def clock_base(plan: "DayPlan", now: Optional[datetime] = None) -> datetime:
+    """Where a clock time said for this day starts counting from (clock.resolve_clock): its own early morning comes
+    before its sunrise. Still up at 4:30 on the day before, though, a time is the one just gone or coming."""
+    base = plan.reaches_from
+    if now is not None and base + timedelta(days=1) <= now and plan.holds(now):
+        return plan.day_start
+    return base
+
+
+def next_morning(pt: "PlanTools", dt: datetime) -> bool:
+    """dt is on the next calendar morning, in the canvas's last hours (after MORNING_FROM, before its sunrise)."""
+    plan = pt.day_plan
+    local = dt.astimezone(plan.day_start.tzinfo)
+    return local.date() > plan.day_start.date() and MORNING_FROM <= local.hour and local < plan.day_end
+
+
+def said_tomorrow(pt: "PlanTools", dt: datetime) -> datetime:
+    """An early-morning time on the day being lived that the user's words say is tomorrow's: a day later. Any other
+    time, as it is."""
+    if dt < pt.day_plan.day_start and TOMORROW_RE.search(getattr(pt, "user_message", None) or ""):
+        try:
+            if pt.is_current(pt.day_plan):
+                return dt + timedelta(days=1)
+        except Exception:
+            pass
+    return dt
+
+
+def refuse_gone(pt: "PlanTools", title: str, dt: datetime) -> Optional[str]:
+    """Why something can't be planned at an early-morning time that has long gone by, with where it can go. None
+    when it can."""
+    plan = pt.day_plan
+    try:
+        gone = dt < plan.day_start and pt.is_current(plan) and pt._now() - dt > NEAR_NOW
     except Exception:
         return None
-    message = getattr(pt, "user_message", None) or ""
-    if TOMORROW_RE.search(message):
+    if not gone:
         return None
-    earlier = dt - timedelta(days=1)
-    return earlier if abs(now - earlier) <= NEAR_NOW else None
+    return (f"{format_clock(dt)} this morning has gone by, so {title} can't be planned there. If it's for tomorrow "
+            f"morning ({(dt + timedelta(days=1)).strftime('%A')}), put it on tomorrow; if it already happened, "
+            "record it with happened=true.")
 
 
-def refuse_early(pt: "PlanTools", title: str, dt: datetime) -> Optional[str]:
-    """Why an item can't go at dt: the user means this morning, before the plan begins. None when it can."""
-    earlier = this_morning_meant(pt, dt)
-    if earlier is None:
-        return None
-    begins = pt.day_plan.day_start
-    return (f"{format_clock(earlier)} this morning is before today's plan begins ({format_clock(begins)}), so "
-            f"{title} can't go there; on this plan {format_clock(dt)} is tomorrow morning "
-            f"({dt.strftime('%A')}). Put it at {format_clock(begins)} or later; if it's already over, record it "
-            "with happened=true; if it's for tomorrow morning, say tomorrow.")
+def early_note(plan: "DayPlan", start: datetime, now: Optional[datetime]) -> str:
+    """A fact for the result when something is put at an early-morning time that has long gone by today: which
+    morning that is. '' otherwise."""
+    if now is None or start >= plan.day_start or start < plan.reaches_from or now - start <= NEAR_NOW:
+        return ""
+    return (f"{start.strftime('%H:%M')} is this morning ({start.date().isoformat()}), already past; tomorrow morning "
+            "is day='tomorrow'.")
 
 
 def refuse_off_the_day(pt: "PlanTools", title: str, start: datetime, end: datetime) -> Optional[str]:
     """Why a change can't leave the day's plan altogether (it would vanish from it), or None."""
     plan = pt.day_plan
-    if end <= plan.day_start or start >= plan.day_end:
+    if start < plan.reaches_from and end <= plan.day_start or start >= plan.day_end:
         return (f"That would put {title} at {format_clock(start)}, outside this day's plan "
-                f"({format_clock(plan.day_start)} to {format_clock(plan.day_end)} the next morning), so it would "
+                f"({format_clock(plan.reaches_from)} to {format_clock(plan.day_end)} the next morning), so it would "
                 "drop off it. Keep it within the day, or move it to another day with to_day.")
     return None
 
 
-# --- what's happening now, before the plan begins ---
+# --- what's happening now, before sunrise ---
 
 # a clause saying the user is at it right now: "out on a run now", "I'm feeding the hens right now"
 _NOW_RE = re.compile(r"\b(?:right now|now|currently|at the moment|as we speak)\b", re.IGNORECASE)
@@ -106,7 +208,7 @@ def says_doing_now(message: Optional[str]) -> bool:
 
 
 def before_the_plan(pt: "PlanTools") -> bool:
-    """It's this morning, before the day's plan begins, and the plan is the day being lived."""
+    """It's this morning, before the day's canvas starts, and the plan is the day being lived."""
     plan = pt.day_plan
     try:
         now = pt._now()
@@ -116,46 +218,17 @@ def before_the_plan(pt: "PlanTools") -> bool:
 
 
 def now_this_morning(pt: "PlanTools", dt: datetime) -> bool:
-    """dt, read as this morning, is in the block it is now, before the plan begins, and the user's words say they're
-    at it now: what they're doing right now, to be recorded as happening now (doing_now), never refused."""
+    """dt is in the block it is now, before the canvas starts, and the user's words say they're at it now: what
+    they're doing right now, to be recorded as happening now (doing_now)."""
     if not before_the_plan(pt) or not says_doing_now(getattr(pt, "user_message", None)):
         return False
-    from thirties_core.clock import thirty_of
     now = pt._now()
-    when = this_morning_meant(pt, dt) or dt
-    return thirty_of(now) <= when <= now + timedelta(minutes=5)
+    return thirty_of(now) <= dt <= now + timedelta(minutes=5)
 
 
-def _morning_from(plan) -> datetime:
-    start = plan.day_start
-    return start.replace(hour=MORNING_FROM, minute=0, second=0, microsecond=0)
-
-
-def is_this_mornings(plan, span: "EventSpan") -> bool:
-    """A record of this morning before the plan begins: something the user did, or is doing, between MORNING_FROM
-    and the plan's first block, on the plan's own date (never sleep, work or a calendar event); or something planned
-    there at a time the user gave for it (stated_times.this_morning_ahead)."""
-    from thirties_core.models import SpanCategory, SpanStatus
-    theirs = span.status == SpanStatus.PLANNED and span.given_start is not None and \
-        span.given_start.timestamp() == span.start_dt.timestamp()
-    return ((span.actual_start is not None or theirs) and span.source != "calendar"
-            and span.category in (SpanCategory.ACTIVITY, SpanCategory.TASK)
-            and _morning_from(plan) <= span.start_dt < plan.day_start
-            and span.end_dt.timestamp() <= plan.day_start.timestamp())
-
-
-def this_mornings(plan) -> list:
-    """This morning's records before the plan begins that the plan holds (``is_this_mornings``), in order."""
-    return sorted((s for s in plan.spans if is_this_mornings(plan, s)), key=lambda s: s.start_dt.timestamp())
-
-
-def load_this_mornings(db, plan) -> None:
-    """Load this morning's records from before the plan begins into the day (build_day_plan): they belong to it."""
-    if db is None or _morning_from(plan) >= plan.day_start:
-        return
-    held = {s.id for s in plan.spans}
-    plan.spans.extend(s for s in db.get_spans_between(_morning_from(plan), plan.day_start)
-                      if s.id not in held and is_this_mornings(plan, s))
+def this_mornings(plan: "DayPlan") -> List["EventSpan"]:
+    """The user's own items this morning before the canvas starts, in order: planned ones and records alike."""
+    return [s for s in plan.spans_in_view() if plan.is_early(s)]
 
 
 def day_note(pt: "PlanTools", span: "EventSpan") -> str:
@@ -168,5 +241,6 @@ def day_note(pt: "PlanTools", span: "EventSpan") -> str:
     return ""
 
 
-__all__ = ["this_morning_meant", "refuse_early", "refuse_off_the_day", "day_note", "next_morning", "says_doing_now",
-           "before_the_plan", "now_this_morning", "is_this_mornings", "this_mornings", "load_this_mornings"]
+__all__ = ["Reach", "reach_of", "set_reach", "load_spans", "day_at", "day_of", "clock_base", "said_tomorrow",
+           "refuse_gone", "early_note", "refuse_off_the_day", "day_note", "next_morning", "says_doing_now",
+           "before_the_plan", "now_this_morning", "this_mornings"]

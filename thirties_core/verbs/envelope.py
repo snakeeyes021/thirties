@@ -128,6 +128,21 @@ def parse_time(value: str, day_start: datetime) -> datetime:
     return cand
 
 
+def time_on(value: str, plan: Any, now: Optional[datetime] = None) -> datetime:
+    """A clock time on this day's plan. From 04:00 to sunrise is that day's own early morning; after midnight but
+    earlier than that is late the same night (day_edges.py)."""
+    from thirties_core.day_edges import clock_base
+
+    return parse_time(value, clock_base(plan, now))
+
+
+def end_on(value: str, plan: Any, start: datetime, now: Optional[datetime] = None) -> datetime:
+    """Where something that begins at ``start`` ends: an early-morning time not after it is the next morning's
+    (Sleep from 23:00 to 06:30)."""
+    end = time_on(value, plan, now)
+    return end + timedelta(days=1) if end <= start and end < plan.day_start else end
+
+
 def parse_minutes(value: Any, *, field_name: str = "minutes") -> int:
     param = field_name
     if isinstance(value, bool) or not isinstance(value, int):

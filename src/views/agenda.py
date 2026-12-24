@@ -489,7 +489,7 @@ class AgendaPage(Gtk.ScrolledWindow):
                          and s.status != SpanStatus.SKIPPED and _block_end(s) <= block), default=None)
             if began is None:
                 began = next((s.end_dt for s in spans if s.category == SpanCategory.SLEEP and s.end_dt <= now),
-                             plan.day_start)
+                             plan.begins)
             self._add_blocks(group, [(thirty_of(began), Adw.ActionRow(title=f"Free{until}"))])
             if current:  # someone else's event, or an invite, happening now: shown under "Free", dimmed
                 self._fill(group, current, now)

@@ -18,7 +18,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
-from thirties_core.astronomy import get_current_time, get_diurnal_date
+from thirties_core.astronomy import get_current_time
+from thirties_core.day_edges import day_at
 from thirties_core.plan_log import model_call, tool_call
 from thirties_core.verbs.envelope import (
     ERR_BAD_ARGS,
@@ -208,9 +209,7 @@ def run(name: str, args: Optional[Dict[str, Any]], ctx: VerbContext) -> Dict[str
     now = get_current_time(tz)
     now_utc_iso = now.astimezone(timezone.utc).isoformat()
     gen = getattr(ctx.scheduler.config, "general", None)
-    lat = getattr(gen, "latitude", 40.7128)
-    lon = getattr(gen, "longitude", -74.0060)
-    plan_date = get_diurnal_date(now, lat=lat, lon=lon, tz_name=tz)
+    plan_date = day_at(db, gen, now)
     undo_id = new_undo_id(dry_run=dry_run) if not is_read else ""
     corrects = clean_args.get("corrects")
 

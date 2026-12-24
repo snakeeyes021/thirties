@@ -383,6 +383,35 @@ class AgendaLaneTests(unittest.TestCase):
         self.assertIsNone(agenda.work_btn)  # both said
         self.assertIsNone(agenda.work_replan_btn)
 
+    def test_an_early_morning_item_is_on_today_in_the_agenda_and_the_timeline(self) -> None:
+        """Planned at 6:30, before the 7:17 sunrise: in Next, then Now, then Not marked yet, then Done today."""
+        from tests.test_gui import _rows
+        from thirties_core.plan_tools import PlanTools
+        night = self.sched.state_db.get_span(f"routine-{(DAY - timedelta(days=1)).isoformat()}-sleep")
+        night.end_dt = at("06:00")  # up at 6:00
+        self.sched.state_db.upsert_span(night)
+        _span(self.sched, "stretch", "Stretch", "06:30", "07:00")
+        tools = PlanTools(self.sched.build_day_plan(DAY)[0], [], self.sched)
+        agenda = self.view.agenda
+        self.view.set_actions(tools.execute, None)
+
+        def sections():
+            return [k for k, g in agenda.groups.items() if "Stretch" in [r.get_title() for r in _rows(g)]]
+
+        for clock, section in (("06:05", "next"), ("06:35", "now"), ("08:10", "behind")):
+            set_debug_time(at(clock))
+            self.view.refresh_plan(tools.day_plan, force=True)
+            self.assertEqual(sections(), [section], clock)
+            layout = self.view.timeline.layout
+            self.assertEqual(layout.start, at("06:00"))
+            self.assertIn("Stretch", [w.card.span.title for w in self.view.timeline.canvas.cards])
+            self.assertIsNotNone(layout.now_row)
+        tools.execute("log_outcome", {"event": "stretch", "status": "done"})
+        self.view.refresh_plan(tools.day_plan, force=True)
+        self.assertEqual(sections(), ["done"])
+        self.view.refresh_plan(self.sched.build_day_plan(DAY - timedelta(days=1))[0], force=True)
+        self.assertEqual(sections(), [])  # never on the day before too
+
     def test_works_row_goes_by_when_it_really_began_and_ended(self) -> None:
         from tests.test_gui import _rows
         from thirties_core.plan_tools import PlanTools

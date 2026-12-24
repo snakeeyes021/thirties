@@ -325,7 +325,7 @@ def _after_reply(tools, reply: str) -> str:
     if db is None:
         return reply
     now = tools._now() if hasattr(tools, "_now") else None
-    if now is not None and not plan.day_start <= now < plan.day_end:
+    if now is not None and not plan.holds(now):
         now = None  # planning another day: everything on it is ahead
     asks = questions(plan, now)
     out = reply

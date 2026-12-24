@@ -25,9 +25,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from thirties_core.brains import BRAINS
-from thirties_core.astronomy import get_diurnal_date
-from thirties_core.config import ThirtiesConfig, load_config
 from thirties_core.astronomy import get_current_time
+from thirties_core.config import ThirtiesConfig, load_config
 from thirties_core.backlog import load_backlog
 from thirties_core.conversation import ConversationManager
 from thirties_core.inference import InferenceEngine, get_inference_engine
@@ -502,11 +501,8 @@ class ThirtiesTelegramBridge:
 
     def _get_active_diurnal_date(self) -> date:
         gen = self.config.general
-        return get_diurnal_date(
-            lat=gen.latitude,
-            lon=gen.longitude,
-            tz_name=gen.timezone,
-        )
+        from thirties_core.day_edges import day_at
+        return day_at(self.scheduler.state_db, gen, get_current_time(self.scheduler.tz))
 
     def _get_current_time(self) -> datetime:
         tz = None
@@ -682,7 +678,7 @@ class ThirtiesTelegramBridge:
         now = self._get_current_time()
         tools = self.conv_manager.tools
         plan = self.conv_manager.day_plan
-        if not (plan.day_start <= now < plan.day_end):
+        if not plan.holds(now):
             return f"It's {format_clock(now)}, and nothing is planned for now.", None
         mode = whats_next.asked_mode(self.config, getattr(self.scheduler, "state_db", None), plan.target_date)
         text = whats_next.summary(tools, now, mode)  # asked for: a mode given, so it's whole, whatever the settings
@@ -695,7 +691,7 @@ class ThirtiesTelegramBridge:
         from thirties_core.messages import missed_for, render_schedule
         plan = self.conv_manager.day_plan
         now = self._get_current_time()
-        live = plan.day_start <= now < plan.day_end
+        live = plan.holds(now)
         if live:
             from thirties_core.whats_next import SentSummaries
             SentSummaries(getattr(self.scheduler, "state_db", None)).mark(plan, now, whole_day=True)

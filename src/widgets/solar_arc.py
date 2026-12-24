@@ -79,9 +79,9 @@ class SolarArcWidget(Gtk.DrawingArea):
         now = get_current_time(self.day_plan.sunrise.tzinfo)
         sunrise = self.day_plan.sunrise
         sunset = self.day_plan.sunset
-        # "Today" means now falls on this plan's diurnal canvas (sunrise to the next
-        # sunrise), not the calendar date, so the moon still shows after midnight.
-        is_today = self.day_plan.day_start.timestamp() <= now.timestamp() < self.day_plan.day_end.timestamp()
+        # "Today" means now is on this plan's day (from sunrise, or from when the user was up before it, to
+        # where the next one begins), not the calendar date, so the moon still shows after midnight.
+        is_today = self.day_plan.holds(now)
 
         is_night = (now < sunrise or now > sunset) if is_today else False
 

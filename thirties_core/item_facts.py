@@ -199,7 +199,8 @@ class Lasting:
                     or self.exclusive or self.relies_on or self.time_set_by or self.travel or self.follow_up)
 
     def fixed_time(self, day_start: datetime) -> Optional[datetime]:
-        """The fixed time on the day that starts at ``day_start`` (an early-morning time is the next morning's)."""
+        """The fixed time on the day that starts at ``day_start`` (DayPlan.reaches_from: an early-morning time is
+        that morning's)."""
         return _on_day(self.fixed_at, day_start)
 
     def not_before_time(self, day_start: datetime) -> Optional[datetime]:

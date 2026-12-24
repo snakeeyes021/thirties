@@ -308,8 +308,8 @@ class TestNotMarkedYet(WhatsNextCase):
         self.assertEqual(self.tail(out)[-2:], ["Not marked yet:", "Tune the ukulele"])
         from thirties_core.whats_next import render
         plan = self.manager.day_plan
-        plan.spans.append(EventSpan("late", "Re-pot the fern", plan.day_start - timedelta(hours=2),
-                                    plan.day_start - timedelta(hours=1), SpanCategory.TASK))  # an earlier day's
+        plan.spans.append(EventSpan("late", "Re-pot the fern", plan.day_start - timedelta(hours=5),
+                                    plan.day_start - timedelta(hours=4), SpanCategory.TASK))  # 2 AM: an earlier day's
         self.assertNotIn("Re-pot the fern", render(plan, at("17:10")))
         svc = BackgroundService(self.sched.config, None, scheduler=self.sched, joplin_engine=MagicMock(),
                                 inference_engine=self.engine, sync_engine=MagicMock())

@@ -81,7 +81,7 @@ class MessageTools:
         tools = self.tools
         plan = tools.day_plan
         now = tools._now()
-        live = tools.is_current(plan) and plan.day_start <= now < plan.day_end
+        live = tools.is_current(plan) and plan.holds(now)
         text = standing(tools, now, whole_day=_as_bool(whole_day)) if live else ""
         if not text:
             from thirties_core.item_path import labelled_plan, tasks_of  # a nested item with its parents

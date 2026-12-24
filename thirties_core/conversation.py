@@ -775,7 +775,7 @@ class ConversationManager:
             return reply
         from thirties_core.messages import MISSED_HEADING, MissedTracker, drop_repeat_checkins, missed_for
         now = get_current_time(self.day_plan.day_start.tzinfo)
-        if not (self.day_plan.day_start <= now < self.day_plan.day_end):
+        if not self.day_plan.holds(now):
             return reply
         missed = missed_for(self.tools, now)
         if not missed:

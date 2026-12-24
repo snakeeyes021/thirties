@@ -165,12 +165,12 @@ class DayView(Gtk.Box):
     # --- time ---
 
     def live_now(self) -> datetime | None:
-        """The current time if it falls on this plan's canvas (the plan is today's), else None."""
+        """The current time if it's on this plan's day (the plan is today's), else None."""
         plan = self.day_plan
         if plan is None:
             return None
         now = get_current_time(plan.sunrise.tzinfo)
-        if plan.day_start.timestamp() <= now.timestamp() < plan.day_end.timestamp():
+        if plan.holds(now):
             return now
         return None
 

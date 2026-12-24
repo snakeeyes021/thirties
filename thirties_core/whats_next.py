@@ -98,7 +98,7 @@ def _moved_line(moved: List[EventSpan], plan: DayPlan, said: str) -> str:
     for s in sorted(moved, key=lambda s: s.start_dt.timestamp()):
         exact = s.start_dt != thirty_of(s.start_dt) and gave_time(said, s.start_dt)
         when = format_clock(s.start_dt if exact else block_start(s))
-        if s.start_dt >= plan.day_end:
+        if not plan.owns(s):
             when += f" on {s.start_dt.strftime('%A')}"
         groups.setdefault(when, []).append(s)
     return "Also moved: " + "; ".join(
@@ -129,7 +129,7 @@ def render(plan: DayPlan, now: datetime, moved: Iterable[EventSpan] = (), mode: 
         wanted = effective(config, db, plan.target_date)
         mode = mode_of(wanted["whats_next"])
     mode = mode_of(mode)
-    if mode == "nothing" or not (plan.day_start <= now < plan.day_end):
+    if mode == "nothing" or not plan.holds(now):
         return ""
     block = thirty_of(now)
     mine = _mine(plan)
@@ -235,7 +235,7 @@ def _with_free(plan: DayPlan, now: datetime, rows: List[str], shown: int) -> Lis
     starts = []
     for row in rows:
         m = _ROW_TIME_RE.match(row)
-        starts.append(resolve_clock(m.group(1), plan.day_start) if m else None)
+        starts.append(resolve_clock(m.group(1), plan.reaches_from) if m else None)
     cutoff = starts[shown] if shown < len(rows) and starts[shown] is not None else None
     windows = [w for w in free_stretches(plan, now) if cutoff is None or w[0] < cutoff]
     out: List[Tuple[datetime, str]] = []
@@ -298,7 +298,7 @@ def earlier_lines(plan: DayPlan, now: datetime) -> List[str]:
 def _row_start(row: str, plan: DayPlan) -> Optional[datetime]:
     from thirties_core.clock import resolve_clock
     m = _ROW_TIME_RE.match(row)
-    return resolve_clock(m.group(1), plan.day_start) if m else None
+    return resolve_clock(m.group(1), plan.reaches_from) if m else None
 
 
 def standing(tools, now: datetime, whole_day: bool = False) -> str:
@@ -306,7 +306,7 @@ def standing(tools, now: datetime, whole_day: bool = False) -> str:
     to leave out (asked_mode), every unmarked item, muted or not; with ``whole_day`` (the user asked for earlier
     today too), what today held before now above it. "" outside the day being lived."""
     plan = tools.day_plan
-    if not (tools.is_current(plan) and plan.day_start <= now < plan.day_end):
+    if not (tools.is_current(plan) and plan.holds(now)):
         return ""
     scheduler = getattr(tools, "scheduler", None)
     mode = asked_mode(getattr(scheduler, "config", None), getattr(tools, "_state_db", None), plan.target_date)

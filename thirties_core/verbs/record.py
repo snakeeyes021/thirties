@@ -23,6 +23,7 @@ from thirties_core.verbs.envelope import (
     parse_minutes,
     parse_time,
     strip_prefix,
+    time_on,
 )
 from thirties_core.verbs.plan import (
     Facts,
@@ -69,7 +70,7 @@ def _save(ctx: VerbContext, span: EventSpan) -> None:
         _persist(ctx, span)
 
 
-def _ended(args: Dict[str, Any], day_start: datetime, now: datetime) -> Optional[datetime]:
+def _ended(args: Dict[str, Any], plan: DayPlan, now: datetime) -> Optional[datetime]:
     """When it ended, from exactly one of `ended_at`, `at` (a clock time) or `minutes_ago`."""
     given = [k for k in ("ended_at", "at", "minutes_ago") if args.get(k) is not None and args.get(k) != ""]
     if len(given) > 1:
@@ -82,15 +83,15 @@ def _ended(args: Dict[str, Any], day_start: datetime, now: datetime) -> Optional
         if isinstance(ago, bool) or not isinstance(ago, int) or ago < 0:
             raise bad(f"minutes_ago expects a whole number of minutes, 0 or more, got {ago!r}.")
         return now.replace(second=0, microsecond=0) - timedelta(minutes=ago)
-    return parse_time(args[key], day_start)
+    return time_on(args[key], plan, now)
 
 
-def _times(args: Dict[str, Any], day_start: datetime, now: datetime, planned: Optional[Tuple[datetime, datetime]],
+def _times(args: Dict[str, Any], plan: DayPlan, now: datetime, planned: Optional[Tuple[datetime, datetime]],
            known_start: Optional[datetime] = None) -> Tuple[Optional[datetime], Optional[datetime], bool]:
     """(start, end, explicit_pair): parsed endpoints filled in from `minutes`, a start already recorded
     (`known_start`, from record started/still_going), or the planned duration, in that order."""
-    started = parse_time(args["started_at"], day_start) if args.get("started_at") else None
-    ended = _ended(args, day_start, now)
+    started = time_on(args["started_at"], plan, now) if args.get("started_at") else None
+    ended = _ended(args, plan, now)
     mins = timedelta(minutes=parse_minutes(args["minutes"])) if args.get("minutes") else None
     if _is_future(started, now) or _is_future(ended, now):
         raise VerbError(ERR_BAD_TIME, "That time is still ahead; record what has happened by now.")
@@ -379,7 +380,7 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
     tick_source = args.get("tick_source")
 
     if status in ("done", "partial"):
-        started, ended, said_both = _times(args, plan.day_start, now, planned_window if not is_calendar(span) else None,
+        started, ended, said_both = _times(args, plan, now, planned_window if not is_calendar(span) else None,
                                            known_start=span.actual_start)
         if is_calendar(span):
             length = span.end_dt - span.start_dt
@@ -472,10 +473,10 @@ def v_record(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
             raise bad(f"{span.title} is already marked {span.status.value}; record 'open' first to change that.")
         if is_calendar(span) or span.category not in (SpanCategory.ACTIVITY, SpanCategory.TASK):
             raise bad(f"{span.title} isn't something to mark as in progress.")
-        began = parse_time(args["started_at"], plan.day_start) if args.get("started_at") else None
+        began = time_on(args["started_at"], plan, now) if args.get("started_at") else None
         if _is_future(began, now):
             raise VerbError(ERR_BAD_TIME, "That time is still ahead; record what has happened by now.")
-        expected = parse_time(args["expected_end"], plan.day_start) if args.get("expected_end") else None
+        expected = time_on(args["expected_end"], plan, now) if args.get("expected_end") else None
         if span.planned_start is None:
             span.planned_start, span.planned_end = span.start_dt, span.end_dt
         if status == "started":
@@ -593,7 +594,7 @@ def _record_line_only(args: Dict[str, Any], ctx: VerbContext, plan: DayPlan, hom
                 _reopen_parent(ctx, nid, hit[0])
         _unfile_if_filed(ctx, home.text, notes)
         return {"notes": notes}
-    started, ended, said_both = _times(args, plan.day_start, now, None)
+    started, ended, said_both = _times(args, plan, now, None)
     if started or ended:  # the time it took goes on the record as its own logged item
         usual = fx.store.get(home.text)
         length = timedelta(minutes=(usual.minutes if usual is not None and usual.minutes else 30))
@@ -748,7 +749,7 @@ def v_facts(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
         dt = parse_time(value, ds)
         return dt, dt.strftime("%H:%M")
 
-    day_start = plan.day_start
+    day_start = plan.reaches_from
 
     # --- set ---
     if "minutes" in to_set:

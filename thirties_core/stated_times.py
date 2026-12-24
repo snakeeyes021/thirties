@@ -11,9 +11,6 @@ the minute. A clear time the user gave still went unapplied on a few paths, whil
   the item's name, and names no other item outright is about it (``loosely_named``, read by given_times).
 - **a routine step's own time**: placed at the time the user gave for it, but by put_routine, whose times are
   Thirties' own; the step the user gave a time for keeps it as theirs (``keep_step_time``).
-- **this morning, before the plan begins**: up at 6:20 with the plan starting at 7:00, a time the user gives for
-  6:40 is still ahead this morning; it's planned there instead of refused as tomorrow's (``this_morning_ahead``).
-  One wholly before the plan begins is kept on the day like this morning's records (day_edges.is_this_mornings).
 
 A time the user didn't give is never made theirs here: these only apply what their words this turn say.
 """
@@ -106,20 +103,4 @@ def keep_step_time(pt: "PlanTools", plan: Any, title: str, at: datetime) -> None
             pt._persist(span)
 
 
-def this_morning_ahead(pt: "PlanTools", title: str, dt: datetime) -> Optional[datetime]:
-    """The time this morning the user gave for this item, still ahead, before the day's plan begins: where it goes
-    instead of being refused as tomorrow's. None when that isn't it."""
-    from thirties_core.day_edges import this_morning_meant
-    earlier = this_morning_meant(pt, dt)
-    if earlier is None:
-        return None
-    try:
-        now = pt._now()
-    except Exception:
-        return None
-    if earlier < now or not said_for(pt, title, earlier):
-        return None
-    return earlier
-
-
-__all__ = ["loosely_named", "said_for", "already_there", "calendar_already", "keep_step_time", "this_morning_ahead"]
+__all__ = ["loosely_named", "said_for", "already_there", "calendar_already", "keep_step_time"]

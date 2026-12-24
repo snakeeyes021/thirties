@@ -7,7 +7,8 @@ import time
 from datetime import date, timedelta
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from thirties_core.astronomy import get_diurnal_date
+from thirties_core.astronomy import get_current_time
+from thirties_core.day_edges import day_at
 from thirties_core.backlog import load_backlog
 from thirties_core.brains import BRAINS
 from thirties_core.conversation import ConversationManager
@@ -785,11 +786,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
 
     def _get_active_diurnal_date(self) -> date:
         gen = self.config.general
-        return get_diurnal_date(
-            lat=gen.latitude,
-            lon=gen.longitude,
-            tz_name=gen.timezone,
-        )
+        return day_at(self.scheduler.state_db, gen, get_current_time(self.scheduler.tz))
 
     def _on_today_clicked(self, _btn: Gtk.Button) -> None:
         self.active_date = self._get_active_diurnal_date()

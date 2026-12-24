@@ -19,9 +19,10 @@ from thirties_core.verbs.envelope import (
     VerbContext,
     VerbError,
     fmt_hhmm,
+    end_on,
     parse_day,
-    parse_time,
     strip_prefix,
+    time_on,
 )
 from thirties_core.verbs.plan import (
     HEX16,
@@ -53,7 +54,7 @@ def _block_label(plan: DayPlan, span: EventSpan) -> Optional[str]:
         b = plan.block_at(span.end_dt - timedelta(seconds=1))
     except Exception:
         return None
-    if a is None:
+    if a is None:  # before sunrise, where the numbers start
         return None
     if b is None or b.number == a.number:
         return f"#{a.number:02d}"
@@ -183,7 +184,8 @@ def _leftovers(ctx: VerbContext, plan: DayPlan, now: datetime, live: bool) -> Li
     index = NoteIndex(ctx)
     out: List[Dict[str, Any]] = []
     seen: set = set()
-    for s in sorted(db.get_spans_between(plan.day_start - timedelta(days=3), plan.day_start), key=lambda x: x.start_dt):
+    earlier = db.get_spans_between(plan.day_start - timedelta(days=3), plan.reaches_from)  # not this morning's
+    for s in sorted(earlier, key=lambda x: x.start_dt):
         if s.category not in PLANNABLE or s.shown_only or is_calendar(s):
             continue
         # Already finished later (by id or by title): never offered again as a leftover.
@@ -287,7 +289,7 @@ def _schedule_view(ctx: VerbContext, plan: DayPlan, day: date, today: date, now:
     from thirties_core.schedule_format import load_schedule_format, schedule_data
 
     fmt = load_schedule_format(ctx.scheduler.state_db)
-    when = now if live else (plan.day_start if day > today else plan.day_end)
+    when = now if live else (plan.begins if day > today else plan.day_end)
     if_time = [str(x["text"]) for x in _if_time(ctx, NoteIndex(ctx), plan)] if day == today else []
     exact_ids = SpanFacts(ctx.scheduler.state_db).exact_time_ids()
     view = schedule_data(plan, when, fmt, if_time_items=if_time, routine_groups=_routine_groups(ctx),
@@ -302,7 +304,7 @@ def v_look(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: boo
     plan, pending = ctx.scheduler.build_day_plan(day)
     scope = args.get("scope") or "plan"
     fx = Facts(ctx)
-    live = day == today and plan.day_start <= now < plan.day_end
+    live = day == today and plan.holds(now)
     shares = _shares_for(ctx, day)
     visible = [s for s in plan.spans if not s.shown_only]
 
@@ -327,10 +329,10 @@ def v_look(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: boo
         data["items"] = [_item_view(s, plan, fx, shares) for s in sorted(chosen, key=lambda x: x.start_dt)]
 
     if scope in ("plan", "after_now", "open_time"):
-        lo = now.replace(second=0, microsecond=0) if live else plan.day_start
+        lo = now.replace(second=0, microsecond=0) if live else plan.begins
         if args.get("after"):
-            lo = parse_time(args["after"], plan.day_start)
-        hi = parse_time(args["before"], plan.day_start) if args.get("before") else ops.sleep_start_of(plan)
+            lo = time_on(args["after"], plan, now if live else None)
+        hi = end_on(args["before"], plan, lo, now if live else None) if args.get("before") else ops.sleep_start_of(plan)
         data["free"] = _free_view(plan, lo, hi, min_minutes=int(args.get("min_minutes") or 0),
                                   daylight=bool(args.get("daylight"))) if hi > lo else []
 
@@ -385,7 +387,7 @@ def v_find(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: boo
         horizons = HorizonCatalog(db).items()
     except Exception as e:
         logger.debug("urgency/horizon unreadable: %s", e)
-    window_lo = ctx.scheduler.build_day_plan(today)[0].day_start
+    window_lo = ctx.scheduler.build_day_plan(today)[0].reaches_from
     on_plan: Dict[str, List[str]] = {}
     for s in db.get_spans_between(window_lo, window_lo + timedelta(days=3)):
         if s.task_id:

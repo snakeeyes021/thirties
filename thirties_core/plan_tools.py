@@ -25,7 +25,7 @@ from thirties_core.assistant_tools import (
     Services,
     ToolError,
 )
-from thirties_core.astronomy import get_current_time, get_diurnal_date
+from thirties_core.astronomy import get_current_time
 from thirties_core.calendar_engine import CalendarEvent, series_key
 from thirties_core.clock import (
     thirty_ceil,
@@ -422,11 +422,13 @@ class PlanTools:
         return get_current_time(self.day_plan.day_start.tzinfo)
 
     def today(self):
-        """The diurnal date it is right now (before sunrise still counts as yesterday)."""
+        """The date of the day being lived: it turns over at sunrise, or sooner when the coming day has begun
+        (day_edges.day_at)."""
         gen = self.scheduler.config.general if self.scheduler else None
         if gen is None:
             return self.day_plan.target_date
-        return get_diurnal_date(self._now(), lat=gen.latitude, lon=gen.longitude, tz_name=gen.timezone)
+        from thirties_core.day_edges import day_at
+        return day_at(self._state_db, gen, self._now())
 
     def is_current(self, plan: DayPlan) -> bool:
         """The day being lived: today, or the day that starts at the coming sunrise once it's near (planning at 7 on a
@@ -479,7 +481,8 @@ class PlanTools:
                             f"the same time.")
 
     def _start(self, text: Any) -> datetime:
-        return resolve_clock(str(text), self.day_plan.day_start)
+        from thirties_core.day_edges import clock_base  # before sunrise is this morning, never the next one
+        return resolve_clock(str(text), clock_base(self.day_plan, self._now()))
 
     def _end(self, text: Any, start: datetime) -> datetime:
         return resolve_clock(str(text), self.day_plan.day_start, after=start)
@@ -605,8 +608,7 @@ class PlanTools:
         ref_str = str(ref or "").strip()
         if not ref_str:
             raise ToolError("Say which item (its id or title).")
-        from thirties_core.day_edges import this_mornings  # this morning's records before the plan are the day's too
-        in_view = this_mornings(self.day_plan) + self.day_plan.spans_in_view()
+        in_view = self.day_plan.spans_in_view()
         for span in in_view:
             if span.id == ref_str or span.id == f"cal:{ref_str}" or span.source_event_id == ref_str:
                 return span
@@ -928,15 +930,15 @@ class PlanTools:
     def doing_now(self, item: Any, until: Any = None, duration: Any = None, by_itself: Any = False, **_: Any) -> str:
         """What the user is doing now (started.py): the real start is recorded, and that is all. An item already on
         the plan keeps its place and nothing moves; a new one is added in the current block with nothing moved for
-        it; the user asks for a replan if they want one. Never a done. Up before the day's plan begins, it's still
+        it; the user asks for a replan if they want one. Never a done. Up before sunrise, it's still
         recorded now, on today (day_edges.py). Rests are different: one they ask for claims its stretch
         of the day, and whatever sat there goes after it."""
         plan, now = self.day_plan, self._now()
-        # --- up before the plan begins: recorded this morning, in its block (day_edges.py) ---
+        # --- up before sunrise: recorded this morning, in its block (day_edges.py) ---
         from thirties_core.day_edges import before_the_plan
         early = before_the_plan(self)
-        # --- end up before the plan begins ---
-        if not early and not (self.is_current(plan) and plan.day_start <= now < plan.day_end):
+        # --- end up before sunrise ---
+        if not early and not (self.is_current(plan) and plan.holds(now)):
             raise ToolError("doing_now is for what's happening now, today.")
         start = thirty_of(now)
         span = None
@@ -986,7 +988,7 @@ class PlanTools:
         else:
             from thirties_core.item_facts import for_new_item
             _, end, _ = for_new_item(self._lasting(), title, [], start, None, False, self.user_message,
-                                     [s.title for s in plan.spans], plan.day_start)
+                                     [s.title for s in plan.spans], plan.reaches_from)
             end = end or start + timedelta(minutes=30)
         end = max(end, start + timedelta(minutes=5))
         if span is None:
@@ -1017,8 +1019,8 @@ class PlanTools:
         from thirties_core.under_way import RECORDED  # the minute is for the record, the block is shown
         said = (f"{self._title(span)} started at {format_clock(began)} ({RECORDED})" + ("" if _as_bool(by_itself)
                 else f", on the plan {format_clock(start)} – {format_clock(end)}" + ("" if gap else "; nothing else moved")))
-        if early:  # this morning, before the plan begins: on today's record, the plan's start unchanged
-            said += f" (this morning, before today's plan begins at {format_clock(plan.day_start)}; on today's record)"
+        if early:
+            said += " (this morning, on today's plan)"
         return (f"{said}; not done yet." + (f" ({'; '.join(notes)})" if notes else "")
                 + " Mark it done when they say it's finished.")
 
@@ -1131,19 +1133,14 @@ class PlanTools:
                 raise ToolError(f"{self.describe(same[0])} is already planned [id {same[0].id}]. To move it, use "
                                 "update_event with that id; to plan a second session as well, add it with again=true.")
         self._separate_things(str(title))
-        start_dt = self._start(start)
-        # --- an early-morning time never lands on tomorrow unsaid (day_edges.py) ---
+        start_dt = self._start(start) if cat != SpanCategory.SLEEP else resolve_clock(str(start), self.day_plan.day_start)
+        # --- an early-morning time is this morning's, never tomorrow's unsaid (day_edges.py) ---
         if not self.by_hand and cat not in (SpanCategory.WORK, SpanCategory.SLEEP):
-            from thirties_core.day_edges import now_this_morning, refuse_early
+            from thirties_core.day_edges import now_this_morning, refuse_gone, said_tomorrow
+            start_dt = said_tomorrow(self, start_dt)
             if now_this_morning(self, start_dt):  # what they're doing right now: recorded now, never refused
                 return self.doing_now(str(title).strip(), until=end, duration=duration)
-            why = refuse_early(self, str(title).strip(), start_dt)
-            # --- a time still ahead this morning that the user gave goes there (stated_times.py) ---
-            from thirties_core.stated_times import this_morning_ahead
-            ahead = this_morning_ahead(self, str(title).strip(), start_dt) if why else None
-            if ahead is not None:
-                start_dt, why = ahead, None
-            # --- end still ahead this morning ---
+            why = refuse_gone(self, str(title).strip(), start_dt)
             if why:
                 raise ToolError(why)
         # --- end early-morning time ---
@@ -1155,7 +1152,7 @@ class PlanTools:
         from thirties_core.item_facts import for_new_item  # its usual length and fixed time (R6)
         start_dt, end_dt, lasting = for_new_item(self._lasting(), str(title), self._lasting_aliases(task_id), start_dt,
                                                  end_dt, _as_bool(alongside), self.user_message,
-                                                 [s.title for s in self.day_plan.spans], self.day_plan.day_start)
+                                                 [s.title for s in self.day_plan.spans], self.day_plan.reaches_from)
         if end_dt is None:
             raise ToolError("Give an end time or a duration.")
 
@@ -1239,9 +1236,6 @@ class PlanTools:
         user's own), nothing about it planned. Being done, it gets no check-ins, is never missed or rolled over,
         and counts in the statistics like anything else done."""
         start_dt = self._start(start)
-        from thirties_core.day_edges import this_morning_meant  # done this morning, before the plan began
-        earlier = this_morning_meant(self, start_dt)
-        start_dt = earlier or start_dt
         if end not in (None, ""):
             end_dt = self._end(end, start_dt)
         elif duration not in (None, ""):
@@ -1264,21 +1258,14 @@ class PlanTools:
         span = EventSpan(new_span_id(), title, start_dt, end_dt, SpanCategory.TASK if task_id else cat,
                          task_id=task_id, status=status)
         span.actual_start, span.actual_end, span.time_source = start_dt, end_dt, "reported"
-        before_the_day = end_dt <= self.day_plan.day_start  # kept and counted, not in the plan's blocks
-        from thirties_core.day_edges import is_this_mornings  # this morning's: on the day's record (day_edges.py)
-        if not before_the_day or is_this_mornings(self.day_plan, span):
-            self.day_plan.spans.append(span)
-            self.day_plan.spans.sort(key=lambda s: s.start_dt)
+        self.day_plan.spans.append(span)
+        self.day_plan.spans.sort(key=lambda s: s.start_dt)
         self._persist(span)
         lists = settle_lists(self, span, task)
         self._save_plan_after_change()
         how = "as done" if status == SpanStatus.DONE else "as partly done"
-        if before_the_day and is_this_mornings(self.day_plan, span):
-            return (f"Recorded {self.describe(span)} this morning [id {span.id}] {how} (it already happened, before "
-                    f"today's plan begins; it's on today's record){lists}.")
-        if before_the_day:
-            return (f"Recorded {self.describe(span)} this morning [id {span.id}] {how} (it already happened; it "
-                    f"was before today's plan begins, so it isn't shown on it){lists}.")
+        if self.day_plan.is_early(span):
+            return f"Recorded {self.describe(span)} this morning [id {span.id}] {how} (it already happened){lists}."
         return f"Recorded {self.describe(span)} [id {span.id}] {how} (it already happened){lists}."
 
     def update_event(
@@ -1347,7 +1334,7 @@ class PlanTools:
                 # judged on the day it goes to: that day's meal windows, not today's
                 there = self.plan_for(to_day)
                 gap = there.target_date - self.day_plan.target_date
-                new_start = resolve_clock(str(start), there.day_start) if start not in (None, "") \
+                new_start = resolve_clock(str(start), there.reaches_from) if start not in (None, "") \
                     else span.start_dt + gap
                 if end not in (None, ""):
                     new_end = resolve_clock(str(end), there.day_start, after=new_start)
@@ -1355,7 +1342,7 @@ class PlanTools:
                     new_end = new_start + timedelta(minutes=parse_duration_minutes(duration))
                 else:
                     new_end = new_start + (span.end_dt - span.start_dt)
-                self._lasting_ok(span, new_start, new_end, because, there.day_start)
+                self._lasting_ok(span, new_start, new_end, because, there.reaches_from)
             self._move_asked(span, because)  # a move needs the user's words for that item (change_scope.py)
             # --- tomorrow only on the user's word: otherwise a later day this week, by fit (not_today.py) ---
             from thirties_core.not_today import moved_day
@@ -1387,7 +1374,10 @@ class PlanTools:
                         "(nothing more to move).")
         else:
             if start not in (None, ""):
-                new_start = self._start(start)
+                new_start = self._start(start) if span.category != SpanCategory.SLEEP \
+                    else resolve_clock(str(start), self.day_plan.day_start)
+                from thirties_core.day_edges import said_tomorrow
+                new_start = new_start if self.by_hand or span.is_envelope else said_tomorrow(self, new_start)
             if end not in (None, ""):
                 new_end = self._end(end, new_start)
             elif duration not in (None, ""):
@@ -1402,21 +1392,15 @@ class PlanTools:
         # --- end not started ---
         if new_end <= new_start:
             raise ToolError(f"That would make {span.title} end ({format_clock(new_end)}) before it starts ({format_clock(new_start)}).")
-        # --- an early-morning time never lands on tomorrow unsaid, and nothing leaves the day (day_edges.py) ---
+        # --- nothing goes to a morning that's over, and nothing leaves the day (day_edges.py) ---
         if not span.is_envelope and not self.by_hand and (new_start, new_end) != (span.start_dt, span.end_dt):
             from thirties_core import day_edges
             if (span.status == SpanStatus.PLANNED and not title and to_day in (None, "")
                     and day_edges.now_this_morning(self, new_start)):  # doing it right now: recorded now, not refused
                 return self.doing_now(span.id, until=end, duration=duration)
-            # --- a time still ahead this morning that the user gave goes there (stated_times.py) ---
-            from thirties_core.stated_times import this_morning_ahead
-            ahead = this_morning_ahead(self, span.title, new_start) if start not in (None, "") else None
-            if ahead is not None:
-                new_start, new_end = ahead, new_end - (new_start - ahead)
-            # --- end still ahead this morning ---
-            why = None if ahead is not None else (
-                (day_edges.refuse_early(self, span.title, new_start) if start not in (None, "") else None)
-                or day_edges.refuse_off_the_day(self, span.title, new_start, new_end))
+            why = ((day_edges.refuse_gone(self, span.title, new_start) if start not in (None, "")
+                    and new_start != span.start_dt else None)
+                   or day_edges.refuse_off_the_day(self, span.title, new_start, new_end))
             if why:
                 raise ToolError(why)
         # --- end early-morning time ---
@@ -1551,9 +1535,9 @@ class PlanTools:
         target_plan = self.plan_for(to_day)
         length = span.end_dt - span.start_dt
         if start not in (None, ""):
-            new_start = resolve_clock(str(start), target_plan.day_start)
+            new_start = resolve_clock(str(start), target_plan.reaches_from)
         else:  # its own clock time, as a time: never words that need AM or PM
-            new_start = resolve_clock(span.start_dt.time(), target_plan.day_start)
+            new_start = resolve_clock(span.start_dt.time(), target_plan.reaches_from)
         if end not in (None, ""):
             new_end = resolve_clock(str(end), target_plan.day_start, after=new_start)
         elif duration not in (None, ""):
@@ -1674,7 +1658,7 @@ class PlanTools:
             return
         from thirties_core.item_facts import change_refused
         why = change_refused(self._lasting(), span, self._lasting_aliases(span.task_id), new_start, new_end,
-                             self.user_message, [s.title for s in self.day_plan.spans], self.day_plan.day_start)
+                             self.user_message, [s.title for s in self.day_plan.spans], self.day_plan.reaches_from)
         if why:
             raise ToolError(why)
         from thirties_core.meals import window as meal_window
@@ -1801,8 +1785,9 @@ class PlanTools:
         return out
 
     def _open_minutes(self, after: Optional[datetime] = None, before: Optional[datetime] = None) -> List[Tuple[datetime, datetime]]:
-        lo = max(self.day_plan.day_start, after) if after else self.day_plan.day_start
-        hi = min(self.day_plan.day_end, before) if before else self.day_plan.day_end
+        begins, ends = self.day_plan.begins, self.day_plan.ends  # before sunrise too, once the day has begun there
+        lo = max(begins, after) if after else begins
+        hi = min(ends, before) if before else ends
         if lo >= hi:
             return []
         busy = _merge_intervals([(max(s.start_dt, lo), min(s.end_dt, hi))
@@ -1857,7 +1842,7 @@ class PlanTools:
         from thirties_core.placement import slot_options_text
         minutes = parse_duration_minutes(duration) if duration not in (None, "") else 30
         now = self._now()
-        live = self.day_plan.day_start <= now < self.day_plan.day_end
+        live = self.day_plan.holds(now)
         return slot_options_text(
             self, self.day_plan, minutes, now if live else None,
             after=self._start(after) if after not in (None, "") else None,
@@ -1957,11 +1942,11 @@ class PlanTools:
         import json
         plan = self.day_plan
         now = self._now()
-        if not (plan.day_start.timestamp() <= now.timestamp() < plan.day_end.timestamp()):
+        if not plan.holds(now):
             raise ToolError("Redrawing works on today, from now; for another day, move items directly.")
         from thirties_core.item_facts import redraw_facts
         start_from = thirty_ceil(now)
-        facts = redraw_facts(plan.spans, self._facts(), self._lasting(), plan.day_start)  # today's and every day's
+        facts = redraw_facts(plan.spans, self._facts(), self._lasting(), plan.reaches_from)  # today's and every day's
         movable = sorted((s for s in plan.active_spans() if self._movable(s) and s.status == SpanStatus.PLANNED
                           and s.category in (SpanCategory.ACTIVITY, SpanCategory.TASK) and not facts[s.id].anchored
                           and (s.start_dt >= start_from or s.end_dt <= now)), key=lambda s: s.start_dt)
@@ -2223,7 +2208,7 @@ class PlanTools:
         from thirties_core.item_path import labelled, tasks_of  # a nested list item with its parents
         from thirties_core.if_time import text_for as if_time_text
         from thirties_core.not_yours import text_for as not_yours_text
-        behind = missed_for(self, now, muted_too=True) if plan.day_start <= now < plan.day_end else []
+        behind = missed_for(self, now, muted_too=True) if plan.holds(now) else []
         marked = [s for s in marked if s.id not in {b.id for b in behind}]  # unknown: not marked yet, never both
         from thirties_core.calendar_engine import unread_text
         unread = unread_text(plan.calendar_unread)

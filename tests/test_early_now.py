@@ -113,13 +113,11 @@ class TestNeverRefusedForBeingEarly(EarlyCase):
         self.assertEqual((self.hens.start_dt, self.hens.actual_start), (at("07:00"), at("05:50")))  # recorded, not moved
         self.assert_on_record("Feed the hens", self.planned)
 
-    def test_an_early_time_that_isnt_now_is_still_refused(self):
+    def test_an_early_time_that_isnt_now_is_planned_this_morning(self):
         set_debug_time(at("06:35"))
-        out = self.said("feed the hens at 6:00", "update_event", {"event": self.hens.id, "start": "6:00 AM"})
-        self.assertTrue(out.startswith(NOT_DONE), out)
-        self.assertEqual(self.hens.start_dt, at("07:00"))
         out = self.said("put the hens at 6:30 instead", "update_event", {"event": self.hens.id, "start": "6:30 AM"})
-        self.assertTrue(out.startswith(NOT_DONE), out)  # no word that it's happening now
+        self.assertFalse(out.startswith(NOT_DONE), out)
+        self.assertEqual((self.hens.start_dt, self.hens.actual_start), (at("06:30"), None))  # planned, not begun
 
 
 if __name__ == "__main__":

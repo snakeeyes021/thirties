@@ -38,6 +38,7 @@ from thirties_core.verbs.envelope import (
     parse_minutes,
     parse_time,
     strip_prefix,
+    time_on,
 )
 from thirties_core.verbs.lists import _Run as _ListsRun
 from thirties_core.verbs.scope import active_scope
@@ -79,12 +80,8 @@ def _frozen_now(ctx: VerbContext) -> datetime:
 
 
 def _today(ctx: VerbContext) -> date:
-    from thirties_core.astronomy import get_diurnal_date
-    sched = ctx.scheduler
-    gen = sched.config.general
-    return get_diurnal_date(_frozen_now(ctx), lat=getattr(gen, "latitude", 40.7128),
-                            lon=getattr(gen, "longitude", -74.0060),
-                            tz_name=getattr(sched, "tz", None) or timezone.utc)
+    from thirties_core.day_edges import day_at
+    return day_at(ctx.scheduler.state_db, ctx.scheduler.config.general, _frozen_now(ctx))
 
 
 def _day(ctx: VerbContext, value: Any, default: str = "today") -> date:
@@ -106,7 +103,8 @@ def _stored_plan(ctx: VerbContext, day: date):
     """The day's clock plus the spans already stored for it. Unlike building the day, this writes nothing (it does
     not lay down the day's default Work/Sleep), so the report lists only what the verb itself changed."""
     plan = _bounds(ctx, day)
-    plan.spans = ctx.scheduler.state_db.get_spans_between(plan.day_start, plan.day_end)
+    from thirties_core.day_edges import load_spans
+    load_spans(ctx.scheduler.state_db, plan)
     return plan
 
 
@@ -181,10 +179,10 @@ def _config_guard(ctx: VerbContext, dry_run: bool) -> Iterator[None]:
 
 
 def _parse_at(value: str, plan: Any, what: str = "time") -> datetime:
-    return parse_time(str(value), plan.day_start)
+    return time_on(str(value), plan)
 
 
-def _parse_until(value: str, plan: Any) -> datetime:
+def _parse_until(value: str, plan: Any, now: datetime) -> datetime:
     """'HH:MM' on the diurnal day, or 'YYYY-MM-DDTHH:MM'."""
     text = str(value).strip()
     if "T" in text:
@@ -193,7 +191,9 @@ def _parse_until(value: str, plan: Any) -> datetime:
         except ValueError as e:
             raise VerbError(ERR_BAD_ARGS, f"Invalid until {value!r}; use HH:MM or YYYY-MM-DDTHH:MM.") from e
         return dt if dt.tzinfo else dt.replace(tzinfo=plan.day_start.tzinfo)
-    return parse_time(text, plan.day_start)
+    at = time_on(text, plan)
+    # "until 06:30" is a time still to come: this morning's once it's gone by means the next one
+    return at + timedelta(days=1) if at < plan.day_start and at <= now else at
 
 
 def _floor30(dt: datetime) -> str:
@@ -584,9 +584,13 @@ class _RoutineRun:
             if len(todo) > 30:
                 raise _bad("A part holds at most 30 steps (it takes one half hour).")
             first = _parse_at(part["start"], plan)
+            from thirties_core.day_edges import early_note
+            early = early_note(plan, first, _frozen_now(self.ctx) if day == _today(self.ctx) else None)
+            if early:
+                self.notes.append(early)
             for k, text in enumerate(todo):
                 own = step_times.step_start(text, first)
-                if own is not None and plan.day_start <= own < plan.day_end:
+                if own is not None and plan.reaches_from <= own < plan.day_end:
                     begin, finish = own, own + timedelta(minutes=max(1, 30 // len(todo)))
                 else:
                     begin = first + timedelta(minutes=30 * k // len(todo))
@@ -1115,7 +1119,7 @@ def v_quiet(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
         if span is not None:
             span_id, title = span.id, span.title
         if until and until != "user_writes" and not until.startswith("done:"):
-            ends = min(_parse_until(until, plan), plan.day_end)  # never past the day
+            ends = min(_parse_until(until, plan, now), plan.day_end)  # never past the day
         data = holds.start(db, now, ends, span_id, title, "")
         if until and until != "user_writes" and not until.startswith("done:"):
             data["clock"] = True
@@ -1131,7 +1135,7 @@ def v_quiet(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
     elif op == "mute":
         mutes = CheckinMutes(db)
         if until:
-            end = _parse_until(until, plan)
+            end = _parse_until(until, plan, now)
         else:
             end = now + timedelta(days=2) if span is not None else plan.day_end
         mutes.mute(end, span.id if span is not None else "")

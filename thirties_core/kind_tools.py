@@ -146,14 +146,13 @@ class KindTools:
     def _plan_of(self, span: EventSpan):
         """The day plan a span belongs to (the diurnal day its start falls in)."""
         for plan in [self.pt.day_plan] + list(getattr(self.pt, "_other_days", {}).values()):
-            if plan.day_start <= span.start_dt < plan.day_end:
+            if plan.owns(span):
                 return plan
         gen = self.pt.scheduler.config.general if self.pt.scheduler else None
         if gen is None:
             return self.pt.day_plan
-        from thirties_core.astronomy import get_diurnal_date
-        return self._plan_peek(get_diurnal_date(span.start_dt, lat=gen.latitude, lon=gen.longitude,
-                                                 tz_name=gen.timezone))
+        from thirties_core.day_edges import day_of
+        return self._plan_peek(day_of(self._db, gen, span))
 
     def is_moot(self, span: EventSpan, now: Optional[datetime] = None, ctx: Optional[Dict[str, Any]] = None) -> bool:
         """Past the point where it's worth doing, offering or asking about (kinds.moot_after), with nothing said."""

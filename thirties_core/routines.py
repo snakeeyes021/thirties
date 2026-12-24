@@ -499,7 +499,7 @@ def clock_start(db: Optional[StateDatabase], plan: "DayPlan", at: str) -> Option
         woke = wake_time(plan, history) or plan.day_start
         return thirty_ceil(woke) + timedelta(minutes=30 * (int(at[5:]) if "+" in at else 0))
     try:
-        return _at(at, plan.day_start)
+        return _at(at, plan.reaches_from)
     except Exception:
         return None
 
@@ -559,7 +559,7 @@ def fallback_start(text: str, plan: "DayPlan") -> Optional[datetime]:
     m = FALLBACK_CLOCK_RE.search(text)
     if m:
         try:
-            return resolve_clock(m.group(1).replace(".", ""), plan.day_start)
+            return resolve_clock(m.group(1).replace(".", ""), plan.reaches_from)
         except ClockError:
             return None
     if AFTER_WORK_RE.search(text):
@@ -832,7 +832,7 @@ class RoutineTools:
         if not r.parts or not self.pt.is_current(plan):
             return set()
         now = self.pt._now()
-        if not plan.day_start <= now < plan.day_end:
+        if not plan.holds(now):
             return set()
         usual: Dict[str, datetime] = {}
         for p in r.parts:
@@ -1184,9 +1184,8 @@ class RoutineTools:
         start = self._part_start(plan, part)
         if start is None:
             return None, ""
-        # (before MORNING_FROM it's late that night, the tail of this day: it stays at its time)
-        if start >= bed and MORNING_FROM <= start.hour < 12 and start.date() > plan.day_start.date():
-            start = thirty_ceil(plan.day_start)  # before sunrise (6:30 AM in winter): the day's first thirty
+        if plan.slept_until is not None and start < plan.slept_until:  # never while they're still asleep
+            start = thirty_ceil(plan.slept_until)
         for s in plan.spans:  # sleeping in (a weekend): when this morning's sleep ends
             if (s.category == SpanCategory.SLEEP and s.start_dt <= start < s.end_dt
                     and s.end_dt <= plan.day_start + timedelta(hours=12)):
@@ -1281,7 +1280,8 @@ class RoutineTools:
         if any(s.title.strip().lower() == r.key and s.status != SpanStatus.SKIPPED for s in plan.spans):
             return
         start = self._part_start(plan, part)
-        if start is None or start + timedelta(minutes=r.minutes) <= now or any(
+        asleep = plan.slept_until is not None and start is not None and start < plan.slept_until
+        if start is None or asleep or start + timedelta(minutes=r.minutes) <= now or any(
                 s.category == SpanCategory.SLEEP and s.start_dt <= start < s.end_dt for s in plan.spans):
             return
         from thirties_core import verbs

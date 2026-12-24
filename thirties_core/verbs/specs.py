@@ -11,7 +11,8 @@ _WRITE_PROPS: Dict[str, Any] = {
 }
 
 _DAY = {"type": "string", "description": "YYYY-MM-DD, 'today', or 'tomorrow'."}
-_TIME = {"type": "string", "description": "24-hour HH:MM on the diurnal day (e.g. '16:00')."}
+_TIME = {"type": "string", "description": "24-hour HH:MM on that day (e.g. '16:00'). "
+         "04:00 up to sunrise is that day's own early morning; 00:00 to 03:59 is late that night."}
 _MIN = {"type": "integer", "minimum": 1, "maximum": 1440, "description": "Duration in minutes (1..1440)."}
 _REF = {"type": "string", "description": "Item id (p:... or l:...) or an exact unique title."}
 _ITEM_ID = {"type": "string", "description": "Plan item id (p:...)."}

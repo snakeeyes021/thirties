@@ -1344,12 +1344,17 @@ class AssistantTools(KindTools):
                 if not todo:
                     continue
                 first = self.pt._start(part.get("start"))
+                if not self.pt.by_hand:  # an early time is this morning's; one long gone isn't planned (day_edges.py)
+                    from thirties_core.day_edges import refuse_gone, said_tomorrow
+                    first = said_tomorrow(self.pt, first)
+                    why = refuse_gone(self.pt, ", ".join(todo), first)
+                    if why:
+                        raise ToolError(why)
 
                 def own_time(text: str, near: datetime) -> Optional[datetime]:
-                    """The step's own time, on this day's canvas only (a clock time before the canvas starts
-                    reads as the next morning's)."""
+                    """The step's own time, on this day only (its early morning included)."""
                     t = step_times.step_start(text, near)
-                    return t if t is not None and plan.day_start <= t < plan.day_end else None
+                    return t if t is not None and plan.reaches_from <= t < plan.day_end else None
                 at = [first + timedelta(minutes=30 * k // len(todo)) for k in range(len(todo) + 1)]
                 # A step with its own time goes there; the others stay where the part was placed, in order, and
                 # never start before the step listed ahead of them ends (a timed step never pulls the part).
@@ -1996,6 +2001,9 @@ class AssistantTools(KindTools):
             if plan.get_span(span.id) is None and span.overlaps(plan.day_start, plan.day_end):
                 plan.spans.append(span)  # a late wake now reaches into this day: its morning isn't open time
                 plan.spans.sort(key=lambda s: s.start_dt.timestamp())
+        if woke not in (None, "") and self._db is not None:  # up before sunrise: the day begins there
+            from thirties_core.day_edges import set_reach
+            set_reach(self._db, plan)
         replanned = ""
         if work is not None and work_was is not None and work in changed:
             replanned = replan_after_work(self.pt, work, work_was, work_started not in (None, ""),
@@ -2016,7 +2024,7 @@ class AssistantTools(KindTools):
     def review_day(self, **_: Any) -> str:
         plan = self.pt.day_plan
         now = self.pt._now()
-        pending = unreviewed_spans(plan.spans, now, plan.day_start)
+        pending = unreviewed_spans(plan.spans, now, plan.reaches_from)
         if not pending:
             return "Everything that has ended so far has an outcome recorded."
         lines = [f"- {format_clock(s.start_dt)} – {format_clock(s.end_dt)}: {s.title} id={s.id}" for s in pending]
@@ -2055,7 +2063,7 @@ class AssistantTools(KindTools):
         done_ids = self._db.completed_since(today - timedelta(days=1)) if self._db else set()
         done_titles = {s.title.strip().lower() for p in (yesterday, self.pt.day_plan) for s in p.spans
                        if s.status == SpanStatus.DONE}
-        pending = [s for s in unreviewed_spans(yesterday.spans, now, yesterday.day_start)
+        pending = [s for s in unreviewed_spans(yesterday.spans, now, yesterday.reaches_from)
                    if self._carries_over(s, ctx) and not self.pt._is_fixed(s)
                    and s.task_id not in done_ids and s.title.strip().lower() not in done_titles]  # done another way
         floor = now.replace(minute=0 if now.minute < 30 else 30, second=0, microsecond=0) + timedelta(minutes=30)
@@ -3098,7 +3106,7 @@ class AssistantTools(KindTools):
         if weather is None:
             return []
         plan, now = self.pt.day_plan, self.pt._now()
-        start = max(now, plan.day_start) if plan.day_start <= now < plan.day_end else plan.day_start
+        start = max(now, plan.begins) if plan.holds(now) else plan.begins
         sleep = next((s.start_dt for s in plan.active_spans() if s.is_envelope and s.category.value == "sleep"
                       and s.start_dt > start), plan.day_end)
         try:

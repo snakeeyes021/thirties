@@ -372,7 +372,7 @@ def push_back(tools: "PlanTools", by: int, since: Optional[datetime] = None) -> 
     later in the day absorbs the push. What would run into bedtime stays where it was and is named, never dropped."""
     plan = tools.day_plan
     now = tools._now()
-    live = plan.day_start <= now < plan.day_end
+    live = plan.holds(now)
     delta = timedelta(minutes=by)
     lo = since if since is not None else (thirty_of(now - delta) if live else plan.day_start)
     chain = sorted((s for s in plan.active_spans() if flexible(tools, plan, s)
@@ -505,7 +505,7 @@ def out_of_work(tools: "PlanTools", plan: DayPlan, works: List[EventSpan]) -> Li
     from thirties_core.if_time import _waking_end
     from thirties_core.replan import outdoors as needs_daylight  # by its wording, or the user said so
     now = tools._now()
-    live = plan.day_start <= now < plan.day_end
+    live = plan.holds(now)
     lo = max(plan.day_start, now) if live else plan.day_start
     units, kept = _units(tools, plan, works, now if live else plan.day_start)
     lines: List[str] = []

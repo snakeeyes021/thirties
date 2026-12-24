@@ -246,6 +246,24 @@ def build_base_thirties(
     return blocks
 
 
+def early_thirties(lat: float, lon: float, target_date: date, tz_name: str | ZoneInfo = "UTC") -> List[ThirtyBlock]:
+    """The thirties before target_date's canvas that its day can reach back to (DayPlan.begins): from 4 AM to the
+    thirty sunrise falls in, counted down from it (-1 is the last). Dark, or twilight from dawn on."""
+    from thirties_core.models import four_on
+    tz = _get_zoneinfo(tz_name)
+    phases = get_solar_phases(lat, lon, target_date, tz)
+    start = diurnal_day_start(phases["sunrise"])
+    count = round((start.timestamp() - four_on(start).timestamp()) / 1800)
+    start_utc = start.astimezone(timezone.utc)
+    out: List[ThirtyBlock] = []
+    for index in range(-count, 0):
+        a, b = (start_utc + timedelta(minutes=30 * index)).astimezone(tz), \
+            (start_utc + timedelta(minutes=30 * (index + 1))).astimezone(tz)
+        out.append(ThirtyBlock(index, a, b, is_sunlight=False,
+                               is_twilight=phases["dawn"] <= a + timedelta(minutes=15) < phases["sunrise"]))
+    return out
+
+
 def create_base_day_plan(
     lat: float,
     lon: float,

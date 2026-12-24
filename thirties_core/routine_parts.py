@@ -265,7 +265,7 @@ def after_move(pt: Any, span: EventSpan, together: List[EventSpan], was_start: A
         if thirty_of(m.start_dt) == here:
             continue  # already in the thirty the step went to
         start, end = m.start_dt + delta, m.end_dt + delta
-        if start < plan.day_start or end > plan.day_end:
+        if start < plan.reaches_from or end > plan.day_end:
             continue  # it can't go there: it stays, and the next build puts it back with its part
         origins.setdefault(m.id, (m.start_dt, m.end_dt))  # where it sat before the part took it along this turn
         m.start_dt, m.end_dt = start, end

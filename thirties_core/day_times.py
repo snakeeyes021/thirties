@@ -125,14 +125,16 @@ def _set(span: EventSpan, start: Optional[datetime], end: Optional[datetime], so
         span.time_source = source
 
 
-def _clock(text: Any, plan: DayPlan, now: datetime, after: Optional[datetime] = None) -> datetime:
+def _clock(text: Any, plan: DayPlan, now: datetime, after: Optional[datetime] = None,
+           base: Optional[datetime] = None) -> datetime:
+    base = base or plan.day_start
     if isinstance(text, time):
-        return resolve_clock(text, plan.day_start, after=after)
+        return resolve_clock(text, base, after=after)
     raw = str(text).strip().lower()
     if raw in ("now", "just now", "right now"):
         return now
     try:
-        return resolve_clock(raw, plan.day_start, after=after)
+        return resolve_clock(raw, base, after=after)
     except ClockError as e:
         raise DayTimesError(str(e))
 
@@ -172,9 +174,10 @@ def record_day_times(plan: DayPlan, now: datetime, *, woke: Any = None, slept: A
         said.append(f"went to sleep {format_clock(t)}")
     if work_started not in (None, "") or work_ended not in (None, ""):
         work = work_span(plan)
+        from thirties_core.day_edges import clock_base  # work begun before sunrise began this morning
         if work is None:
             raise DayTimesError("There's no Work on this day's plan. If they worked, add it with add_event first.")
-        start = _clock(work_started, plan, now) if work_started not in (None, "") else None
+        start = _clock(work_started, plan, now, base=clock_base(plan, now)) if work_started not in (None, "") else None
         end = _clock(work_ended, plan, now, after=_with_known(work, start, None)[0]) if work_ended not in (None, "") else None
         stage(work, start=start, end=end)
         if start:

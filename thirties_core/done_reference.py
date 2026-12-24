@@ -228,7 +228,7 @@ def _thirty_said(pt: "PlanTools", message: str) -> Optional[Tuple[Any, Any]]:
                                                                     [hour % 12, hour % 12 + 12])
     base = pt.day_plan.day_start.replace(hour=0, minute=0, second=0, microsecond=0)
     starts = [thirty_of(base + timedelta(hours=h, minutes=minute)) for h in hours]
-    starts = [a if a >= pt.day_plan.day_start else a + timedelta(days=1) for a in starts]  # after midnight: that night
+    starts = [a if a >= pt.day_plan.reaches_from else a + timedelta(days=1) for a in starts]  # after midnight: that night
     try:
         now = pt._now()
         start = min(starts, key=lambda a: abs((a - now).total_seconds()))
@@ -572,7 +572,7 @@ def skip_check(pt: "PlanTools", title: str, start: Optional[Any] = None) -> Opti
     if _named(message, title, titles) or ("?" not in message and title in pointed_back(pt, titles)):
         return None
     from thirties_core.move_scope import stretches  # the day's stretches, read as a request to clear one reads them
-    if start is not None and any(a <= start < b for a, b in stretches(message, pt.day_plan.day_start)):
+    if start is not None and any(a <= start < b for a, b in stretches(message, pt.day_plan.reaches_from)):
         return None
     from thirties_core.said_for_it import told_skip
     if told_skip(message):

@@ -36,7 +36,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from thirties_core.astronomy import get_current_time, get_diurnal_date
+from thirties_core.astronomy import get_current_time
 from thirties_core.backlog import load_backlog
 from thirties_core.clock import format_clock, thirty_ceil, thirty_of
 from thirties_core.conversation import ConversationManager
@@ -169,7 +169,8 @@ class BackgroundService:
 
     def today(self) -> date:
         gen = self.config.general
-        return get_diurnal_date(lat=gen.latitude, lon=gen.longitude, tz_name=gen.timezone)
+        from thirties_core.day_edges import day_at
+        return day_at(self.scheduler.state_db, gen, get_current_time(self.scheduler.tz))
 
     def manager(self) -> ConversationManager:
         with self._lock:
@@ -428,7 +429,7 @@ class BackgroundService:
         manager = self.manager()
         plan = manager.day_plan
         sent = whats_next.SentSummaries(self.scheduler.state_db)
-        if not (plan.day_start <= now < plan.day_end) or not sent.due(plan, now):
+        if not plan.holds(now) or not sent.due(plan, now):
             return status
         skip = {t.strip().lower() for t in asked}
         everything = missed_for(manager.tools, now)
@@ -921,7 +922,7 @@ class BackgroundService:
         with manager.turn_lock:
             manager.reload_plan()
         plan = manager.day_plan
-        if not (plan.day_start <= now < plan.day_end):
+        if not plan.holds(now):
             return
         by_id = {s.id: s for s in plan.spans}
         done, skipped, seen = [], [], set()

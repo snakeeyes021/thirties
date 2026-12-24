@@ -51,6 +51,16 @@ def parse_clock(text: str) -> time:
     return time(hour, minute)
 
 
+_DATED_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
+
+
+def clock_arg(t: datetime, day_start: datetime) -> str:
+    """A moment on the page as a tool takes it: its clock time, or the date with it when the clock time alone would
+    be read as another moment of the day that starts at ``day_start`` (the last hours of the night)."""
+    plain = format_clock(t)
+    return plain if resolve_clock(plain, day_start) == t else t.strftime("%Y-%m-%dT%H:%M")
+
+
 def resolve_clock(text, day_start: datetime, after: Optional[datetime] = None) -> datetime:
     """Place a clock time (words, or a ``time`` already known) on the diurnal day that starts at day_start.
 
@@ -58,8 +68,10 @@ def resolve_clock(text, day_start: datetime, after: Optional[datetime] = None) -
     With ``after`` (used for end times), returns the first occurrence strictly after it,
     so '10:30 PM' to '6:30 AM' ends on the following morning.
     """
-    t = text if isinstance(text, time) else parse_clock(text)
     tz = day_start.tzinfo
+    if isinstance(text, str) and _DATED_RE.match(text):  # a moment of its own (clock_arg): nothing to work out
+        return datetime.fromisoformat(text).replace(tzinfo=tz)
+    t = text if isinstance(text, time) else parse_clock(text)
     anchor = after if after is not None else day_start
     candidate = datetime.combine(anchor.date(), t, tzinfo=tz)
     if after is not None:
