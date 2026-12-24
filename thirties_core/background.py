@@ -73,7 +73,7 @@ PANEL_QUIET = 90  # seconds with no more ticks in the app's day panel before the
 def day_stretches(plan) -> List[tuple]:
     """The day cut into natural stretches for messages: from waking to sleep, cut at fixed commitments (calendar
     events, work), at sunset and at sleep; stretches over three hours are split evenly at thirties."""
-    fixed = [s for s in plan.active_spans() if not s.tentative and
+    fixed = [s for s in plan.as_happened().active_spans() if not s.tentative and
              (s.category in (SpanCategory.CALENDAR, SpanCategory.WORK) or s.is_firm)]
     sleeps = sorted((s for s in plan.spans if s.category == SpanCategory.SLEEP), key=lambda s: s.start_dt)
     wake = max([s.end_dt for s in sleeps if s.end_dt <= plan.day_start + timedelta(hours=12)] + [plan.day_start])

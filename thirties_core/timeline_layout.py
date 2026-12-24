@@ -136,7 +136,8 @@ class Card:
         if s.status != SpanStatus.PLANNED and s.actual_start and s.actual_end and told(s) and \
                 (s.actual_start, s.actual_end) != (s.start_dt, s.end_dt):
             text += f" (really {format_clock(s.actual_start)} – {format_clock(s.actual_end)})"
-        return text
+        from thirties_core.day_times import recorded_work  # Work's card stays at its planned hours
+        return text + (f" ({recorded_work(s)})" if recorded_work(s) else "")
 
 
 @dataclass
@@ -390,6 +391,13 @@ def day_layout(plan: DayPlan, now: Optional[datetime] = None, ongoing: Optional[
     busy = [s for s in plan.active_spans() if s.status != SpanStatus.SKIPPED]
     now_ts = now.timestamp() if now is not None else None
 
+    # What's in a thirty: Work by its planned hours where its card is drawn, and by when it really was for what's
+    # still ahead, so the hours left after work ends early are free to plan
+    real = [s for s in plan.as_happened().active_spans() if s.status != SpanStatus.SKIPPED]
+
+    def in_it(a: datetime, b: datetime, past: bool) -> List[EventSpan]:
+        return [s for s in (busy if past else real) if s.overlaps(a, b)]
+
     slots: List[Slot] = []
     for row, b in enumerate(blocks):
         there = [s for s in busy if s.overlaps(b.start_dt, b.end_dt)]
@@ -398,13 +406,13 @@ def day_layout(plan: DayPlan, now: Optional[datetime] = None, ongoing: Optional[
         past = now_ts is not None and b.end_dt.timestamp() <= now_ts
         slots.append(Slot(row, b.index, b.start_dt, b.end_dt,
                           work=any(s.category == SpanCategory.WORK for s in there), sleep=sleep,
-                          free=not there and not past, past=past))
+                          free=not in_it(b.start_dt, b.end_dt, past) and not past, past=past))
 
     # stretches: runs of empty slots, by kind. Free (to plan; what the free time counts), the night (empty but for
     # Sleep: to plan too), and the past (over: to record what happened)
     stretches: List[FreeStretch] = []
     for s in slots:
-        there = [x for x in busy if x.overlaps(s.start, s.end) and x.category != SpanCategory.SLEEP]
+        there = [x for x in in_it(s.start, s.end, s.past) if x.category != SpanCategory.SLEEP]
         if there:
             continue
         kind = "past" if s.past else "free" if s.free else "night"

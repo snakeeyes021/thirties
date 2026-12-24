@@ -237,7 +237,7 @@ VERB_SPECS: List[Dict[str, Any]] = [
     {
         "name": "record_day",
         "read_only": False,
-        "description": "Log wake, sleep, work start/end timestamps, or energy rating (1..5). Adjusts only Work/Sleep spans.",
+        "description": "Log wake, sleep, work start/end timestamps, or energy rating (1..5). Work keeps its planned hours, with the real times recorded beside them; Sleep moves to its real times. Nothing else changes.",
         "schema": _write_schema({
             "day": {**_DAY, "default": "today"},
             "woke": _TIME,

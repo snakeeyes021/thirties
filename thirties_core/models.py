@@ -17,7 +17,7 @@ from spans; nothing about user activity is stored on blocks.
 from __future__ import annotations
 
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -157,6 +157,15 @@ class EventSpan:
     def is_envelope(self) -> bool:
         """Work and sleep are long backdrops that other spans may sit on top of."""
         return self.category in (SpanCategory.WORK, SpanCategory.SLEEP)
+
+    def as_happened(self) -> EventSpan:
+        """Work at the times it really took, as far as they're known, for working out what time is free or taken.
+        The Work span itself always keeps its planned hours; when it really started and ended is a record beside
+        them (day_times.py). Every other span is already where it happened, so it's returned as it is."""
+        if self.category != SpanCategory.WORK or (self.actual_start is None and self.actual_end is None):
+            return self
+        start, end = self.actual_start or self.start_dt, self.actual_end or self.end_dt
+        return replace(self, start_dt=start, end_dt=end) if start.timestamp() < end.timestamp() else self
 
     def overlaps(self, start: datetime, end: datetime) -> bool:
         # Instants, not wall times: same-zone comparison ignores fold (the DST fall-back hour).
@@ -317,6 +326,11 @@ class DayPlan:
         """Spans that occupy time (unconfirmed invites and show-only events do not)."""
         return [s for s in self.spans if not s.tentative and not s.shown_only]
 
+    def as_happened(self) -> DayPlan:
+        """The same day with Work where it really was (EventSpan.as_happened): what free time is worked out from."""
+        spans = [s.as_happened() for s in self.spans]
+        return self if all(a is b for a, b in zip(spans, self.spans)) else replace(self, spans=spans)
+
     def spans_overlapping(self, start: datetime, end: datetime, include_tentative: bool = False) -> List[EventSpan]:
         pool = self.spans if include_tentative else self.active_spans()
         return sorted((s for s in pool if s.overlaps(start, end)), key=lambda s: s.start_dt.timestamp())
@@ -351,10 +365,10 @@ class DayPlan:
         return " + ".join(titles)
 
     def is_open(self, block: ThirtyBlock) -> bool:
-        return not self.spans_overlapping(block.start_dt, block.end_dt)
+        return not self.as_happened().spans_overlapping(block.start_dt, block.end_dt)
 
     def _in_envelope(self, block: ThirtyBlock) -> bool:
-        return any(s.is_envelope for s in self.spans_overlapping(block.start_dt, block.end_dt))
+        return any(s.is_envelope for s in self.as_happened().spans_overlapping(block.start_dt, block.end_dt))
 
     # --- budgets (derived, never stored) ---
 

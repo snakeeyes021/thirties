@@ -94,8 +94,8 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
         "name": "log_day_times",
         "description": "Record when the user actually woke, went to sleep, started or finished work (\"started work "
                        "at 9:40\", \"done with work\", an answer to the morning or end-of-work question). Only what "
-                       "they said; Work and Sleep move to the real times. Nothing else on the plan moves unless "
-                       "replan is true.",
+                       "they said. Work keeps its planned hours, with the real times recorded beside them; Sleep "
+                       "moves to the real times. Nothing else on the plan moves unless replan is true.",
         "parameters": {"woke": "Clock time they woke up.", "slept": "Clock time they went to sleep.",
                        "work_started": "Clock time work started.",
                        "work_ended": "Clock time work ended, or 'now' if they're just done.",
@@ -1977,7 +1977,8 @@ class AssistantTools(KindTools):
         guessed = str(estimated).strip().lower() in ("true", "1", "yes")
         from thirties_core.day_times import replan_after_work, work_span  # the day follows work
         work = work_span(plan)
-        work_was = (work.start_dt, work.end_dt) if work is not None else None
+        before = work.as_happened() if work is not None else None
+        work_was = (before.start_dt, before.end_dt) if before is not None else None
         # --- times said relative to now ("got up an hour ago"): Python works them out (relative_times.py) ---
         from thirties_core.relative_times import day_times
         said_now = day_times(self.pt, {"woke": woke, "slept": slept, "work_started": work_started,

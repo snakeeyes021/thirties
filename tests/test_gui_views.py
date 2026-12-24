@@ -383,6 +383,31 @@ class AgendaLaneTests(unittest.TestCase):
         self.assertIsNone(agenda.work_btn)  # both said
         self.assertIsNone(agenda.work_replan_btn)
 
+    def test_works_row_goes_by_when_it_really_began_and_ended(self) -> None:
+        from tests.test_gui import _rows
+        from thirties_core.plan_tools import PlanTools
+        tools = PlanTools(self.plan, [], self.sched)
+        agenda = self.view.agenda
+
+        def titles(key):
+            return [r.get_title() for r in _rows(agenda.groups[key])] if key in agenda.groups else []
+
+        self.view.set_actions(tools.execute, None)
+        set_debug_time(at("07:45"))
+        tools.execute("log_day_times", {"work_started": "7:40 AM"})  # early: planned from 8:30
+        self.view.refresh_plan(tools.day_plan, force=True)
+        self.assertIn("Work", titles("now"))
+        self.assertNotIn("Work", titles("next"))
+        row = next(r for r in _rows(agenda.groups["now"]) if r.get_title() == "Work")
+        self.assertEqual(row.get_subtitle(), "Started 7:40 AM")
+        set_debug_time(at("14:40"))
+        tools.execute("log_day_times", {"work_ended": "2:20 PM"})  # early too: planned until 4:00
+        self.view.refresh_plan(tools.day_plan, force=True)
+        self.assertNotIn("Work", titles("now") + titles("next"))
+        work = self.view.timeline.layout.work[0]
+        self.assertEqual((work.span.start_dt, work.span.end_dt), (at("08:30"), at("16:00")))
+        self.assertIn("started 7:40 AM, finished 2:20 PM", work.times)
+
     def test_finished_work_and_replan_routes_through_assistant_replan(self) -> None:
         from thirties_core.plan_tools import PlanTools
         errand = EventSpan("after-work-errand", "Sketch fence layout", at("16:00"), at("16:30"), SpanCategory.TASK)

@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from thirties_core.memory import is_internal
-from thirties_core.models import DayPlan, EventSpan, SpanStatus
+from thirties_core.models import DayPlan, EventSpan, SpanCategory, SpanStatus
 from thirties_core.verbs import ops
 from thirties_core.verbs.envelope import (
     ERR_UNKNOWN_ID,
@@ -121,6 +121,8 @@ def _item_view(span: EventSpan, plan: DayPlan, fx: Facts, shares: Dict[str, List
         d["date"] = span.start_dt.date().isoformat()
     if span.actual_start is not None:
         d["started_at"] = fmt_hhmm(span.actual_start)
+    if span.category == SpanCategory.WORK and span.actual_end is not None:  # its start and end stay the planned ones
+        d["ended_at"] = fmt_hhmm(span.actual_end)
     if span.expected_end is not None:
         d["expected_end"] = fmt_hhmm(span.expected_end)
     facts = _facts_view(span, fx, plan.day_start)

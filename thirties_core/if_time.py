@@ -151,7 +151,7 @@ def doubled_slot(pt, minutes: int, after: Optional[datetime] = None) -> Optional
     t = first_fitting_thirty(now, minutes)
     need = timedelta(minutes=minutes)
     while t + need <= end:
-        inside = [s for s in pt.day_plan.spans if s.status == SpanStatus.PLANNED and not s.shown_only
+        inside = [s for s in pt.day_plan.as_happened().spans if s.status == SpanStatus.PLANNED and not s.shown_only
                   and s.start_dt < t + need and s.end_dt > t]
         # nor beside something that keeps its time (a rest the user asked for is a gap, not room to share)
         fixed = [s for s in inside if s.category in (SpanCategory.CALENDAR, SpanCategory.WORK, SpanCategory.SLEEP)

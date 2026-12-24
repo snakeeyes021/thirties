@@ -8,11 +8,14 @@ the answer on the Sleep and Work spans themselves, the same way an outcome is
 recorded on an activity:
 
 - ``actual_start`` / ``actual_end`` hold what's known (either may be missing:
-  a wake time says nothing about bedtime), ``time_source`` says how reliable,
-  and ``planned_start`` / ``planned_end`` keep the plan.
-- The span moves to the real times, so everything that reads the plan (open
-  time, the rollover's placement, the day's stretches, messages) follows what
-  happened without knowing about this module.
+  a wake time says nothing about bedtime), ``time_source`` says how reliable.
+- **Work stays as planned.** Its span keeps the hours on the plan (the user's
+  own work hours, or what they changed that day to); when it really started and
+  ended is only ever a record beside them. What time is free or taken is worked
+  out from the record (``EventSpan.as_happened``): work that ended early leaves
+  the rest of its hours free, without the plan saying anything else.
+- Sleep moves to the real times, with ``planned_start`` / ``planned_end``
+  keeping the plan, so the waking day follows when the user really woke.
 - Statistics read the actual times (``day_time_facts``).
 
 A fitness tracker can supply sleep later through ``record_day_times``; the
@@ -90,20 +93,34 @@ def wake_time(plan: DayPlan, extra: Optional[List[EventSpan]] = None) -> Optiona
 # Recording
 # ----------------------------------------------------------------------------
 
+def _with_known(span: EventSpan, start: Optional[datetime], end: Optional[datetime]) -> Tuple[datetime, datetime]:
+    """The envelope's times with ``start`` / ``end`` said: what isn't said is what's recorded already, else the plan."""
+    return start or span.actual_start or span.start_dt, end or span.actual_end or span.end_dt
+
+
+def recorded_work(span: EventSpan) -> str:
+    """"started 9:20 AM, finished 5:10 PM": when Work really started and ended, as far as it's recorded; '' for
+    anything else, or with nothing recorded."""
+    if span.category != SpanCategory.WORK:
+        return ""
+    said = [(word, t) for word, t in (("started", span.actual_start), ("finished", span.actual_end)) if t is not None]
+    return ", ".join(f"{word} {format_clock(t)}" for word, t in said)
+
+
 def _set(span: EventSpan, start: Optional[datetime], end: Optional[datetime], source: str) -> None:
-    """Record actual times on an envelope and move it there, keeping the plan."""
-    new_start = start or span.start_dt
-    new_end = end or span.end_dt
+    """Record actual times on an envelope. Sleep moves there, keeping its plan; Work's own times are never touched."""
+    new_start, new_end = _with_known(span, start, end)
     if new_start.timestamp() >= new_end.timestamp():
         raise DayTimesError(f"{span.title} would end before it starts ({format_clock(new_start)} – "
                             f"{format_clock(new_end)}).")
-    if span.planned_start is None:
-        span.planned_start, span.planned_end = span.start_dt, span.end_dt
     if start is not None:
         span.actual_start = start
     if end is not None:
         span.actual_end = end
-    span.start_dt, span.end_dt = new_start, new_end
+    if span.category != SpanCategory.WORK:
+        if span.planned_start is None:
+            span.planned_start, span.planned_end = span.start_dt, span.end_dt
+        span.start_dt, span.end_dt = new_start, new_end
     if span.time_source not in RELIABLE or source in RELIABLE:
         span.time_source = source
 
@@ -158,7 +175,7 @@ def record_day_times(plan: DayPlan, now: datetime, *, woke: Any = None, slept: A
         if work is None:
             raise DayTimesError("There's no Work on this day's plan. If they worked, add it with add_event first.")
         start = _clock(work_started, plan, now) if work_started not in (None, "") else None
-        end = _clock(work_ended, plan, now, after=start or work.start_dt) if work_ended not in (None, "") else None
+        end = _clock(work_ended, plan, now, after=_with_known(work, start, None)[0]) if work_ended not in (None, "") else None
         stage(work, start=start, end=end)
         if start:
             said.append(f"started work {format_clock(start)}")
@@ -168,7 +185,8 @@ def record_day_times(plan: DayPlan, now: datetime, *, woke: Any = None, slept: A
         raise DayTimesError("Say which times: woke, slept, work_started or work_ended.")
     # check everything first, so a bad time changes nothing
     for span, start, end in changes.values():
-        if (start or span.start_dt).timestamp() >= (end or span.end_dt).timestamp():
+        new_start, new_end = _with_known(span, start, end)
+        if new_start.timestamp() >= new_end.timestamp():
             raise DayTimesError(f"{span.title} would end before it starts.")
     for span, start, end in changes.values():
         _set(span, start, end, source)
@@ -179,16 +197,11 @@ def record_day_times(plan: DayPlan, now: datetime, *, woke: Any = None, slept: A
 # Replanning from it: work started or ended, and the rest of the day follows
 # ----------------------------------------------------------------------------
 
-# Whether work that started late (or early), with nothing said about its end, runs its planned length: True expects a
-# 9:00 – 5:00 day that started at 9:40 to end at 5:40 and plans the evening from then. Off: Work and Sleep change only
-# when the user talks about them (PlanTools._envelope_ok), so the planned end stays until they say when work ended.
-WORK_KEEPS_ITS_LENGTH = False
-
-
 def replan_after_work(tools, work: EventSpan, was: Tuple[datetime, datetime], started: bool, ended: bool,
                       replan: bool = True) -> str:
-    """After the user says when work started or ended: Work's expected end follows a late start, and the rest of the
-    day is planned from it. What now falls inside Work, or right as it ends, moves along (placement.make_way: half
+    """After the user says when work started or ended: the rest of the day is planned from when it really ended. Work
+    itself keeps its planned times (a late start says nothing about the end). ``was``: when it was, as far as was
+    known before (as_happened). What now falls inside Work, or right as it ends, moves along (placement.make_way: half
     an hour clear after work, fixed things and meals stay); an earlier end leaves the time free and says how much.
     With ``replan`` off (the default of the tool and the plain "Finished work" button) nothing is moved or
     stretched: the times are recorded, and the reply only says what is free. Returns the sentences for the reply
@@ -196,12 +209,7 @@ def replan_after_work(tools, work: EventSpan, was: Tuple[datetime, datetime], st
     from thirties_core.breathing import AFTER_WORK
     from thirties_core.placement import apply_flow, flexible, make_way
     plan = tools.day_plan
-    if replan and started and not ended and WORK_KEEPS_ITS_LENGTH and work.actual_end is None:
-        length = (work.planned_end or was[1]) - (work.planned_start or was[0])
-        new_end = work.start_dt + length
-        if new_end != work.end_dt:
-            work.end_dt = new_end
-            tools._persist(work)
+    work = work.as_happened()  # a copy at its real times: the plan's own Work isn't touched
     out: List[str] = []
     if work.end_dt > was[1] and replan:
         chain = sorted((s for s in plan.active_spans() if flexible(tools, plan, s) and s.start_dt >= was[1]
@@ -322,7 +330,7 @@ def day_time_facts(spans: List[EventSpan], min_samples: int = 3) -> List[str]:
     works = [s for s in spans if s.category == SpanCategory.WORK and s.time_source in RELIABLE]
     starts = [s for s in works if s.actual_start]
     if len(starts) >= min_samples:
-        drift = _round15(statistics.median((s.actual_start - (s.planned_start or s.actual_start)).total_seconds() / 60
+        drift = _round15(statistics.median((s.actual_start - (s.planned_start or s.start_dt)).total_seconds() / 60
                                            for s in starts))
         facts.append(f"Work usually starts {_late(drift)} ({len(starts)} days recorded).")
     whole = [s for s in works if s.actual_start and s.actual_end]
@@ -339,4 +347,4 @@ def day_time_facts(spans: List[EventSpan], min_samples: int = 3) -> List[str]:
 
 
 __all__ = ["record_day_times", "due_question", "day_time_facts", "wake_time", "morning_sleep", "night_sleep",
-           "work_span", "DayTimesError", "ASK_AT_LEVELS"]
+           "work_span", "recorded_work", "DayTimesError", "ASK_AT_LEVELS"]

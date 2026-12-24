@@ -891,7 +891,7 @@ def crossing_notes(index: NoteIndex, spans: Iterable[EventSpan]) -> List[str]:
 
 def work_overlaps(plan: DayPlan, span: EventSpan) -> List[str]:
     """A plain fact for each Work span this item overlaps (never a judgement on whether it belongs there)."""
-    return [f"overlaps Work ({fmt_hhmm(w.start_dt)}-{fmt_hhmm(w.end_dt)})" for w in plan.spans
+    return [f"overlaps Work ({fmt_hhmm(w.start_dt)}-{fmt_hhmm(w.end_dt)})" for w in plan.as_happened().spans
             if w.id != span.id and w.category == SpanCategory.WORK and not w.shown_only
             and w.start_dt < span.end_dt and w.end_dt > span.start_dt]
 

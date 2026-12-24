@@ -50,7 +50,7 @@ def capture(plan: DayPlan, span: EventSpan, now: datetime, wake: Optional[dateti
     """What surrounded ``span`` on ``plan`` at ``now``. ``wake`` / ``bed``: the day's actual (or planned) waking
     hours, from day_times; without them, the canvas edges stand in."""
     start, end = span.actual_start or span.start_dt, span.actual_end or span.end_dt
-    others = [s for s in plan.spans if s.id != span.id and _occupied(s)]
+    others = [s for s in plan.as_happened().spans if s.id != span.id and _occupied(s)]
     foreground = [s for s in others if not s.is_envelope]
     wake = wake or plan.day_start
     bed = bed or plan.day_end

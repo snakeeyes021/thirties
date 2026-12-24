@@ -49,7 +49,7 @@ def part_of_day(dt: datetime) -> str:
 
 
 def _occupied(plan: DayPlan, start: datetime, end: datetime) -> List[EventSpan]:
-    return [s for s in plan.spans_overlapping(start, end) if s.status != SpanStatus.SKIPPED]
+    return [s for s in plan.as_happened().spans_overlapping(start, end) if s.status != SpanStatus.SKIPPED]
 
 
 def fullness(plan: DayPlan, now: Optional[datetime] = None) -> Dict[str, Tuple[int, int]]:
@@ -87,13 +87,13 @@ class Slot:
 
 
 def _neighbour_before(plan: DayPlan, t: datetime) -> Optional[EventSpan]:
-    ended = [s for s in plan.active_spans() if s.status != SpanStatus.SKIPPED and s.end_dt <= t
+    ended = [s for s in plan.as_happened().active_spans() if s.status != SpanStatus.SKIPPED and s.end_dt <= t
              and t - s.end_dt < THIRTY]
     return max(ended, key=lambda s: (s.end_dt, not s.is_envelope)) if ended else None
 
 
 def _neighbour_after(plan: DayPlan, t: datetime) -> Optional[EventSpan]:
-    starting = [s for s in plan.active_spans() if s.status != SpanStatus.SKIPPED and s.start_dt >= t
+    starting = [s for s in plan.as_happened().active_spans() if s.status != SpanStatus.SKIPPED and s.start_dt >= t
                 and s.start_dt - t < THIRTY]
     return min(starting, key=lambda s: (s.start_dt, s.is_envelope)) if starting else None
 

@@ -563,7 +563,7 @@ def fallback_start(text: str, plan: "DayPlan") -> Optional[datetime]:
         except ClockError:
             return None
     if AFTER_WORK_RE.search(text):
-        work = [sp for sp in plan.spans if sp.category == SpanCategory.WORK and sp.status != SpanStatus.SKIPPED]
+        work = [sp for sp in plan.as_happened().spans if sp.category == SpanCategory.WORK and sp.status != SpanStatus.SKIPPED]
         return thirty_ceil(max(sp.end_dt for sp in work)) if work else None
     return None
 

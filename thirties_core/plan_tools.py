@@ -1806,7 +1806,8 @@ class PlanTools:
         if lo >= hi:
             return []
         busy = _merge_intervals([(max(s.start_dt, lo), min(s.end_dt, hi))
-                                 for s in self.day_plan.spans_overlapping(lo, hi) if s.status != SpanStatus.SKIPPED])
+                                 for s in self.day_plan.as_happened().spans_overlapping(lo, hi)
+                                 if s.status != SpanStatus.SKIPPED])
         windows, cursor = [], lo
         for b_start, b_end in busy:
             if b_start > cursor:
@@ -2147,7 +2148,10 @@ class PlanTools:
         from thirties_core.under_way import recorded  # under way: when it began, for the record (under_way.py)
         if recorded(s):
             flags.append(f"under way, {recorded(s)}")
-        if upcoming_from and s.end_dt <= upcoming_from:
+        from thirties_core.day_times import recorded_work  # Work keeps its planned times: the real ones are said here
+        if recorded_work(s):
+            flags.append(f"really {recorded_work(s)}")
+        if upcoming_from and s.as_happened().end_dt <= upcoming_from:
             flags.append("already over")
         # --- planned from a block that has begun, and nothing says it started (resize_now.py) ---
         from thirties_core.resize_now import fact as not_started_fact

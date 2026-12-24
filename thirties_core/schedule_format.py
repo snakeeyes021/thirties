@@ -240,10 +240,11 @@ def schedule_sections(plan: DayPlan, now: datetime, fmt: Optional[Mapping[str, A
         return not (hide and s.is_envelope)
 
     planned = [s for s in spans if s.status == SpanStatus.PLANNED and visible(s)]
-    here = [s for s in planned if s.start_dt < hi and s.end_dt > lo
+    real = {s.id: s.as_happened() for s in planned}  # where Work stands now goes by when it really began or ended
+    here = [s for s in planned if real[s.id].start_dt < hi and real[s.id].end_dt > lo
             and (s.actual_end is None or s.actual_end > now)]
     here_ids = {s.id for s in here}
-    upcoming = [s for s in planned if s.start_dt >= hi and s.id not in here_ids]
+    upcoming = [s for s in planned if real[s.id].start_dt >= hi and s.id not in here_ids]
     past = [s for s in planned if s.end_dt <= lo and s.id not in here_ids and s.category in _PLANNABLE
             and s.time_source not in ("running", "auto_done")]
     done = [s for s in spans if s.status == SpanStatus.DONE]

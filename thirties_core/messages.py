@@ -173,7 +173,7 @@ def status_line(plan: DayPlan, now: datetime, next_start: Optional[datetime] = N
     if (config is not None or db is not None) and not status_wanted(config, db, plan.target_date, said):
         return ""
     block = thirty_of(now)
-    here = [s for s in _row_items(plan) if not s.tentative and s.status == SpanStatus.PLANNED
+    here = [s for s in _row_items(plan.as_happened()) if not s.tentative and s.status == SpanStatus.PLANNED
             and s.start_dt < block + HALF and s.end_dt > block]
     on_top = [s for s in here if not s.is_envelope]
     here = on_top or here  # what's placed on Work is what's happening; Work alone when nothing is
@@ -219,6 +219,7 @@ def schedule_rows(plan: DayPlan, start: Optional[datetime] = None, planned_only:
     formatter: the schedule (render_schedule) and what's next after a change (whats_next) both lay rows out
     here. Done items are never rows (11-02: done items still on the schedule were noise), not even for the whole
     day. ``planned_only``: what's still to come (nothing skipped or unanswered either)."""
+    plan = plan.as_happened() if start is not None else plan  # what's to come: work that has begun or ended isn't
     items = [s for s in _row_items(plan) if (start is None or s.start_dt >= start) and s.status != SpanStatus.DONE
              and (not planned_only or (s.status == SpanStatus.PLANNED and not s.tentative))]  # done: never listed
     opens = _own_openings(items)
@@ -259,6 +260,7 @@ def whole_day_lines(plan: DayPlan, now: Optional[datetime] = None) -> List[str]:
     ``now`` (the day being lived): the block under way is its "Now:" row, each thing in it with its own end when it
     runs past the block ("Now: Studio hours (until 4:00 PM) + Fix the latch"), never its start, which reads as
     already past to someone who began a few minutes into it."""
+    from thirties_core.day_times import recorded_work
     current = thirty_of(now) if now is not None else None
     groups: List[List[EventSpan]] = []
     for s in sorted(_row_items(plan), key=lambda s: (s.start_dt.timestamp(), -s.end_dt.timestamp())):
@@ -282,6 +284,8 @@ def whole_day_lines(plan: DayPlan, now: Optional[datetime] = None) -> List[str]:
             extras = []
             if shown_end(s) != end and shown_end(s) > block + HALF:
                 extras.append(f"until {format_clock(shown_end(s))}")
+            if recorded_work(s):  # Work is told by its planned hours, with when it really was beside them
+                extras.append(recorded_work(s))
             if _note(s) and not one_note:
                 extras.append(_note(s))
             return _titled(s, first) + (f" ({', '.join(extras)})" if extras else "")  # a real time: "at 2:45 PM"

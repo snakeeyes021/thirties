@@ -38,12 +38,12 @@ class DayTimesCase(unittest.TestCase):
 
 
 class TestRecording(DayTimesCase):
-    def test_work_start_and_wake_move_the_envelopes_and_keep_the_plan(self):
+    def test_a_work_start_leaves_work_as_planned_and_a_wake_moves_sleep(self):
         result = self.t.execute("log_day_times", {"woke": "7:40 AM", "work_started": "9:10 AM"})
         self.assertEqual(result, "Recorded: woke 7:40 AM, started work 9:10 AM.")
         plan = self.fresh()
         work = work_span(plan)
-        self.assertEqual((work.start_dt, work.actual_start, work.planned_start), (at("09:10"), at("09:10"), at("08:30")))
+        self.assertEqual((work.start_dt, work.actual_start), (at("08:30"), at("09:10")))  # the record, beside the plan
         self.assertIsNone(work.actual_end)  # not over yet: nothing said about the end
         self.assertEqual(work.time_source, "reported")
         sleep = morning_sleep(plan, self.history())
@@ -58,7 +58,8 @@ class TestRecording(DayTimesCase):
     def test_done_with_work_now_and_bedtime(self):
         self.now("17:20")
         self.t.execute("log_day_times", {"work_ended": "now"})
-        self.assertEqual(work_span(self.fresh()).end_dt, at("17:20"))  # ran long; the evening shrinks
+        work = work_span(self.fresh())
+        self.assertEqual((work.end_dt, work.actual_end), (at("16:00"), at("17:20")))  # ran long: the plan stays
         self.now("23:50")
         self.t.execute("log_day_times", {"slept": "11:45 PM"})
         night = next(s for s in self.fresh().spans if s.category == SpanCategory.SLEEP and s.start_dt > at("12:00"))

@@ -334,12 +334,11 @@ class TestAllTwentyOneVerbs(unittest.TestCase):
                 self.assertTrue(r["ok"], r)
                 self._assert_touched_allowed("record_day", r)
                 sp = self.db.get_span("work-1")
-                self.assertEqual(sp.start_dt, want)
+                self.assertEqual((sp.start_dt, sp.end_dt), (_dt(9, 0), _dt(17, 0)))  # the plan stays
                 self.assertEqual(sp.actual_start, want)
-                self.assertEqual(sp.planned_start, _dt(9, 0))
                 und = run("undo", {"id": r["undo_id"]}, self.ctx)
                 self.assertTrue(und["ok"], und)
-                self.assertEqual(self.db.get_span("work-1").start_dt, _dt(9, 0))
+                self.assertIsNone(self.db.get_span("work-1").actual_start)
 
         # Also verify woke and work_ended in the 10-12 window.
         r_both = run("record_day", {"woke": "10:00", "work_started": "10:00 AM", "work_ended": "12:00"}, self.ctx)

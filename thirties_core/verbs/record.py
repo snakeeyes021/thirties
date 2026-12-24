@@ -1,8 +1,9 @@
 """Recording verbs: `record`, `record_day`, `facts`.
 
 They write down what happened or what is true. They never move another item: `record` changes the named item (and
-its own list line and Today twin); `record_day` resizes only the Work and Sleep spans themselves; `facts` stores
-facts and never touches a span's time.
+its own list line and Today twin); `record_day` writes only on the Work and Sleep spans themselves (Work
+keeps its planned hours, the real ones are a record beside them); `facts` stores facts and never touches a span's
+time.
 """
 
 from __future__ import annotations

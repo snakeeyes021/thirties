@@ -471,8 +471,10 @@ class AgendaPage(Gtk.ScrolledWindow):
         behind = [s for s in unmarked_spans(spans, block) if _markable(s)]
         if behind:  # first: being behind is common, and these are what to sort out
             self._fill(self._group("behind", BEHIND_TITLE), behind, now, behind=True)
-        current = [s for s in spans if thirty_of(s.start_dt) <= block < _block_end(s) and s.status == SpanStatus.PLANNED
-                   and not (s.is_envelope and not s.start_dt <= now < s.end_dt)]
+        def on_now(s: EventSpan) -> bool:  # Work by when it really began or ended, whatever its planned hours
+            real = s.as_happened()
+            return thirty_of(real.start_dt) <= block < _block_end(real) and (not s.is_envelope or real.covers(now))
+        current = [s for s in spans if s.status == SpanStatus.PLANNED and on_now(s)]
         group = self._group("now", "Now")
         if planned:
             group.set_header_suffix(self.replan_btn)
@@ -483,15 +485,15 @@ class AgendaPage(Gtk.ScrolledWindow):
                          and _takes_time(s)]
             until = f" until {short_clock(min(self._when(s) for s in following))}" if following else ""
             # in the time column: when the free stretch began, so the row lines up with the rest (11-05)
-            began = max((_block_end(s) for s in spans if _takes_time(s) and s.status != SpanStatus.SKIPPED
-                         and _block_end(s) <= block), default=None)
+            began = max((_block_end(s) for s in plan.as_happened().spans_in_view() if _takes_time(s)
+                         and s.status != SpanStatus.SKIPPED and _block_end(s) <= block), default=None)
             if began is None:
                 began = next((s.end_dt for s in spans if s.category == SpanCategory.SLEEP and s.end_dt <= now),
                              plan.day_start)
             self._add_blocks(group, [(thirty_of(began), Adw.ActionRow(title=f"Free{until}"))])
             if current:  # someone else's event, or an invite, happening now: shown under "Free", dimmed
                 self._fill(group, current, now)
-        upcoming = [s for s in spans if thirty_of(s.start_dt) > block and s.status == SpanStatus.PLANNED]
+        upcoming = [s for s in spans if thirty_of(s.as_happened().start_dt) > block and s.status == SpanStatus.PLANNED]
         listed = {s.id for s in (current if any(_takes_time(x) for x in current) else []) + upcoming}
         self._fill_today_rows(now, listed)  # work started or finished: a tap
         if upcoming:

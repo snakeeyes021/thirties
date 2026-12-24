@@ -86,7 +86,7 @@ def moved_since(before: Snapshot, plan: DayPlan) -> List[EventSpan]:
 def _mine(plan: DayPlan) -> List[EventSpan]:
     """The user's own things still to come, as the schedule lists them (_row_items), planned only."""
     from thirties_core.messages import _row_items
-    return [s for s in _row_items(plan) if s.status == SpanStatus.PLANNED and not s.tentative]
+    return [s for s in _row_items(plan.as_happened()) if s.status == SpanStatus.PLANNED and not s.tentative]
 
 
 def _moved_line(moved: List[EventSpan], plan: DayPlan, said: str) -> str:
@@ -328,7 +328,7 @@ def plan_signature(plan: DayPlan) -> str:
     plan (an add, a move, a tick, here or in the app) changes it."""
     from thirties_core.messages import _row_items
     items = sorted((s.id, s.start_dt.isoformat(), s.end_dt.isoformat(), s.status.value, bool(s.tentative))
-                   for s in _row_items(plan))
+                   for s in _row_items(plan.as_happened()))
     return hashlib.sha1(json.dumps(items).encode("utf-8")).hexdigest()[:16]
 
 

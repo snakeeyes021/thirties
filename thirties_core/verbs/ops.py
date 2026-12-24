@@ -130,10 +130,11 @@ def open_stretches(
     """Compute free stretches in [from_dt, until_dt) around active non-envelope/non-ignored spans.
 
     Work is an envelope that tasks may be placed inside, so by default it doesn't count as busy. With
-    ``exclude_work`` its hours are taken out of the free stretches too (what `look` reports as open time)."""
+    ``exclude_work`` its hours are taken out of the free stretches too (what `look` reports as open time): the hours
+    it really took, once they're recorded."""
     ignore = ignore_ids or set()
     busy: List[Tuple[datetime, datetime]] = []
-    for s in plan.spans:
+    for s in plan.as_happened().spans:
         if s.id in ignore or s.shown_only or s.status in (SpanStatus.SKIPPED,):
             continue
         if s.category == SpanCategory.WORK and not exclude_work:

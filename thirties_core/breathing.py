@@ -25,7 +25,7 @@ SLACK = timedelta(minutes=30)        # ...and then this much free
 def after_work(plan: DayPlan) -> List[Tuple[datetime, datetime]]:
     """The stretches kept clear after Work ends, on this day's canvas."""
     out = []
-    for s in plan.spans:
+    for s in plan.as_happened().spans:
         if s.category == SpanCategory.WORK and s.status != SpanStatus.SKIPPED and not s.tentative \
                 and plan.day_start < s.end_dt < plan.day_end:
             out.append((s.end_dt, min(s.end_dt + AFTER_WORK, plan.day_end)))

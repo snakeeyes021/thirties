@@ -191,7 +191,12 @@ def _mark_text(fx: Any, span: Any) -> str:
     if mark == "fixed":
         return "[fixed]"
     if mark == "envelope":
-        return f"[{span.category.value}]" if span.category.value in ("work", "sleep") else "[fixed]"
+        if span.category.value not in ("work", "sleep"):
+            return "[fixed]"
+        # Work's row shows its planned hours; when it really started and ended is said beside them
+        real = [f"{word} {hhmm(t)}" for word, t in (("started", span.actual_start), ("finished", span.actual_end))
+                if span.category.value == "work" and t is not None]
+        return f"[{', '.join([span.category.value] + real)}]"
     if mark == "routine":
         return "[routine]"
     if mark == "started":
