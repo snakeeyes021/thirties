@@ -1136,8 +1136,7 @@ class PlanTools:
         start_dt = self._start(start) if cat != SpanCategory.SLEEP else resolve_clock(str(start), self.day_plan.day_start)
         # --- an early-morning time is this morning's, never tomorrow's unsaid (day_edges.py) ---
         if not self.by_hand and cat not in (SpanCategory.WORK, SpanCategory.SLEEP):
-            from thirties_core.day_edges import now_this_morning, refuse_gone, said_tomorrow
-            start_dt = said_tomorrow(self, start_dt)
+            from thirties_core.day_edges import now_this_morning, refuse_gone
             if now_this_morning(self, start_dt):  # what they're doing right now: recorded now, never refused
                 return self.doing_now(str(title).strip(), until=end, duration=duration)
             why = refuse_gone(self, str(title).strip(), start_dt)
@@ -1376,8 +1375,6 @@ class PlanTools:
             if start not in (None, ""):
                 new_start = self._start(start) if span.category != SpanCategory.SLEEP \
                     else resolve_clock(str(start), self.day_plan.day_start)
-                from thirties_core.day_edges import said_tomorrow
-                new_start = new_start if self.by_hand or span.is_envelope else said_tomorrow(self, new_start)
             if end not in (None, ""):
                 new_end = self._end(end, new_start)
             elif duration not in (None, ""):

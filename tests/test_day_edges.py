@@ -26,6 +26,9 @@ class EdgeCase(RoutineCase):
         finally:
             self.t.user_message = None
 
+    def stored(self, title):
+        return [s for s in self.sched.state_db.get_spans_between(at("04:00"), at("20:00", 1)) if s.title == title]
+
 
 class TestThisMorningBeforeThePlan(EdgeCase):
     def test_moving_it_to_an_early_time_is_this_morning(self):
@@ -35,11 +38,29 @@ class TestThisMorningBeforeThePlan(EdgeCase):
         self.assertEqual(self.walk.start_dt, at("06:15"))
         self.assertIn(self.walk, self.t.day_plan.spans_in_view())
 
-    def test_said_for_tomorrow_it_goes_and_the_result_names_the_day(self):
-        out = self.said("walk at 6:15 tomorrow instead", "update_event", {"event": self.walk.id, "start": "6:15 AM"})
+    def test_put_on_tomorrow_it_goes_there(self):
+        set_debug_time(at("07:20"))
+        out = self.said("walk at 6:15 tomorrow instead", "update_event",
+                        {"event": self.walk.id, "start": "6:15 AM", "to_day": "tomorrow"})
         self.assertFalse(out.startswith(NOT_DONE), out)
-        self.assertIn("tomorrow morning", out)
-        self.assertEqual(self.walk.start_dt, at("06:15", 1))
+        self.assertEqual(self.sched.state_db.get_span(self.walk.id).start_dt, at("06:15", 1))
+        out = self.said("feed the cat at 6:30 tomorrow", "add_event",
+                        {"title": "Feed the cat", "start": "6:30 AM", "duration": "15 minutes", "day": "tomorrow"})
+        self.assertFalse(out.startswith(NOT_DONE), out)
+        self.assertEqual([s.start_dt for s in self.stored("Feed the cat")], [at("06:30", 1)])
+
+    def test_a_word_about_tomorrow_never_changes_the_day_that_was_asked_for(self):
+        """The day is the assistant's choice (day, to_day): the message's words don't rewrite it (docs/THE_LINE.md)."""
+        words = "stretch and walk at 6:30, set up the studio then too, and remind me about the ferns tomorrow"
+        for tool, args, title in (
+                ("add_event", {"title": "Stretch", "start": "6:30 AM", "duration": "30 minutes"}, "Stretch"),
+                ("update_event", {"event": self.walk.id, "start": "6:30 AM"}, "Walk the dog"),
+                ("put_routine", {"routine": "Studio opening",
+                                 "parts": [{"start": "6:30 AM", "items": ["Feed the fish"]}]}, "Feed the fish")):
+            with self.subTest(tool=tool):
+                out = self.said(words, tool, args)
+                self.assertFalse(out.startswith(NOT_DONE), out)
+                self.assertEqual([s.start_dt for s in self.stored(title)], [at("06:30")])
 
     def test_in_the_evening_an_early_time_has_gone_by_and_never_becomes_tomorrow(self):
         set_debug_time(at("21:00"))

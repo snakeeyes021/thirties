@@ -16,7 +16,7 @@ So a day can reach back before sunrise:
   (``day_at``).
 - Work and calendar events don't pull a day back by themselves; they go with whichever day has begun.
 
-A result that does land on the next morning (the user said tomorrow, or put it there by hand) says so.
+A result that does land on the next morning (put there by hand) says so.
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ if TYPE_CHECKING:
 
 # how long after an early-morning time it can still be planned there: later than this it has plainly gone by
 NEAR_NOW = timedelta(hours=3)
-TOMORROW_RE = re.compile(r"\b(?:tomorrow|tmrw|tmr|tomorow|next morning)\b", re.IGNORECASE)
 
 
 # --- how far back a day reaches ---
@@ -141,18 +140,6 @@ def next_morning(pt: "PlanTools", dt: datetime) -> bool:
     return local.date() > plan.day_start.date() and MORNING_FROM <= local.hour and local < plan.day_end
 
 
-def said_tomorrow(pt: "PlanTools", dt: datetime) -> datetime:
-    """An early-morning time on the day being lived that the user's words say is tomorrow's: a day later. Any other
-    time, as it is."""
-    if dt < pt.day_plan.day_start and TOMORROW_RE.search(getattr(pt, "user_message", None) or ""):
-        try:
-            if pt.is_current(pt.day_plan):
-                return dt + timedelta(days=1)
-        except Exception:
-            pass
-    return dt
-
-
 def refuse_gone(pt: "PlanTools", title: str, dt: datetime) -> Optional[str]:
     """Why something can't be planned at an early-morning time that has long gone by, with where it can go. None
     when it can."""
@@ -241,6 +228,6 @@ def day_note(pt: "PlanTools", span: "EventSpan") -> str:
     return ""
 
 
-__all__ = ["Reach", "reach_of", "set_reach", "load_spans", "day_at", "day_of", "clock_base", "said_tomorrow",
+__all__ = ["Reach", "reach_of", "set_reach", "load_spans", "day_at", "day_of", "clock_base",
            "refuse_gone", "early_note", "refuse_off_the_day", "day_note", "next_morning", "says_doing_now",
            "before_the_plan", "now_this_morning", "this_mornings"]

@@ -1345,8 +1345,7 @@ class AssistantTools(KindTools):
                     continue
                 first = self.pt._start(part.get("start"))
                 if not self.pt.by_hand:  # an early time is this morning's; one long gone isn't planned (day_edges.py)
-                    from thirties_core.day_edges import refuse_gone, said_tomorrow
-                    first = said_tomorrow(self.pt, first)
+                    from thirties_core.day_edges import refuse_gone
                     why = refuse_gone(self.pt, ", ".join(todo), first)
                     if why:
                         raise ToolError(why)
