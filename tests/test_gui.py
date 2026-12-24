@@ -178,6 +178,25 @@ class DayViewTests(unittest.TestCase):
         self.assertEqual(rows("behind"), ["Lunch with Kim", "Make bed", "Shower", "Journal", "Brush teeth"])
         self.assertEqual(rows("now"), ["Dishes"])
 
+    def test_a_past_block_is_never_both_not_marked_yet_and_now(self) -> None:
+        # A step running over the half hour is still going in this one: it's listed with this block's items, not under
+        # the time that's over. A time of its own (a calendar event, or one marked exact) stays as it is.
+        from thirties.views.agenda import AgendaPage
+        plan, _ = self.sched.build_day_plan(DAY)
+        plan.spans = [s for s in plan.spans if s.is_envelope]
+        for sid, title, start, end in (("a", "Fill the feeder", "19:00", "19:12"), ("b", "Rake the path", "19:12", "19:24"),
+                                       ("c", "Coil the hose", "19:24", "19:36"), ("d", "Shut the greenhouse", "19:36", "20:00")):
+            plan.spans.append(EventSpan(sid, title, at(start), at(end), SpanCategory.ACTIVITY))
+        page = AgendaPage()
+        page.refresh(plan, at("19:40"))
+        self.assertEqual(_blocks(page.groups["behind"]), [("7 PM", ["Fill the feeder", "Rake the path"])])
+        self.assertEqual(_blocks(page.groups["now"]), [("7:30 PM", ["Coil the hose", "Shut the greenhouse"])])
+        page.refresh(plan, at("19:20"))  # its own block: nothing changes
+        self.assertEqual(_blocks(page.groups["now"]), [("7 PM", ["Fill the feeder", "Rake the path", "Coil the hose"])])
+        next(s for s in plan.spans if s.id == "c").exact_time = True
+        page.refresh(plan, at("19:40"))
+        self.assertEqual(_blocks(page.groups["now"]), [("7:24 PM", ["Coil the hose"]), ("7:30 PM", ["Shut the greenhouse"])])
+
     def test_a_calendar_that_couldnt_be_read_is_said_first(self) -> None:
         from thirties.views.agenda import AgendaPage
         plan, _ = self.sched.build_day_plan(DAY)

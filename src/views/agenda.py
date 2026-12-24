@@ -695,7 +695,14 @@ class AgendaPage(Gtk.ScrolledWindow):
         markable = current or behind or ahead
         entries = []
         marks: Dict[datetime, List[tuple]] = {}  # per card: (span, finished-now, row) for what has ✓ and ✗
-        for s in sorted(spans, key=lambda s: (self._when(s), s.start_dt)):
+
+        def when(s: EventSpan) -> datetime:
+            """Under Now, a block's item still going from an earlier half hour is in this one: a time that's over never
+            shows both here and under Not marked yet."""
+            at = self._when(s)
+            return max(at, thirty_of(now)) if current and not self._at_clock_time(s) else at
+
+        for s in sorted(spans, key=lambda s: (when(s), s.start_dt)):
             row = self._item_row(s)
             from thirties_core.others_events import marker  # whose calendar it's on (others_events.py)
             if s.tentative:
@@ -708,6 +715,7 @@ class AgendaPage(Gtk.ScrolledWindow):
             if (current or ahead) and self._work_step is not None and s.id == self._work_step[1].id \
                     and self.work_btn is None:
                 self._work_button(row)
+            slot = when(s)
             if markable and _markable(s):
                 # done now: it finished at the click; done early (ahead): Thirties picks the times, on blocks (soak 3);
                 # a calendar event happened at its calendar time
@@ -717,13 +725,13 @@ class AgendaPage(Gtk.ScrolledWindow):
                 # ✓ then ✗ on every row: a row that opens puts each new suffix before the last
                 for button in reversed(pair) if isinstance(row, Adw.ExpanderRow) else pair:
                     row.add_suffix(button)
-                marks.setdefault(self._when(s), []).append((s, finished_now, row))
-            entries.append((self._when(s), row))
+                marks.setdefault(slot, []).append((s, finished_now, row))
+            entries.append((slot, row))
         headers = {}
-        for when, card in marks.items():
+        for slot, card in marks.items():
             if len(card) < 2:
                 continue
-            headers[when] = self._block_header(card)
+            headers[slot] = self._block_header(card)
             if any(isinstance(row, Adw.ExpanderRow) for _s, _f, row in card):
                 for _s, _f, row in card:  # rows that don't open keep the arrow's room, so the buttons line up
                     if not isinstance(row, Adw.ExpanderRow):
@@ -864,11 +872,13 @@ class AgendaPage(Gtk.ScrolledWindow):
     def _when(self, span: EventSpan) -> datetime:
         """Where an item shows: an external calendar event, or one marked exact, at its own start; everything else on its
         half-hour block."""
+        return span.start_dt if self._at_clock_time(span) else thirty_of(span.start_dt)
+
+    def _at_clock_time(self, span: EventSpan) -> bool:
         try:
-            fixed = bool(self.fixed(span))
+            return bool(self.fixed(span))
         except Exception:
-            fixed = span.source == "calendar" or span.category == SpanCategory.CALENDAR
-        return span.start_dt if fixed else thirty_of(span.start_dt)
+            return span.source == "calendar" or span.category == SpanCategory.CALENDAR
 
     def _ongoing(self, span: EventSpan) -> bool:
         try:

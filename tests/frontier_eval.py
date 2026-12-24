@@ -313,6 +313,7 @@ class Run:
     failures: List[str] = field(default_factory=list)
     error: str = ""
     seconds: float = 0.0
+    half_hours: dict = field(default_factory=dict)  # short items and routine steps across a :00 or :30
 
 
 def run_scenario(scn: Scenario, model: str, engine=None) -> Run:
@@ -355,6 +356,8 @@ def run_scenario(scn: Scenario, model: str, engine=None) -> Run:
         run.plan = mgr.day_plan
         run.scheduler = sched
         run.transcript = [m for m in mgr.messages if m.get("role") != "system"]
+        from tests.half_hours import half_hour_facts
+        run.half_hours = half_hour_facts(mgr, [run.plan])
         for check in scn.checks:
             msg = check(run)
             if msg:
@@ -387,17 +390,23 @@ def main() -> None:
             print(f"{'PASS' if ok else ('ERROR' if run.error else 'FAIL')}  {scn.id} [{i + 1}/{args.repeat}] ({run.seconds:.1f}s)")
             for f in run.failures:
                 print(f"      - {f}")
+            for x in run.half_hours.get("half_hour_crossing_examples", []):
+                print(f"      ~ crosses a half-hour line: {x}")
             if run.error:
                 print(f"      ! {run.error}")
             results.append({
                 "scenario": scn.id, "description": scn.description, "repeat": i + 1, "pass": ok,
                 "failures": run.failures, "error": run.error, "turns": scn.turns, "replies": run.replies,
                 "transcript": run.transcript, "seconds": round(run.seconds, 1),
+                "half_hours": run.half_hours,
             })
 
     passed = sum(r["pass"] for r in results)
     errored = sum(bool(r["error"]) for r in results)
     print(f"\n{passed}/{len(results) - errored} passed ({args.model}); {errored} not scored due to errors")
+    print(f"half-hour crossings (short items, routine steps): "
+          f"{sum(r['half_hours'].get('half_hour_crossings', 0) for r in results)} of "
+          f"{sum(r['half_hours'].get('half_hour_checked', 0) for r in results)}")
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out = REPORTS_DIR / f"frontier_{stamp}{'_' + args.label if args.label else ''}.json"

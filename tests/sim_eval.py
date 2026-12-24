@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests.half_hours import half_hour_facts
 from tests.house_rules import JUDGE_HOUSE_SECTION, drop_house_rule_text, with_house_rules
 from thirties_core.astronomy import set_debug_time
 from thirties_core.backlog import load_backlog
@@ -829,6 +830,7 @@ def run_jobs(args, jobs) -> Tuple[List[Dict[str, Any]], Optional[str]]:
             "error": run.error, "turns": len(latencies),
             "mean_latency": round(sum(latencies) / len(latencies), 1) if latencies else None,
             "persona": scn.persona, "situation": scn.situation, "goals": scn.goals,
+            "half_hours": half_hour_facts(run.manager, [run.plan(0), run.plan(1)]) if run.scheduler else {},
             "transcript": run.transcript, "final_schedule": run.schedule_text() if run.scheduler else "",
         })
     return results, None
@@ -855,6 +857,9 @@ def summarize(results: List[Dict[str, Any]], brains: List[str]) -> None:
               f"single checks {sum(c['ok'] for c in all_checks)}/{len(all_checks)} | gave up {gave_up} | "
               + " ".join(f"{d} {sum(v) / len(v):.1f}" for d, v in dims.items() if v)
               + (f" | latency {sum(lat) / len(lat):.1f}s" if lat else ""))
+        half = [r.get("half_hours") or {} for r in rs]
+        print(f"  half-hour crossings (short items, routine steps): {sum(h.get('half_hour_crossings', 0) for h in half)}"
+              f" of {sum(h.get('half_hour_checked', 0) for h in half)}")
         kinds: Dict[str, List[float]] = {}
         for r in rs:
             for tag in r.get("tags") or []:

@@ -874,6 +874,21 @@ def source_refs(value: Any) -> List[str]:
     return out
 
 
+def crossing_notes(index: NoteIndex, spans: Iterable[EventSpan]) -> List[str]:
+    """A note for each of these items that runs across a half-hour line and shouldn't (half_hours.py). Their times
+    stay as the call set them."""
+    from thirties_core import half_hours
+    from thirties_core.step_times import key as step_key
+
+    steps = [ln for ln in index.lines if ln.role == "routine"]
+    ids, titles = {ln.id for ln in steps}, {step_key(ln.text) for ln in steps}
+
+    def is_step(s: EventSpan) -> bool:
+        return (s.source == "routine" or str(s.id).startswith("routine-") or s.task_id in ids
+                or step_key(s.title) in titles)
+    return half_hours.notes(spans, is_step)
+
+
 def work_overlaps(plan: DayPlan, span: EventSpan) -> List[str]:
     """A plain fact for each Work span this item overlaps (never a judgement on whether it belongs there)."""
     return [f"overlaps Work ({fmt_hhmm(w.start_dt)}-{fmt_hhmm(w.end_dt)})" for w in plan.spans
@@ -1229,6 +1244,7 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
     if sharing:
         notes.append("Shares time with: " + ", ".join(s.title for s in sharing) + ".")
     notes.extend(work_overlaps(plan, span))
+    notes.extend(crossing_notes(index, [span] + moved))
     return {"notes": notes, "extra_conflicts": [], "not_done": []}
 
 
@@ -1317,7 +1333,7 @@ def v_change(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
         if placed_by == "user":
             for s in (span, other):
                 mark_user_placed(ctx, s, src_day)
-        return {"notes": notes}
+        return {"notes": notes + crossing_notes(index, [span, other])}
 
     plan_for_times = plans.get(dest_day) if dest_day else src_plan
     if plan_for_times is None:
@@ -1396,15 +1412,18 @@ def v_change(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
         set_exact_time(ctx, span, bool(args["exact_time"]), fx)
     if placed_by == "user":
         mark_user_placed(ctx, span, plan.target_date)
+    retimed = [span] if (span.start_dt, span.end_dt) != (old_start, old_end) else []
     if followers == "shift":
         if moved_day:
             notes.append("followers='shift' only applies on the item's own day; nothing slid.")
         else:
             moved, left = shift_followers(ctx, plan, fx, old_start, new_end, new_end - old_end, exclude_id=span.id)
+            retimed += moved
             if left:
                 notes.append("Halted at immovable span; untouched: " + ", ".join(s.title for s in left) + ".")
     elif followers == "make_room":
-        make_room(ctx, plan, span, fx)
+        retimed += make_room(ctx, plan, span, fx)
+    notes.extend(crossing_notes(index, retimed))
     # --- the Today copy follows the item on or off today ---
     if moved_day:
         if src_day == today and dest_day != today:
@@ -1739,6 +1758,7 @@ def v_replan(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: b
         tag(f"p:{sp.id}", "replan_range")
         _persist(ctx, sp)
     plan.spans.sort(key=lambda s: s.start_dt)
+    notes.extend(crossing_notes(index, [s for s in plan.spans if s.id in moved_ids]))
 
     extra: List[Dict[str, Any]] = []
     for s in unplaced:
@@ -1839,6 +1859,7 @@ def _replan_fill(ctx: VerbContext, plan: DayPlan, day: date, today: date, fx: Fa
         raise bad("mode='fill' needs add (items to put into free time).")
     unplaced_mode = args.get("unplaced") or "report"
     not_done: List[Dict[str, Any]] = []
+    placed: List[EventSpan] = []
     for item in adds:
         home: Optional[LineInfo] = None
         if item.get("line"):
@@ -1872,6 +1893,8 @@ def _replan_fill(ctx: VerbContext, plan: DayPlan, day: date, today: date, fx: Fa
         plan.spans.append(span)
         plan.spans.sort(key=lambda s: s.start_dt)
         _persist(ctx, span)
+        placed.append(span)
         if day == today:
             today_add_copy(ctx, span, index, undo_id, notes, home=home)
+    notes.extend(crossing_notes(index, placed))
     return {"notes": notes, "extra_conflicts": [], "not_done": not_done}

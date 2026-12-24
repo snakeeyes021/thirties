@@ -45,6 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests.half_hours import half_hour_facts
 from tests.house_rules import JUDGE_HOUSE_SECTION, with_house_rules
 from tests.sim_eval import (QuotaExhausted, SimScenario, at, budget_left, build_manager, cal, drop_house_rule_issues,
                             make_llm, quota_stop, raise_if_agy_failed)
@@ -526,6 +527,7 @@ def measure(run: DayRun) -> Dict[str, Any]:
     facts["user_messages"] = sum(1 for _, w, _ in run.log if w == "user")
     plan = run.plan(0)
     spans = [s for s in plan.spans_in_view() if s.category in (SpanCategory.ACTIVITY, SpanCategory.TASK)]
+    facts.update(half_hour_facts(run.manager, [plan]))  # short items and routine steps across a :00 or :30
     facts["joined_titles"] = [s.title for s in spans if JOINED_RE.search(s.title)]
     # outcomes against what really happened
     rows = []
@@ -692,7 +694,9 @@ def summarize(results: List[Dict[str, Any]], brains: List[str]) -> None:
         print(f"{brain}: {len(rs)} days | requests met {mean(r['requests_met'] for r in rs)} | user rating "
               f"{mean(r['rating'].get('rating') for r in rs)}/10 | "
               + " ".join(f"{d} {mean(r['judge'].get(d) for r in rs)}" for d in JUDGE_DIMS))
-        print(f"  minute times shown {sum(r['facts'].get('minute_times_shown', 0) for r in rs)} | app messages per "
+        print(f"  minute times shown {sum(r['facts'].get('minute_times_shown', 0) for r in rs)} | half-hour crossings "
+              f"{sum(r['facts'].get('half_hour_crossings', 0) for r in rs)} of "
+              f"{sum(r['facts'].get('half_hour_checked', 0) for r in rs)} | app messages per "
               f"waking hour {mean(r['facts'].get('app_messages_per_waking_hour') for r in rs)} | repeated "
               f"{sum(r['facts'].get('app_messages_repeated', 0) for r in rs)} | internal text "
               f"{sum(len(r['facts'].get('internal_text_in_replies', [])) for r in rs)} | joined titles "

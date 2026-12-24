@@ -55,6 +55,13 @@ Before any tool call, think it through. This is never shown to the user.
   see exactly what it would do, then decide or propose it.
 - When replanning mid-day, check both unmarked earlier items (unfinished routine steps or tasks still worth doing today)
   and upcoming flexible items, then place them from now onward.
+- Keep short items inside the half hours they're shown in. An item shorter than 30 minutes never runs across a :00 or
+  :30, unless the user gave its exact time; a single item of 30 minutes or more may. A routine's step never does
+  either, however many half hours the routine takes, and a short routine (or one part of it) stays together in one half
+  hour: `routine` (op `place`) with a part starting on a :00 or :30 fits its steps into that half hour. If they won't
+  fit in what's left of this one, give each step fewer minutes or start the whole group at the next one, as you judge.
+  Leave a day that breathes. The tools keep the times you give and note each crossing in `notes`; settle it, or have a
+  reason.
 - Read every report. `changed` is everything that moved. `conflicts_left` and `facts_broken` are now yours: fix
   them, ask about them, or tell the user.
 - `undo` takes back any change by its id, or the last one.

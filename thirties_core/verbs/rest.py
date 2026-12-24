@@ -508,6 +508,7 @@ class _RoutineRun:
         plan.spans = [s for s in plan.spans if s.id not in gone]
         on_plan = {step_times.key(s.title) for s in plan.spans if s.status in (SpanStatus.PLANNED, SpanStatus.DONE)}
         placed: List[EventSpan] = []
+        at_own_time = set()  # steps whose line starts with a time the user wrote
         for part in parts:
             todo = [by_key.get(step_times.key(str(n)), str(n).strip()) for n in part["items"]]
             todo = [t for t in todo if step_times.key(t) not in on_plan]
@@ -532,11 +533,15 @@ class _RoutineRun:
                 self.db.upsert_span(sp, updated_at=now_iso)
                 plan.spans.append(sp)
                 placed.append(sp)
+                if own is not None and begin == own:
+                    at_own_time.add(sp.id)
         plan.spans.sort(key=lambda s: s.start_dt)
         if not placed:
             self.notes.append(f"{note['title']} is already on the plan; nothing was placed.")
         for sp in placed:
             self._overlap(plan, sp, overlap)
+        from thirties_core import half_hours
+        self.notes.extend(half_hours.notes([s for s in placed if s.id not in at_own_time], lambda s: True))
         if placed and day == _today(self.ctx):
             self._today_group(note, placed)
         try:
