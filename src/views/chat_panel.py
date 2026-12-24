@@ -692,7 +692,8 @@ class ChatPanel(Gtk.Box):
         for owner, text, at in self._pending:  # sent, not answered yet
             if owner is manager:
                 self._append_bubble("user", text, time_text=message_time(at, tz))
-        if self._in_flight.get(id(manager)):
+        day = manager.day_plan.target_date  # the day reopened mid-reply has a new manager: still thinking
+        if any(self._in_flight.get(id(m)) and m.day_plan.target_date == day for m, _, _ in self._pending):
             self._append_thinking()
         self._scroll_to_bottom()
 

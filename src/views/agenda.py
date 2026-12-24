@@ -21,6 +21,7 @@ from gi.repository import Adw, GLib, Gtk
 from thirties_core.clock import format_clock, thirty_ceil, thirty_of
 from thirties_core.models import DayPlan, EventSpan, SpanCategory, SpanStatus
 from thirties_core.plan_tools import NOT_DONE
+from thirties.views import busy
 
 Tool = Callable[[str, dict], str]  # run a schedule tool by name; returns its result
 
@@ -321,6 +322,9 @@ class AgendaPage(Gtk.ScrolledWindow):
         self._work_step = None
         self.work_btn = None
         self.work_replan_btn = None
+        self.busy: Optional[tuple] = None  # the action still running (set_busy), its button shows a spinner
+        self._last: Optional[tuple] = None  # (plan, now) as last drawn
+        self.if_time_rows: Dict[str, tuple] = {}
         self.on_notice: Optional[Callable[[str], None]] = None
         self.ongoing: Callable[[EventSpan], bool] = lambda span: False
         # span -> bool: external calendar events keep their clock start; everything else shows on its half-hour block
@@ -366,10 +370,38 @@ class AgendaPage(Gtk.ScrolledWindow):
         self.groups[key] = group
         return group
 
+    def set_busy(self, key: Optional[tuple]) -> None:
+        """The action running in the background: ("plan_today",), ("replan",), ("work_replan",),
+        ("schedule", title), or None once it has finished."""
+        before, self.busy = self.busy, key
+        # "Work done, replan the day" has left Work's row by now (the finish is recorded): redraw to keep it
+        if ("work_replan",) in (before, key) and before != key and self._last is not None:
+            self.refresh(*self._last)
+        else:
+            self._show_busy()
+
+    def _show_busy(self) -> None:
+        buttons = [(("plan_today",), self.plan_today_btn), (("replan",), self.replan_btn),
+                   (("work_replan",), self.work_replan_btn)]
+        buttons += [(("schedule", title.strip()), row[1]) for title, row in self.if_time_rows.items()]
+        for key, button in buttons:
+            if button is not None:
+                busy.show(button, key == self.busy)
+
     def refresh(self, plan: DayPlan, now: Optional[datetime]) -> None:
+        self._last = (plan, now)
+        self._build(plan, now)
+        self._show_busy()
+
+    def _build(self, plan: DayPlan, now: Optional[datetime]) -> None:
         self._tz = plan.sunrise.tzinfo
         from thirties_core.day_actions import work_step
         self._work_step = work_step(plan, now) if self.run_tool is not None else None  # on Work's own row
+        if self.busy == ("work_replan",) and now is not None:
+            from thirties_core.day_actions import WORK_END
+            from thirties_core.day_times import work_span
+            work = work_span(plan)
+            self._work_step = (WORK_END, work) if work is not None else self._work_step
         self.work_btn = None
         self.work_replan_btn = None
         self.plan_today_btn = None
@@ -469,10 +501,12 @@ class AgendaPage(Gtk.ScrolledWindow):
                                                work_line)
         kind, work = self._work_step
         row.set_subtitle(work_line(work))
+        replanning = self.busy == ("work_replan",)  # only the pressed button stays, until the replan is in
         button = Gtk.Button(label=WORK_LABELS[kind], valign=Gtk.Align.CENTER, tooltip_text=f"{WORK_LABELS[kind]} now")
         button.add_css_class("flat")
         button.connect("clicked", lambda _b, k=kind: self._work(k))
-        row.add_suffix(button)
+        if not replanning:
+            row.add_suffix(button)
         self.work_btn = button
         self.work_replan_btn = None
         if kind == WORK_END:  # finishing, and asking the assistant to replan

@@ -1,5 +1,6 @@
 """Main application window for Thirties."""
 
+import functools
 import logging
 import threading
 import time
@@ -570,17 +571,19 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         promote_if_time: str = "",
         settle_leftover: str = "",
         morning_build: bool = False,
+        busy: tuple | None = None,
     ) -> None:
         """Execute a UI directive in the background via the active assistant without opening chat,
         delivering its brief summary to the conversation and paired phone."""
         if self.conv_manager is None:
             return
         self._directive_busy = True
+        self.day_view.set_busy(busy)
         self._toast(pending_notice)
         manager = self.conv_manager
 
         def worker():
-            reply = ""
+            ok, reply = False, ""
             try:
                 ok, reply = manager.run_directive(
                     instruction,
@@ -592,13 +595,16 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             except Exception as e:
                 logger.warning("Background UI directive failed: %s", e)
                 ok = False
-            if ok and reply:
-                from thirties_core.conversation import deliver_action_note
-                deliver_action_note(getattr(self.core, "service", None), manager, reply)
-            GLib.idle_add(finish, ok)
+            try:
+                if ok and reply:
+                    from thirties_core.conversation import deliver_action_note
+                    deliver_action_note(getattr(self.core, "service", None), manager, reply)
+            finally:
+                GLib.idle_add(finish, ok)  # always: it takes the spinner off
 
         def finish(ok: bool) -> bool:
             self._directive_busy = False
+            self.day_view.set_busy(None)
             self._local_changes += 1
             if self.conv_manager is manager:
                 self.day_view.refresh_plan(manager.day_plan)
@@ -633,7 +639,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         request_plan_today(
             self.conv_manager,
             self.config,
-            self._run_background_directive,
+            functools.partial(self._run_background_directive, busy=("plan_today",)),
             self._toast,
             is_busy=self._directive_busy or getattr(self.chat_panel, "is_busy", False),
         )
@@ -644,7 +650,8 @@ class ThirtiesWindow(Adw.ApplicationWindow):
         request_replan(
             self.conv_manager,
             self.config,
-            self._run_background_directive,
+            functools.partial(self._run_background_directive,
+                              busy=("replan",) if work_ended is None else ("work_replan",)),
             self._toast,
             is_busy=self._directive_busy or getattr(self.chat_panel, "is_busy", False),
             work_ended=work_ended,
@@ -657,7 +664,7 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             title,
             self.conv_manager,
             self.config,
-            self._run_background_directive,
+            functools.partial(self._run_background_directive, busy=("schedule", title.strip())),
             self._toast,
             is_busy=self._directive_busy or getattr(self.chat_panel, "is_busy", False),
         )
@@ -669,7 +676,8 @@ class ThirtiesWindow(Adw.ApplicationWindow):
             title,
             self.conv_manager,
             self.config,
-            self._run_background_directive,
+            functools.partial(self._run_background_directive,
+                              busy=("decide", title.strip(), self.day_view.before.pressed)),
             self._toast,
             is_busy=self._directive_busy or getattr(self.chat_panel, "is_busy", False),
         )

@@ -151,6 +151,12 @@ class DayView(Gtk.Box):
         self.before.on_decide_today = on_decide_today
         self.ongoing_provider = ongoing
 
+    def set_busy(self, key: tuple | None) -> None:
+        """Spinner on the button whose action is running, on every page that has it; None once it's done."""
+        self.agenda.set_busy(key)
+        self.before.set_busy(key)
+        self.timeline.set_busy(key)
+
     # --- time ---
 
     def live_now(self) -> datetime | None:

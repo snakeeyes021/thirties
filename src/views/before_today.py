@@ -17,6 +17,7 @@ from gi.repository import Adw, GLib, Gtk
 
 from thirties_core.clock import format_clock
 from thirties_core.titles import title_of
+from thirties.views import busy
 from thirties.views.agenda import GUTTER, assistant_available, short_clock
 
 # copy-madlibs T3-027 to T3-038 (button labels, section titles and hints, empty state)
@@ -121,6 +122,17 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
         self.decide_menus: Dict[str, Dict[str, Any]] = {}  # title -> popover/preset/calendar widgets for tests
         self.narrow = False  # laid out for a narrow page (set from the page's own width)
         self._relayout_id = 0
+        self.busy: Optional[tuple] = None  # ("decide", title, button) while it's being scheduled (set_busy)
+        self.pressed = "decide"  # which of a row's buttons last asked for today: "accept" or "decide"
+
+    def set_busy(self, key: Optional[tuple]) -> None:
+        self.busy = key
+        self._show_busy()
+
+    def _show_busy(self) -> None:
+        for (*name, action), button in self.buttons.items():
+            if len(name) == 1 and action in ("accept", "decide"):
+                busy.show(button, self.busy == ("decide", name[0].strip(), action))
 
     def do_size_allocate(self, width: int, height: int, baseline: int) -> None:
         Gtk.ScrolledWindow.do_size_allocate(self, width, height, baseline)
@@ -169,6 +181,10 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
         return group
 
     def refresh(self) -> None:
+        self._build()
+        self._show_busy()
+
+    def _build(self) -> None:
         for group in self.groups.values():
             self.page.remove(group)
         self.groups, self.buttons, self.decide_menus = {}, {}, {}
@@ -284,7 +300,7 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
         accept_btn = Gtk.Button(label=LABELS["accept"], valign=Gtk.Align.CENTER)
         proposes_unplaced_today = (r.get("at") is None and str(r.get("when") or "").strip().lower() == "today")
         if proposes_unplaced_today:
-            accept_btn.connect("clicked", lambda _b, t=title: self._decide_today(t))
+            accept_btn.connect("clicked", lambda _b, t=title: self._decide_today(t, "accept"))
         else:
             accept_btn.connect("clicked", lambda _b, t=title: self._act(t, "accept"))
         self.buttons[(title, "accept")] = accept_btn
@@ -402,7 +418,8 @@ class BeforeTodayPage(Gtk.ScrolledWindow):
         decide_btn.set_popover(pop)
         return decide_btn, refs
 
-    def _decide_today(self, title: str) -> None:
+    def _decide_today(self, title: str, pressed: str = "decide") -> None:
+        self.pressed = pressed
         if self.on_decide_today is not None:
             self.on_decide_today(title)
             return

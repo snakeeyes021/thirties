@@ -1582,6 +1582,7 @@ class TimelinePage(Gtk.Box):
         self.untimed_box = Adw.WrapBox(child_spacing=6, line_spacing=6)
         self.untimed_group.append(self.untimed_box)
         self.untimed_chips: Dict[str, Gtk.MenuButton] = {}
+        self.busy: Optional[tuple] = None  # ("schedule", title) while it's being scheduled (set_busy)
         inner.append(self.untimed_group)
         inner.append(self.canvas)
         self.day_legend = _legend()
@@ -1673,6 +1674,19 @@ class TimelinePage(Gtk.Box):
             chip.set_popover(pop)
             self.untimed_box.append(chip)
             self.untimed_chips[title] = chip
+        self._show_busy()
+
+    def set_busy(self, key: Optional[tuple]) -> None:
+        self.busy = key
+        self._show_busy()
+
+    def _show_busy(self) -> None:
+        from thirties.views import busy
+        for title, chip in self.untimed_chips.items():
+            running = self.busy == ("schedule", title.strip())
+            busy.show(chip, running)
+            chip.set_sensitive(True)  # its menu still opens; only Schedule it waits
+            chip.actions["schedule"].set_sensitive(not running)
 
     def _lay_out(self) -> DayLayout:
         try:
