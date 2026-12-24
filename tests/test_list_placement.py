@@ -12,6 +12,7 @@ from thirties_core.joplin_writeback import WriteLog
 from thirties_core.lists import ListCatalog
 from thirties_core.placement_lists import DropBoxScopes, Placement
 from thirties_core.plan_tools import NOT_DONE, PlanTools
+from thirties_core.today import TodayLinks
 
 ERRANDS = "# Active\n- [ ] Call the bank\n- [ ] Buy stamps\n\n# Probation\n- [ ] Learn to juggle\n"
 HOME = "- [ ] Fix the closet door\n- [ ] Clean the gutters\n"
@@ -137,6 +138,7 @@ class TestPlacement(ListsTestCase):
         self.assertIn("Buy stamps", self.body("n_errands"))
 
     def test_the_drop_box_by_name(self):
+        DropBoxScopes(self.sched.state_db).set("n_quick", "all")
         out = self.t.execute("add_task", {"title": "Check the fan noise", "list": "drop box", "reason": "unclear"})
         self.assertTrue(out.startswith("Added 'Check the fan noise' to Quick Inbox"), out)
         self.assertTrue(self.body("n_quick").endswith("- [ ] Check the fan noise\n"))
@@ -144,9 +146,11 @@ class TestPlacement(ListsTestCase):
 
 class TestDropBox(ListsTestCase):
 
-    def test_scope_one_box_covers_everything_several_their_own_notebooks(self):
+    def test_a_drop_box_covers_its_own_notebook_unless_set_to_cover_everything(self):
         p = Placement.for_assistant(self.t.assistant)
-        self.assertEqual(p.dropbox_for("1. Tasks")["id"], "n_quick")
+        self.assertEqual(p.dropbox_for("Dev")["id"], "n_quick")
+        self.assertIsNone(p.dropbox_for("1. Tasks"))  # the only box, but another notebook's
+        self.assertIsNone(p.dropbox_for())
         self.catalog.set_role("n_home", "dropbox", "Home")
         p = Placement.for_assistant(self.t.assistant)
         self.assertEqual(p.dropbox_for("1. Tasks")["id"], "n_home")
@@ -155,6 +159,28 @@ class TestDropBox(ListsTestCase):
         DropBoxScopes(self.sched.state_db).set("n_quick", "all")
         p = Placement.for_assistant(self.t.assistant)
         self.assertEqual(p.dropbox_for("Elsewhere")["id"], "n_quick")
+
+    def test_a_notebook_drop_box_is_not_reached_by_the_words_drop_box(self):
+        out = self.t.execute("add_task", {"title": "Check the fan noise", "list": "drop box", "reason": "unclear"})
+        self.assertTrue(out.startswith(NOT_DONE), out)
+        self.assertIn("Quick Inbox (only for Dev)", out)
+        self.assertNotIn("fan noise", self.body("n_quick"))
+
+    def test_a_new_thing_on_today_gets_no_line_on_another_notebooks_drop_box(self):
+        out = self.t.execute("add_to_today", {"items": ["Oil the hinges"], "because": "oil the hinges"})
+        self.assertIn("No home list yet for Oil the hinges", out)
+        self.assertIn("Home [n:n_home]", out)
+        self.assertNotIn("Oil the hinges", self.body("n_quick"))
+        out = self.t.execute("add_task", {"title": "Oil the hinges", "list": "Home"})
+        self.assertTrue(out.startswith("Added 'Oil the hinges' to Home"), out)
+        self.assertEqual(TodayLinks(self.sched.state_db).home_of("Oil the hinges")["home_note_id"], "n_home")
+
+    def test_offline_filing_leaves_lines_on_today_without_a_catch_all(self):
+        self.api.notes["n_today"]["body"] = "- [ ] Oil the hinges\n"
+        self.services.tasks = self.read_tasks()
+        self.assertEqual(self.t.assistant.file_unhomed_to_dropbox(DAY), "")
+        self.assertEqual(self.body("n_today"), "- [ ] Oil the hinges\n")
+        self.assertNotIn("Oil the hinges", self.body("n_quick"))
 
     def test_set_list_role_in_conversation(self):
         out = self.t.execute("set_list_role", {"list": "Home", "role": "drop box", "scope": "notebook"})

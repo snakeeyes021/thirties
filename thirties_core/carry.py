@@ -48,8 +48,8 @@ The rules, applied once a day when the day is built (after the user's first repl
    list).
 6. Today holds only the current day: morning reset clears prior-day lines off it (anything put on Today today
    stays untouched). Items with a home list wait on their own list; any unhomed line typed directly onto Today
-   is surfaced to the assistant first to file onto the right list or Drop Box (or filed to Drop Box only when
-   offline) before leaving Today, so nothing is lost. When the user drops a leftover whose only place was Today
+   is surfaced to the assistant first to file onto the right list (offline, only a drop box set to cover
+   everything takes it) before leaving Today, so nothing is lost. When the user drops a leftover whose only place was Today
    (Before today's drop), its line is filed in the month's Dropped note instead, so undrop puts it back; one
    with a home list loses only its Today copy. A dropped item is never offered again, even while a line of it is
    still on Today, unless it was put on Today again after the drop.

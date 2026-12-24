@@ -637,6 +637,7 @@ class AdHocHomingAndCleanResetTests(HandsBase):
     def test_place_title_task_homes_on_dropbox_while_meal_or_break_does_not(self):
         from thirties_core.assistant_tools import Services
         from thirties_core.lists import ListCatalog
+        from thirties_core.placement_lists import DropBoxScopes
         from thirties_core.plan_tools import PlanTools
         from thirties_core.today import TodayLinks
 
@@ -647,6 +648,7 @@ class AdHocHomingAndCleanResetTests(HandsBase):
             "body": "- [ ] Check tire gauge\n",
         }
         ListCatalog(self.db).set_role("note-dropbox", "dropbox", "Drop Box")
+        DropBoxScopes(self.db).set("note-dropbox", "all")
 
         # Ephemeral one-day activities (meals, breaks) must NOT be homed on Drop Box
         self.call("place", {"title": "Lunch", "start": "12:30", "minutes": 30, "overlap": "leave"})
@@ -690,15 +692,20 @@ class AdHocHomingAndCleanResetTests(HandsBase):
         self.assertNotIn("Coffee break", self.body("note-dropbox"))
         self.assertIn("- [ ] Look into bike racks", self.body("note-dropbox"))
 
-    def test_place_task_never_falls_back_to_arbitrary_list_without_dropbox(self):
+    def test_place_task_without_a_list_or_catch_all_names_the_lists_and_writes_nothing(self):
         before = self.body("note-errands")
-        self.call("place", {"title": "Order spare gaskets", "start": "16:00", "minutes": 30,
-                            "category": "task", "overlap": "leave"})
-        self.assertEqual(self.body("note-errands"), before, "must never pick an arbitrary list when no Drop Box exists")
+        r = run("place", {"title": "Order spare gaskets", "start": "16:00", "minutes": 30,
+                          "category": "task", "overlap": "leave"}, self.ctx)
+        self.assertFalse(r["ok"])
+        self.assertIn("Errands [n:note-errands]", str(r))
+        self.assertEqual(self.body("note-errands"), before)
+        self.assertNotIn("gaskets", self.body("note-today"))
+        self.assertEqual(self.spans_titled("Order spare gaskets"), [])
 
     def test_gemini_path_homes_new_tasks_on_dropbox_and_skips_ephemeral_activities(self):
         from thirties_core.assistant_tools import Services
         from thirties_core.lists import ListCatalog
+        from thirties_core.placement_lists import DropBoxScopes
         from thirties_core.plan_tools import PlanTools
         from thirties_core.today import TodayLinks
 
@@ -709,6 +716,7 @@ class AdHocHomingAndCleanResetTests(HandsBase):
             "body": "",
         }
         ListCatalog(self.db).set_role("note-dropbox", "dropbox", "Drop Box")
+        DropBoxScopes(self.db).set("note-dropbox", "all")
         self.db.set_sync_meta(f"day_started:{DAY.isoformat()}", "done")
         plan, pending = self.sched.build_day_plan(DAY)
         pt = PlanTools(plan, pending, self.sched, services=Services.for_db(self.db, [], self.je))
@@ -730,6 +738,7 @@ class AdHocHomingAndCleanResetTests(HandsBase):
     def test_online_reset_surfaces_direct_today_line_before_filing_and_offline_uses_dropbox_only(self):
         from thirties_core.assistant_tools import Services
         from thirties_core.lists import ListCatalog
+        from thirties_core.placement_lists import DropBoxScopes
         from thirties_core.plan_tools import PlanTools
 
         self.api.notes["note-dropbox"] = {
@@ -739,6 +748,7 @@ class AdHocHomingAndCleanResetTests(HandsBase):
             "body": "",
         }
         ListCatalog(self.db).set_role("note-dropbox", "dropbox", "Drop Box")
+        DropBoxScopes(self.db).set("note-dropbox", "all")
         from thirties_core.models import TaskItem
         self.api.notes["note-today"]["body"] = "- [ ] Buy stamps\n- [ ] Tighten saddle bolt\n"
         plan, pending = self.sched.build_day_plan(DAY)
@@ -762,6 +772,7 @@ class AdHocHomingAndCleanResetTests(HandsBase):
     def test_gemma_uncategorized_place_is_never_dropped_at_morning_reset(self):
         from thirties_core.assistant_tools import Services
         from thirties_core.lists import ListCatalog
+        from thirties_core.placement_lists import DropBoxScopes
         from thirties_core.plan_tools import PlanTools
 
         self.api.notes["note-dropbox"] = {
@@ -771,6 +782,7 @@ class AdHocHomingAndCleanResetTests(HandsBase):
             "body": "",
         }
         ListCatalog(self.db).set_role("note-dropbox", "dropbox", "Drop Box")
+        DropBoxScopes(self.db).set("note-dropbox", "all")
         self.ctx.brain = "gemma"
         self.call("place", {"title": "Buy batteries", "start": "16:00", "minutes": 30, "overlap": "leave"})
         self.assertIn("- [ ] Buy batteries", self.body("note-today"))
@@ -951,6 +963,54 @@ class BeforeTodayPoolSync(HandsBase):
         self.assertEqual([(r["title"], r["when"], r["at"]) for r in rows],
                          [("File permit renewal", "today", None)])
 
+
+
+class NewTaskListTests(HandsBase):
+    """A new task is filed on the list the assistant names; a drop box never takes another notebook's things."""
+
+    notes_extra = {"note-bench": {"id": "note-bench", "title": "Bench inbox", "parent_id": "nb2",
+                                  "body": "- [ ] Sort the drill bits\n"}}
+
+    def set_roles(self, cat):
+        cat.set_role("note-bench", "dropbox", title="Bench inbox")
+
+    def place(self, **args):
+        return {"title": "Order spare gaskets", "start": "16:00", "minutes": 30, "overlap": "leave", **args}
+
+    def test_a_named_list_files_the_task_in_one_call_and_links_it(self):
+        from thirties_core.today import TodayLinks
+
+        placed = self.call("place", self.place(note="Errands"))
+        self.assertIn("- [ ] Order spare gaskets", self.body("note-errands"))
+        self.assertIn("- [ ] Order spare gaskets", self.body("note-today"))
+        self.assertNotIn("gaskets", self.body("note-bench"))
+        self.assertEqual(TodayLinks(self.db).home_of("Order spare gaskets")["home_note_id"], "note-errands")
+        self.assertTrue(self.spans_titled("Order spare gaskets")[0].task_id)
+        self.call("undo", {"id": placed["undo_id"]})
+        self.assertNotIn("gaskets", self.body("note-errands"))
+
+    def test_a_notebook_drop_box_never_takes_an_unnamed_task(self):
+        r = run("place", self.place(category="task"), self.ctx)
+        self.assertFalse(r["ok"])
+        self.assertIn("Bench inbox [n:note-bench] (drop box)", str(r))
+        self.assertNotIn("gaskets", self.body("note-bench"))
+
+    def test_its_own_notebooks_drop_box_can_be_named(self):
+        self.call("place", self.place(note="n:note-bench"))
+        self.assertIn("- [ ] Order spare gaskets", self.body("note-bench"))
+
+    def test_a_drop_box_set_to_cover_everything_takes_it(self):
+        from thirties_core.placement_lists import DropBoxScopes
+
+        DropBoxScopes(self.db).set("note-bench", "all")
+        self.call("place", self.place(category="task"))
+        self.assertIn("- [ ] Order spare gaskets", self.body("note-bench"))
+
+    def test_note_is_refused_for_routines_and_activities(self):
+        for args in (self.place(note="Kiln room"), self.place(note="Errands", category="activity")):
+            r = run("place", args, self.ctx)
+            self.assertFalse(r["ok"], r)
+        self.assertNotIn("gaskets", self.body("note-errands"))
 
 if __name__ == "__main__":
     unittest.main()

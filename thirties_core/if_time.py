@@ -458,7 +458,7 @@ def keep(assistant, names, because=None) -> str:
         raise ToolError("No Joplin link: the If there's time section lives in the Today note (Preferences → "
                         "Tasks).")
     on_today = {text.lower(): text for text, _ in note_items(note)}
-    kept, planned, queued = [], [], False
+    kept, planned, queued, homeless = [], [], False, []
     for name in names:
         task = assistant._exact_task(str(name))
         from thirties_core.titles import title_of
@@ -482,6 +482,8 @@ def keep(assistant, names, because=None) -> str:
         else:
             if task is None and hasattr(assistant, "_ensure_dropbox_home"):
                 task = assistant._ensure_dropbox_home(title)
+                if task is None:
+                    homeless.append(title)
             op = {"op": "add_task", "note_id": note["id"], "title": title, "section": HEADING}
         status, msg = writer.submit(op)
         if status in ("not_allowed", "failed"):
@@ -499,6 +501,8 @@ def keep(assistant, names, because=None) -> str:
         parts.append(f"Under {HEADING} on today's list, no set time: {', '.join(kept)}{later}. When a free stretch "
                      "fits, I'll mention it once.")
     parts += [p + "." for p in planned]
+    if hasattr(assistant, "no_home_fact"):
+        parts += [fact for fact in map(assistant.no_home_fact, homeless) if fact]
     return " ".join(parts) or "Nothing to keep."
 
 

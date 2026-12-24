@@ -13,10 +13,10 @@ The model brings the judgement, Python everything else (AGENTS.md §7):
   section, the one whose items are most like the new one, else the first.
 
 It never asks the user where something goes (10-27: it should place it or not,
-without asking). When no list is obvious, the **drop box** takes it (soak 5, the
-user's "Quick Inbox"): a quick place to drop things without deciding, for one
-notebook or for all of them. Thirties offers now and then to empty it, proposing a
-home for each item, one small confirmation each.
+without asking). A **drop box** (soak 5) is a quick place to drop things without
+deciding. It covers its own notebook only, unless it was explicitly set to cover
+everything, so it is never a catch-all for other notebooks. Thirties offers now and
+then to empty it, proposing a home for each item, one small confirmation each.
 
 This module also spots lists sorted by time ("This week / Later / Someday") rather
 than by area, for the one-time triage conversation (After 0.1, item 8).
@@ -160,24 +160,22 @@ class Placement:
         return f"{note.get('source_notebook', '')} > {note['title']}" if len(same) > 1 else note["title"]
 
     def dropboxes(self) -> List[Tuple[Dict[str, Any], str]]:
-        """Each drop box with what it covers. Unless the user said, the only drop box covers everything, and with
-        several, each covers its own notebook."""
+        """Each drop box with what it covers: its own notebook, unless it was explicitly set to cover everything."""
         boxes = [n for n in self.notes if self.role(n) == "dropbox"]
-        return [(n, self.scopes.get(n["id"]) or ("all" if len(boxes) == 1 else "notebook")) for n in boxes]
+        return [(n, self.scopes.get(n["id"]) or "notebook") for n in boxes]
 
     def dropbox_for(self, notebook: str = "") -> Optional[Dict[str, Any]]:
-        """The drop box for things from this notebook (its own, else one for everything); with no notebook, the one
-        for everything, or the only one."""
+        """The drop box for things from this notebook (its own, else one for everything). With no notebook, only one
+        explicitly set to cover everything: a notebook's drop box never takes things from elsewhere."""
         boxes = self.dropboxes()
         if notebook:
             own = [n for n, scope in boxes if scope == "notebook"
                    and top_notebook(n.get("source_notebook", "")) == top_notebook(notebook)]
             if own:
                 return own[0]
-        general = [n for n, scope in boxes if scope == "all"]
-        if general:
-            return general[0]
-        return boxes[0][0] if len(boxes) == 1 else None
+        general = sorted((n for n, scope in boxes if scope == "all"),
+                         key=lambda n: (_norm(n.get("title")), str(n["id"])))
+        return general[0] if general else None
 
     def resolve(self, ref: str) -> Dict[str, Any]:
         """The note a reference names: its id, its title (or "Notebook > Title"), "drop box", or the one note whose
@@ -186,8 +184,10 @@ class Placement:
         if DROPBOX_REF.match(ref):
             box = self.dropbox_for()
             if box is None:
-                names = ", ".join(self.label(n) for n, _ in self.dropboxes())
-                raise _toolerror("Which drop box? " + names if names else
+                names = ", ".join(f"{self.label(n)} (only for {top_notebook(n.get('source_notebook', '')) or 'its notebook'})"
+                                  for n, _ in self.dropboxes())
+                raise _toolerror(f"Which drop box? Name it by its title, and only for things from its notebook: {names}."
+                                 if names else
                                  "There's no drop box yet. Pick a list, or ask the user which note to use as one "
                                  "(set_list_role role=dropbox).")
             return box
@@ -204,6 +204,17 @@ class Placement:
         if want and scored and scored[0][0] and (len(scored) == 1 or scored[1][0] < scored[0][0]):
             return scored[0][2]
         raise _toolerror(f"No list is clearly '{ref}'.")
+
+    def home_choices(self) -> str:
+        """The lists a new to-do could live on, by notebook, for the model to name one. "" when there are none."""
+        books: Dict[str, List[str]] = {}
+        for note in self.notes:
+            role = self.role(note)
+            if role not in PLACEABLE_ROLES or role == "menu":
+                continue
+            name = f"{note['title']} [n:{note['id']}]" + (" (drop box)" if role == "dropbox" else "")
+            books.setdefault(top_notebook(note.get("source_notebook", "")), []).append(name)
+        return "; ".join((f"{book}: " if book else "") + ", ".join(names) for book, names in books.items())
 
     def menu_refusal(self, note: Dict[str, Any], title: str, dated: bool) -> Optional[str]:
         """A menu holds options picked again and again in free time, so a

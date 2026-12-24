@@ -1010,17 +1010,43 @@ def _is_daily_or_routine(ctx: VerbContext, index: NoteIndex, title: str) -> bool
     return False
 
 
-def _default_home_note(index: NoteIndex) -> Optional[Tuple[Dict[str, Any], str]]:
-    """Where a brand-new ad-hoc task lives so it never exists only on Today: Drop Box only (never an arbitrary list)."""
-    drop = index.role_note("dropbox")
-    if drop is not None:
-        return drop, "dropbox"
-    return None
+def _placement(ctx: VerbContext, index: NoteIndex):
+    from thirties_core.placement_lists import DropBoxScopes, Placement
+
+    return Placement(list(index.notes.values()), index.roles,
+                     someday_sections=getattr(ctx.scheduler.config.joplin, "someday_sections", []),
+                     scopes=DropBoxScopes(ctx.scheduler.state_db).all(), db=ctx.scheduler.state_db)
 
 
-def ensure_home_line(ctx: VerbContext, title: str, index: NoteIndex, undo_id: str, notes: List[str]
-                     ) -> Optional[LineInfo]:
-    """Give a brand-new ad-hoc task a home on Drop Box before copying to Today (never picks an arbitrary list).
+def _named_home(ctx: VerbContext, index: NoteIndex, ref: str, title: str) -> Tuple[Dict[str, Any], Optional[str]]:
+    """The list `place` was told to file a new task on, and the section of it."""
+    from thirties_core.assistant_tools import ToolError
+
+    note = index.note_ref(ref)
+    placement = _placement(ctx, index)
+    why = placement.refusal(note)
+    if why:
+        raise bad(why)
+    try:
+        where, _ = placement.choose_section(note, None, title, dated=True)
+    except ToolError as e:
+        raise bad(str(e)) from e
+    return note, where
+
+
+def _already_around(ctx: VerbContext, index: NoteIndex, title: str) -> bool:
+    """True when this isn't a new task: it's on Today already, or waiting in the pool of leftovers."""
+    from thirties_core.carry import OpenPool
+
+    low = norm(title)
+    return any(i.role == "today" and norm(i.text) == low for i in index.lines) \
+        or any(norm(t) == low for t in OpenPool(ctx.scheduler.state_db).all())
+
+
+def ensure_home_line(ctx: VerbContext, title: str, index: NoteIndex, undo_id: str, notes: List[str],
+                     into: str = "") -> Optional[LineInfo]:
+    """Give a brand-new task a home list line before copying it to Today: on the list named in ``into``, else on a
+    drop box explicitly set to cover everything (never another list the assistant didn't name).
     Reuses an existing open line on a non-Today list when one already matches by title."""
     if _is_daily_or_routine(ctx, index, title):
         return None
@@ -1028,14 +1054,20 @@ def ensure_home_line(ctx: VerbContext, title: str, index: NoteIndex, undo_id: st
     for info in index.lines:
         if not info.done and info.role not in ("today", "routine", "ignore") and norm(info.text) == low:
             return info
-    chosen = _default_home_note(index)
-    if chosen is None:
+    if into:
+        dest, where = _named_home(ctx, index, into, title)
+    else:
+        dest, where = _placement(ctx, index).dropbox_for(), None
+    if dest is None:
         return None
-    dest, role = chosen
     dest_nid = str(dest["id"])
     dest_title = str(dest.get("title") or "Drop Box")
+    role = (index.roles.get(dest_nid) or {}).get("role", "")
     if not has_open_line(ctx, dest_nid, title):
-        if not stage_add(ctx, dest_nid, title, because="home_list"):
+        op = {"op": "add_task", "note_id": dest_nid, "title": title}
+        if into:
+            op["place"] = where
+        if not stage_op(ctx, op, because="home_list"):
             return None
         notes.append(f"Added {title} to {dest_title} so it has a home list.")
     db = ctx.scheduler.state_db
@@ -1059,6 +1091,11 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
         raise bad("A source of several lines or a whole note needs title (what the block is called).")
     if not refs and bool(title_arg) == bool(line_arg):
         raise bad("Specify either title or line (not both).")
+    into = str(args.get("note") or "").strip()
+    if into and (refs or line_arg):
+        raise bad("note names the list for a new title; leave it out with line or source.")
+    if into and args.get("category") == "activity":
+        raise bad("note files a task on a list; an activity has no list line.")
     now = now_of(ctx)
     today = today_of(ctx, now)
     day = parse_day(args.get("day"), today)
@@ -1095,12 +1132,20 @@ def v_place(args: Dict[str, Any], ctx: VerbContext, *, undo_id: str, dry_run: bo
     else:
         title, task_id = title_arg, None
         # Ephemeral one-day activities (meals, breaks) default to "activity" and need no home list.
-        # Only items marked category="task" (or placed under "If there's time") get a Drop Box home.
-        cat_arg = args.get("category") or ("task" if when == "if_time" else "activity")
-        if not refs and args.get("today_line", True) and cat_arg == "task":
-            home = ensure_home_line(ctx, title, index, undo_id, notes)
+        # Only items marked category="task" (or given a list, or placed under "If there's time") get a home line.
+        cat_arg = args.get("category") or ("task" if into or when == "if_time" else "activity")
+        if not refs and cat_arg == "task" and (into or args.get("today_line", True)):
+            home = ensure_home_line(ctx, title, index, undo_id, notes, into)
             if home is not None:
                 task_id = home.id
+            elif not into and joplin_allowed() and not _is_daily_or_routine(ctx, index, title) \
+                    and not _already_around(ctx, index, title):
+                choices = _placement(ctx, index).home_choices()
+                if choices:
+                    raise bad(f"{title} is a new task with no list. Call place again with note set to the list it "
+                              "belongs on; don't ask the user first. If none fits well, use that notebook's drop box "
+                              "or the closest general list. A drop box takes only things from its own notebook. "
+                              f"Lists: {choices}.")
     category = SpanCategory(cat_arg)
     if norm(title) in _routine_note_titles(index):
         notes.append(f"{title} is a routine; routine(op=place) places its steps.")

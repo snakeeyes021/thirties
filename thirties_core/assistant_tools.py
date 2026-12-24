@@ -183,7 +183,9 @@ ASSISTANT_TOOL_SPECS: List[Dict[str, Any]] = [
     {
         "name": "add_task",
         "description": "Add a task to one of the user's lists (a Joplin note), on the list and in the section where "
-                       "it belongs; when no list is obvious, the drop box. Choose yourself; don't ask the user where.",
+                       "it belongs. Choose yourself; don't ask the user where. A drop box takes only things from its own "
+                       "notebook (unless set to cover everything). If no list fits well, use that notebook's drop box or "
+                       "the closest general list; only if a new list seems warranted, ask afterward.",
         "parameters": {"title": "The task.", "list": "Which list (note title, or 'drop box').",
                        "section": "The heading within the note it belongs under (leave out for the obvious one; "
                                   "never a someday section for something dated or pressing).",
@@ -1010,7 +1012,8 @@ class AssistantTools(KindTools):
         return self._add_to_today(items, "auto", because)
 
     def _ensure_dropbox_home(self, title: str) -> Optional[TaskItem]:
-        """Give a brand-new task a home line on Drop Box (never an arbitrary list) before linking it on Today."""
+        """Give a brand-new task a home line, before linking it on Today, on a drop box explicitly set to cover
+        everything (never another list the assistant didn't name)."""
         if self._db is None or not str(title or "").strip():
             return None
         clean = str(title).strip()
@@ -1078,7 +1081,7 @@ class AssistantTools(KindTools):
                 if why:
                     raise ToolError(why)
         # --- end cites the user's words ---
-        added, already, queued = [], [], False
+        added, already, queued, homeless = [], [], False, []
         from thirties_core import if_time
         homes: Dict[str, Any] = {}  # each line's home item, by its Today wording
         for name in items or []:
@@ -1096,6 +1099,8 @@ class AssistantTools(KindTools):
                 task = self._ensure_dropbox_home(title)
                 if task is not None:
                     homes[title.lower()] = task
+                else:
+                    homeless.append(title)
             op = {"op": "add_task", "note_id": note["id"], "title": title}
             status, msg = writer.submit(op)
             if status in ("not_allowed", "failed"):
@@ -1146,7 +1151,20 @@ class AssistantTools(KindTools):
         parts += moves
         if already:
             parts.append("Already on it: " + ", ".join(already) + ".")
-        return " ".join(parts) or "Nothing to add."
+        parts += [self.no_home_fact(title) for title in homeless]
+        return " ".join(p for p in parts if p) or "Nothing to add."
+
+    def no_home_fact(self, title: str) -> str:
+        """For the model, after a new to-do got no list line: the lists it could name. "" when it needs none."""
+        low = str(title).strip().lower()
+        if self._db is None or low in self.routines.daily_titles() or self._routine_of(str(title)) is not None:
+            return ""
+        from thirties_core.placement_lists import Placement
+        choices = Placement.for_assistant(self).home_choices()
+        if not choices:
+            return ""
+        return (f"No home list yet for {title}: put it on the fitting list with add_task, without asking first. "
+                f"A drop box takes only things from its own notebook. Lists: {choices}.")
 
     def _day_begun(self, adding: Any = (), *, keep_unhomed: bool = False) -> None:
         """Before the first write to Today for the day being planned, that day's morning reset (start_the_day).
@@ -1195,7 +1213,11 @@ class AssistantTools(KindTools):
                         self.pt._persist(span)
         except ToolError:
             return ""
-        return "(also added to today's list)" if out.startswith("Added") else ""
+        said = "(also added to today's list)" if out.startswith("Added") else ""
+        if routine is None and span.category == SpanCategory.TASK and not span.task_id:
+            fact = self.no_home_fact(span.title)
+            said = f"{said} {fact}".strip() if fact else said
+        return said
 
     def _routines(self) -> List[Dict[str, Any]]:
         from thirties_core.lists import ListCatalog
@@ -1524,6 +1546,11 @@ class AssistantTools(KindTools):
                        parent_note_title=note_title, parent_note_id=note_id, section=place or "",
                        list_role=placement.role(note))
         self.s.tasks.append(new)
+        today = self._today_note()
+        if self._db is not None and today is not None and today["id"] != note_id:
+            from thirties_core.today import TodayLinks, note_items
+            if new.title.lower() in {text.lower() for text, _ in note_items(today)}:
+                TodayLinks(self._db).link(new.title, new)  # ticking either ticks both
         if (urgency or due_day) and self._db is not None:
             from thirties_core.lists import URGENCIES, ListCatalog
             urgency = urgency if urgency in URGENCIES else ("now" if due_day and (due_day - self._today()).days <= 1
@@ -2103,14 +2130,12 @@ class AssistantTools(KindTools):
         return [text for text, ticked in note_items(today) if not ticked and text.lower() in titles
                 and re.search(r"^-\s*\[ \]\s*" + re.escape(text) + r"\s*$", today.get("body") or "", re.M)]
 
-    @staticmethod
-    def _home_list_for_unhomed(roles: Dict[str, Any], notes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """Where Python's fallback homes an ad-hoc task or offline unhomed Today line: Drop Box only (never an arbitrary list)."""
-        from thirties_core.today import notes_with_role
-        found = notes_with_role(roles, notes, "dropbox")
-        if found:
-            return sorted(found, key=lambda n: (str(n.get("title") or "").lower(), str(n.get("id") or "")))[0]
-        return None
+    def _home_list_for_unhomed(self, roles: Dict[str, Any], notes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Where Python's fallback homes an ad-hoc task or offline unhomed Today line: only a drop box explicitly set
+        to cover everything, since Python can't know which notebook the thing belongs to."""
+        from thirties_core.placement_lists import DropBoxScopes, Placement
+        scopes = DropBoxScopes(self._db).all() if self._db is not None else {}
+        return Placement(notes, roles, scopes=scopes).dropbox_for()
 
     def unhomed_today_lines(self) -> List[str]:
         """Open user-typed lines currently on Today that have no copy on any other list yet.
@@ -2165,7 +2190,8 @@ class AssistantTools(KindTools):
         return out
 
     def file_unhomed_to_dropbox(self, day: Optional[date] = None) -> str:
-        """Offline fallback: move any remaining unhomed Today lines onto Drop Box only (never an arbitrary list)."""
+        """Offline fallback: move remaining unhomed Today lines onto a drop box set to cover everything; with none,
+        they stay on Today."""
         writer = self._writer()
         if writer is None or self._db is None or not writer.allowed or not self._joplin_up():
             return ""

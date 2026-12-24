@@ -126,8 +126,8 @@ def _since_last_turn(manager: Any, set_up: str, waiting: int) -> str:
         try:
             unhomed = assistant.unhomed_today_lines()
             if unhomed:
-                lines.append("Lines typed directly on Today with no home list yet (file each onto the right list or "
-                             "Drop Box, or ask once if it's just for today): " + "; ".join(unhomed[:8]) + ".")
+                lines.append("Lines typed directly on Today with no home list yet (file each onto the fitting "
+                             "list, or ask once if it's just for today): " + "; ".join(unhomed[:8]) + ".")
         except Exception:
             pass
     said: List[str] = []

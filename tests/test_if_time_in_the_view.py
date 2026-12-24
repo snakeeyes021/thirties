@@ -9,8 +9,10 @@ from thirties_core.astronomy import set_debug_time
 
 KEEP = ["Recut the mat board", "Sort the ink drawer"]
 CALLS = [
-    {"name": "place", "arguments": {"title": KEEP[0], "when": "if_time", "overlap": "leave"}},
-    {"name": "place", "arguments": {"title": KEEP[1], "when": "if_time", "overlap": "leave"}},
+    {"name": "place", "arguments": {"title": KEEP[0], "when": "if_time", "overlap": "leave",
+                                     "note": "Errands/Admin"}},
+    {"name": "place", "arguments": {"title": KEEP[1], "when": "if_time", "overlap": "leave",
+                                     "note": "Errands/Admin"}},
 ]
 SAID = "recut the mat board and sort the ink drawer, both only if there's time"
 

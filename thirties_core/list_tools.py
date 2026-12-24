@@ -47,7 +47,8 @@ LIST_TOOL_SPECS: List[Dict[str, Any]] = [
                        "box\"). A drop box is a quick place for things that don't have an obvious list yet.",
         "parameters": {"list": "The note.",
                        "role": "list, project, menu, backlog, dropbox, routine, today, reference or ignore.",
-                       "scope": "For a drop box: 'notebook' (for its own notebook's lists) or 'all'."},
+                       "scope": "For a drop box: 'notebook' (the default: only its own notebook's things) or 'all' "
+                                "(only if the user says it's for everything)."},
         "required": ["list", "role"],
     },
     {

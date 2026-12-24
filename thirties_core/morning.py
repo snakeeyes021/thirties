@@ -177,8 +177,8 @@ def gather(manager: Any, setup_summary: str = "") -> str:
         try:
             unhomed = assistant.unhomed_today_lines()
             if unhomed:
-                parts.append("Lines typed directly on Today with no home list yet (file each onto the right list or "
-                             "Drop Box, or ask once if it's just for today): " + "; ".join(unhomed) + ".")
+                parts.append("Lines typed directly on Today with no home list yet (file each onto the fitting "
+                             "list, or ask once if it's just for today): " + "; ".join(unhomed) + ".")
         except Exception as e:
             logger.warning("Couldn't read unhomed Today lines: %s", e)
     from thirties_core.calendar_engine import unread_text
