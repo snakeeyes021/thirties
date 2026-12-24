@@ -15,6 +15,8 @@ import re
 from datetime import datetime, time, timedelta
 from typing import Optional, Tuple
 
+from thirties_core.day_edges import MORNING_FROM
+
 # "6:15 ", "06:15 - ", "6:15am ", "7 pm: ", "21:00 "; a bare number ("15-min stretch", "3 sets", "10.5 km") is no
 # time: it needs its minutes after a colon, or am/pm
 _LEADING_RE = re.compile(
@@ -64,12 +66,15 @@ def key(title: str) -> str:
 
 def step_start(title: str, near: datetime) -> Optional[datetime]:
     """When the title's leading time falls, on the day of ``near``: an uncertain "7:30" is whichever of 7:30 AM and
-    7:30 PM is nearer ``near`` (the part it was placed in). None when the title starts with no time."""
+    7:30 PM is nearer ``near`` (the part it was placed in). A certain time after midnight and before MORNING_FROM,
+    for a part after noon, is late that night. None when the title starts with no time."""
     _, t, certain = split_leading_time(title)
     if t is None:
         return None
     base = near.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
     if certain:
+        if t.hour < MORNING_FROM and near.hour >= 12:
+            base += timedelta(days=1)
         return base
     options = [base, base + timedelta(hours=12) if t.hour < 12 else base - timedelta(hours=12)]
     return min(options, key=lambda o: abs((o - near).total_seconds()))

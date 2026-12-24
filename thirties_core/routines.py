@@ -41,6 +41,7 @@ from zoneinfo import ZoneInfo
 
 from thirties_core.clock import (ClockError, format_clock, format_duration, parse_clock, parse_day,
                                  first_fitting_thirty, parse_duration_minutes, resolve_clock, thirty_ceil, thirty_of)
+from thirties_core.day_edges import MORNING_FROM
 from thirties_core.models import EventSpan, SpanCategory, SpanStatus
 from thirties_core.scheduler import StateDatabase, utc_now_iso
 from thirties_core.step_times import clean_title, has_leading_time, key as step_key, split_leading_time
@@ -1183,7 +1184,8 @@ class RoutineTools:
         start = self._part_start(plan, part)
         if start is None:
             return None, ""
-        if start >= bed and start.hour < 12 and start.date() > plan.day_start.date():
+        # (before MORNING_FROM it's late that night, the tail of this day: it stays at its time)
+        if start >= bed and MORNING_FROM <= start.hour < 12 and start.date() > plan.day_start.date():
             start = thirty_ceil(plan.day_start)  # before sunrise (6:30 AM in winter): the day's first thirty
         for s in plan.spans:  # sleeping in (a weekend): when this morning's sleep ends
             if (s.category == SpanCategory.SLEEP and s.start_dt <= start < s.end_dt
