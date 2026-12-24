@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from thirties_core.astronomy import build_base_thirties, diurnal_day_start, early_thirties, get_solar_phases
+from thirties_core.astronomy import build_base_thirties, early_thirties, get_solar_phases
 from thirties_core.calendar_engine import (
     CalendarEngine,
     CalendarEvent,
@@ -770,10 +770,10 @@ class DeterministicScheduler:
         self.ensure_routines(target_date - timedelta(days=1))
         self.ensure_routines(target_date)
         # the day's own spans, its early morning before sunrise too, and not the next morning's (day_edges.py)
-        from thirties_core.day_edges import load_spans
+        from thirties_core.day_edges import canvas_start, load_spans
         plan.early_blocks = early_thirties(gen.latitude, gen.longitude, target_date, tz)
-        tomorrow = get_solar_phases(gen.latitude, gen.longitude, target_date + timedelta(days=1), tz)
-        load_spans(self.state_db, plan, diurnal_day_start(tomorrow["sunrise"]))
+        next_start = canvas_start(gen, target_date + timedelta(days=1))[0]
+        load_spans(self.state_db, plan, next_start, opens=canvas_start(gen, target_date)[1])
 
         if events is None:
             events, plan.calendar_unread = self.read_calendars(plan)

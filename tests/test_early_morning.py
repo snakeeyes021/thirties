@@ -6,12 +6,13 @@ end of the night before.
 """
 
 import unittest
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
 
-from tests.fixtures import DAY, at, event, make_scheduler
+from tests.fixtures import DAY, TZ, at, event, make_scheduler
 from tests.test_routines import RoutineCase
 from thirties_core.assistant_tools import Services
 from thirties_core.astronomy import set_debug_time
+from thirties_core.calendar_engine import CalendarEvent
 from thirties_core.day_edges import day_at, day_of
 from thirties_core.messages import missed_items, status_line, whole_day_lines
 from thirties_core.models import EventSpan, SpanCategory, SpanStatus
@@ -295,6 +296,101 @@ class RoutinesBeforeSunrise(RoutineCase):
                              status=status)
             self.sched.state_db.upsert_span(span)
             self.assertIn(span.id, [s.id for s in self.sched.build_day_plan(self.day)[0].spans_in_view()])
+
+
+class WhenSunriseMoves(Case):
+    """Two days whose canvases start at different clock times: a clock change, or sunrise crossing a half hour."""
+
+    def setUp(self):
+        super().setUp()
+        self.sched.calendar_engine.events = []
+
+    @staticmethod
+    def moment(day, hhmm):
+        return datetime.combine(day, time.fromisoformat(hhmm), tzinfo=TZ)
+
+    def days_with(self, title, day):
+        return [d for d in (day - timedelta(days=1), day, day + timedelta(days=1)) if title in self.titles(d)]
+
+    def stretch_at(self, day, hhmm):
+        self.plan(day - timedelta(days=1))
+        now = self.moment(day, "05:30")
+        set_debug_time(now)
+        self.assertEqual(self.today(), day - timedelta(days=1))  # not up yet
+        self.ok("place", {"title": "Morning stretch", "day": "today", "when": "at", "start": hhmm, "minutes": 30,
+                          "overlap": "leave"})
+        (span,) = [s for s in self.db.get_spans_between(now - timedelta(days=2), now + timedelta(days=2))
+                   if s.title == "Morning stretch"]
+        return span
+
+    def test_before_waking_on_the_day_the_clocks_go_forward(self):
+        day = date(2026, 3, 8)
+        self.assertEqual(self.stretch_at(day, "06:30").start_dt.isoformat(), "2026-03-08T06:30:00-04:00")
+        self.assertEqual(self.days_with("Morning stretch", day), [day])
+
+    def test_before_waking_on_a_day_sunrise_crosses_the_half_hour(self):
+        day = next(d for d in (date(2026, 9, 1) + timedelta(days=i) for i in range(90))
+                   if (self.plan(d - timedelta(days=1)).day_start.strftime("%H:%M"),
+                       self.plan(d).day_start.strftime("%H:%M")) == ("06:30", "07:00"))
+        self.assertEqual(self.stretch_at(day, "06:30").start_dt, self.moment(day, "06:30"))
+        self.assertEqual(self.days_with("Morning stretch", day), [day])
+
+    def test_later_this_morning_is_not_called_tomorrow(self):
+        t = self.tools()
+        self.now("06:05", 1)
+        out = t.execute("add_event", {"title": "Stretch", "start": "6:30 AM", "duration": "30 minutes"})
+        self.assertFalse(out.startswith(NOT_DONE), out)
+        self.assertEqual(self.db.get_spans_between(at("06:30", 1), at("06:31", 1))[-1].title, "Stretch")
+        self.assertNotIn("tomorrow", out)
+
+    def test_a_calendar_event_where_sunrise_crosses_the_half_hour_is_on_one_day(self):
+        gen, day = self.sched.config.general, date(2026, 10, 18)
+        gen.latitude, gen.longitude = 42.3601, -71.0589
+        self.sched.calendar_engine.events = [CalendarEvent(
+            id="ferry", summary="Ferry crossing", start_dt=self.moment(day, "06:30"), end_dt=self.moment(day, "06:50"),
+            is_ambiguous=False, response_status="accepted")]
+        before, plan = self.plan(day - timedelta(days=1)), self.plan(day)
+        self.assertEqual((before.day_end, plan.day_start), (self.moment(day, "06:30"), self.moment(day, "07:00")))
+        self.assertEqual(self.days_with("Ferry crossing", day), [day])
+        self.assertEqual(before.ends, plan.begins)  # no time between them that's on neither
+        set_debug_time(self.moment(day, "06:35"))
+        self.assertEqual(self.today(), day)
+
+
+class WorkBeforeSunrise(Case):
+    WINTER = date(2026, 12, 15)
+
+    def setUp(self):
+        super().setUp()
+        gen = self.sched.config.general
+        gen.work_start_thirty, gen.work_end_thirty = 13, 28  # 6:30 AM to 2:30 PM
+        self.half_past_six = datetime.combine(self.WINTER, time(6, 30), tzinfo=TZ)
+
+    def works(self, day):
+        return [s.id for s in self.plan(day).spans_in_view() if s.category == SpanCategory.WORK]
+
+    def test_it_is_on_its_own_day_only(self):
+        self.plan(self.WINTER)
+        before, mine = "routine-2026-12-14-work", "routine-2026-12-15-work"
+        self.assertEqual((self.works(self.WINTER - timedelta(days=1)), self.works(self.WINTER)), ([before], [mine]))
+        plan, night = self.plan(self.WINTER), self.plan(self.WINTER - timedelta(days=1))
+        self.assertGreater(plan.day_start, self.half_past_six)
+        self.assertLessEqual(plan.begins, self.half_past_six)
+        self.assertEqual(night.ends, plan.begins)
+        self.assertEqual(day_layout(plan, self.half_past_six).start, plan.begins)
+        gen = self.sched.config.general
+        self.assertEqual(day_of(self.db, gen, self.db.get_span(mine)), self.WINTER)
+        set_debug_time(self.half_past_six + timedelta(minutes=5))
+        self.assertEqual(self.today(), self.WINTER)
+
+    def test_skipped_it_opens_no_day_and_is_still_on_one(self):
+        self.plan(self.WINTER)
+        work = self.db.get_span("routine-2026-12-15-work")
+        work.status = SpanStatus.SKIPPED
+        self.db.upsert_span(work)
+        self.assertNotIn(work.id, self.works(self.WINTER - timedelta(days=1)))
+        self.assertIn(work.id, self.works(self.WINTER))
+        self.assertEqual(self.plan(self.WINTER).begins, self.plan(self.WINTER).day_start)
 
 
 if __name__ == "__main__":

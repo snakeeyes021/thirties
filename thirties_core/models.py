@@ -160,6 +160,17 @@ class EventSpan:
         """Work and sleep are long backdrops that other spans may sit on top of."""
         return self.category in (SpanCategory.WORK, SpanCategory.SLEEP)
 
+    @property
+    def is_own(self) -> bool:
+        """An item of the user's own: never Work, Sleep or a calendar event."""
+        return not self.is_envelope and self.source != "calendar" and self.category != SpanCategory.CALENDAR
+
+    @property
+    def opens_a_day(self) -> bool:
+        """In the early morning it belongs to the day that morning opens, and that day begins with it if it's first:
+        the user's own items and Work, never Sleep or a calendar event."""
+        return self.is_own or self.category == SpanCategory.WORK
+
     def as_happened(self) -> EventSpan:
         """Work at the times it really took, as far as they're known, for working out what time is free or taken.
         The Work span itself always keeps its planned hours; when it really started and ended is a record beside
@@ -315,6 +326,9 @@ class DayPlan:
     woke_early: bool = False                # ...and the user said they woke then
     next_reach: Optional[datetime] = None   # the same for the day after: from here on, a time is its morning
     next_begins: Optional[datetime] = None  # when the day after begins, if it reaches back into this canvas
+    # Sunrise moves, so two canvases next to each other can leave a thirty between them (or share one)
+    opens: Optional[datetime] = None        # where the day before's canvas ends, when that's before this one starts
+    next_start: Optional[datetime] = None   # where the day after's canvas starts
 
     # --- canvas ---
 
@@ -337,18 +351,22 @@ class DayPlan:
     def is_early(self, span: EventSpan) -> bool:
         """The user's own item this morning before the canvas starts (never Work, Sleep or a calendar event): the
         day reaches back to hold it."""
-        return (not span.is_envelope and span.source != "calendar" and span.category != SpanCategory.CALENDAR
-                and self.reaches_from.timestamp() <= span.start_dt.timestamp() < self.day_start.timestamp())
+        return span.is_own and self._before_sunrise(span)
+
+    def _before_sunrise(self, span: EventSpan) -> bool:
+        return self.reaches_from.timestamp() <= span.start_dt.timestamp() < self.day_start.timestamp()
 
     @property
     def begins(self) -> datetime:
-        """Where the day begins: at sunrise (``day_start``), or earlier when the user woke or has something of their
-        own before it. Then it begins when they woke, or with the first of those things if that's sooner."""
-        early = [s.start_dt for s in self.spans if self.is_early(s) and s.status != SpanStatus.SKIPPED]
+        """Where the day begins: at sunrise (``day_start``; or where the canvas before it ends, if that leaves a thirty
+        between them), or earlier when the user woke or has something of their own, or Work, before it. Then it
+        begins when they woke, or with the first of those things if that's sooner."""
+        opens = self.opens or self.day_start
+        early = [s.start_dt for s in self.spans
+                 if s.opens_a_day and self._before_sunrise(s) and s.status != SpanStatus.SKIPPED]
         if not early and not self.woke_early:
-            return self.day_start
-        first = min(early + ([self.slept_until] if self.slept_until else []), key=lambda t: t.timestamp(),
-                    default=self.day_start)
+            return opens
+        first = min(early + [opens] + ([self.slept_until] if self.slept_until else []), key=lambda t: t.timestamp())
         return first.replace(minute=0 if first.minute < 30 else 30, second=0, microsecond=0)
 
     @property
@@ -369,10 +387,10 @@ class DayPlan:
             [b for b in self.blocks if b.start_dt.timestamp() < hi]
 
     def owns(self, span: EventSpan) -> bool:
-        """The item is this day's, by when it starts. What the user has in the early morning is the day's that
-        morning opens, never the end of the night before; Work and calendar events go with whichever day has begun."""
+        """The item is this day's, by when it starts. What the user has in the early morning, and Work, is the day's
+        that morning opens, never the end of the night before; calendar events go with whichever day has begun."""
         start = span.start_dt.timestamp()
-        if span.is_envelope or span.source == "calendar" or span.category == SpanCategory.CALENDAR:
+        if not span.opens_a_day:
             return self.begins.timestamp() <= start < self.ends.timestamp()
         end = self.next_reach or four_on(self.day_end)
         return self.reaches_from.timestamp() <= start < end.timestamp()
